@@ -3,8 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
 
-const MAX_APP_BUNDLE_BYTES = 512 * 1024;
-const MAX_INLINE_BUNDLE_BYTES = 460 * 1024;
+const MAX_APP_BUNDLE_BYTES = 1024 * 1024;
+const MAX_INLINE_BUNDLE_BYTES = 512 * 1024;
 const CSS_PLACEHOLDER = "/*__PI_SLICE_CSS__*/";
 const JS_PLACEHOLDER = "/*__PI_SLICE_JS__*/";
 

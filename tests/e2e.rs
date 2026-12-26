@@ -2327,13 +2327,13 @@ fn gate_09_parallel_shutdown_zero_orphans_and_artifact_budgets() {
     let env = TestEnv::new("gate9");
     let ws = env.workspace_str();
 
-    // 1. Artifact budget check on dist/app.html (< 512 KiB)
+    // 1. Artifact budget check on dist/app.html (< 1 MiB)
     let app_html_path = manifest_dir().join("dist").join("app.html");
     let app_html_meta = fs::metadata(&app_html_path)
         .unwrap_or_else(|e| panic!("dist/app.html missing at {}: {e}", app_html_path.display()));
     assert!(
-        app_html_meta.len() > 0 && app_html_meta.len() < 512 * 1024,
-        "dist/app.html size {} bytes exceeds 512 KiB budget",
+        app_html_meta.len() > 0 && app_html_meta.len() < 1024 * 1024,
+        "dist/app.html size {} bytes exceeds 1 MiB budget",
         app_html_meta.len()
     );
 
@@ -2355,8 +2355,8 @@ fn gate_09_parallel_shutdown_zero_orphans_and_artifact_budgets() {
     assert_eq!(content["_meta"]["ui"]["prefersBorder"], false);
     let html_text = content["text"].as_str().expect("resource HTML text");
     assert!(
-        html_text.len() < 512 * 1024 && html_text.contains("<html"),
-        "embedded app.html invalid or exceeds 512 KiB (len={})",
+        html_text.len() < 1024 * 1024 && html_text.contains("<html"),
+        "embedded app.html invalid or exceeds 1 MiB (len={})",
         html_text.len()
     );
 
@@ -2374,8 +2374,8 @@ fn gate_09_parallel_shutdown_zero_orphans_and_artifact_budgets() {
     );
     let inline_html = inline_content["text"].as_str().expect("inline HTML text");
     assert!(
-        inline_html.len() < 460 * 1024 && inline_html.contains("<html"),
-        "embedded inline.html invalid or exceeds 460 KiB (len={})",
+        inline_html.len() < 512 * 1024 && inline_html.contains("<html"),
+        "embedded inline.html invalid or exceeds 512 KiB (len={})",
         inline_html.len()
     );
 

@@ -52,7 +52,7 @@ App-only MCP tools (`ui_bootstrap`, `ui_events`, `ui_dispatch`) drive the two SE
 <summary><b>Architecture &amp; verification</b></summary>
 
 - **Rust async engine (`src/`)** — Stdio MCP server (`src/mcp/`), board storage, archive scanning, and `git worktree` isolation (`src/board/`), `tokio` subprocess pool &amp; event bus (`src/engine/`), parent-child peer IPC bridge (`src/peer/`), model catalog with real per-model `thinkingLevelMap` cache (`src/catalog.rs`), and `PreInvocation` hook (`src/hook.rs`).
-- **Preact UI bundles (`web/`)** — Single-file offline HTML bundles compiled by `esbuild` with host theme variable mapping: `dist/app.html` (`<= 512 KiB`) and `dist/inline.html` (`<= 460 KiB`).
+- **Preact UI bundles (`web/`)** — Single-file offline HTML bundles compiled by `esbuild` with host theme variable mapping: `dist/app.html` (`<= 1 MiB`) and `dist/inline.html` (`<= 512 KiB`).
 - **Verification gates (`make check`)** — Checks version sync across `Cargo.toml`, `plugin/plugin.json`, and `web/package.json`, validates `src/peer/peer_bridge.mjs` syntax, runs TypeScript typecheck, enforces bundle budgets, and executes all unit tests plus 11 end-to-end integration gates in `tests/e2e.rs`.
 
 </details>
