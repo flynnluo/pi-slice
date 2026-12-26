@@ -354,6 +354,21 @@ pub struct BoardSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BoardNodePreview {
+    pub node_id: String,
+    pub handle: String,
+    pub parent: ParentKind,
+    pub brand: ProviderBrand,
+    pub model: Option<String>,
+    pub thinking: Option<ThinkingEffort>,
+    pub mode: ExecMode,
+    pub status: NodeStatus,
+    pub activity_kind: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BoardListEntry {
     pub board_id: String,
     pub workspace_cwd: String,
@@ -362,6 +377,8 @@ pub struct BoardListEntry {
     pub node_count: usize,
     pub running_count: usize,
     pub updated_at: i64,
+    #[serde(default)]
+    pub nodes: Vec<BoardNodePreview>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -940,6 +957,8 @@ pub enum UiDispatchRequest {
         board_id: Option<String>,
         node_id: String,
         #[serde(default)]
+        target_board_id: Option<String>,
+        #[serde(default)]
         entry_id: Option<String>,
         #[serde(default)]
         name: Option<String>,
@@ -1159,5 +1178,26 @@ mod tests {
         assert_eq!(task.role, Some(AgentRole::Reviewer));
         assert_eq!(task.thinking, Some(ThinkingEffort::Xhigh));
         assert_eq!(task.context_from, vec!["@gpt"]);
+
+        let fork_req: UiDispatchRequest = serde_json::from_value(json!({
+            "action": "fork_node",
+            "boardId": "board-a",
+            "nodeId": "node-1",
+            "targetBoardId": "board-b"
+        }))
+        .unwrap();
+        match fork_req {
+            UiDispatchRequest::ForkNode {
+                board_id,
+                node_id,
+                target_board_id,
+                ..
+            } => {
+                assert_eq!(board_id.as_deref(), Some("board-a"));
+                assert_eq!(node_id, "node-1");
+                assert_eq!(target_board_id.as_deref(), Some("board-b"));
+            }
+            other => panic!("unexpected fork variant: {other:?}"),
+        }
     }
 }

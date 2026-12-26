@@ -1036,3 +1036,26 @@ export function GridOverviewIcon({ size = 16, className }: IconProps): JSX.Eleme
     </svg>
   );
 }
+
+export function ForkIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      class={className}
+      aria-hidden="true"
+    >
+      <circle cx="6" cy="6" r="2.25" />
+      <circle cx="18" cy="6" r="2.25" />
+      <circle cx="12" cy="18" r="2.25" />
+      <path d="M6 8.25v1.25a3.5 3.5 0 0 0 3.5 3.5h5a3.5 3.5 0 0 0 3.5-3.5V8.25" />
+      <line x1="12" y1="13" x2="12" y2="15.75" />
+    </svg>
+  );
+}

@@ -6,7 +6,7 @@ import {
   BeamToAgyIcon,
   BrandIcon,
   CheckIcon,
-  MoveIcon,
+  ForkIcon,
   PlusIcon,
   StatusLed,
   StopIcon,
@@ -31,9 +31,7 @@ export interface SubagentCardProps {
   onBeamToAgy: (nodeId: string) => void;
   onAbort: (nodeId: string) => void;
   onDelete: (nodeId: string) => void;
-  onMoveNode?: (nodeId: string, targetBoardId: string) => void;
-  onDragStartNode?: (nodeId: string) => void;
-  onDragEndNode?: () => void;
+  onForkNode?: (nodeId: string, targetBoardId?: string) => void;
   onOpenFile: (filePath: string, cwd?: string) => void;
 }
 
@@ -120,25 +118,23 @@ export function SubagentCard({
   onBeamToAgy,
   onAbort,
   onDelete,
-  onMoveNode,
-  onDragStartNode,
-  onDragEndNode,
+  onForkNode,
   onOpenFile,
 }: SubagentCardProps): JSX.Element | null {
   const node = nodeSignal.value;
-  const [moveOpen, setMoveOpen] = useState(false);
-  const moveRef = useRef<HTMLDivElement>(null);
+  const [forkOpen, setForkOpen] = useState(false);
+  const forkRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!moveOpen) return;
+    if (!forkOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (moveRef.current && !moveRef.current.contains(e.target as Node)) {
-        setMoveOpen(false);
+      if (forkRef.current && !forkRef.current.contains(e.target as Node)) {
+        setForkOpen(false);
       }
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
-  }, [moveOpen]);
+  }, [forkOpen]);
 
   const isHighlightedSig = useComputed(() => {
     const cur = nodeSignal.value;
@@ -196,19 +192,11 @@ export function SubagentCard({
 
   return (
     <article
-      draggable={Boolean(onMoveNode)}
       class={`subagent-card${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isHighlighted ? " is-highlighted" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
       style={{ "--card-brand": brandColor } as JSX.CSSProperties}
       role="button"
       tabIndex={0}
       aria-label={`Open @${node.handle} detail view`}
-      onDragStart={(e) => {
-        if (!onMoveNode) return;
-        setMoveOpen(false);
-        e.dataTransfer?.setData("text/plain", node.nodeId);
-        onDragStartNode?.(node.nodeId);
-      }}
-      onDragEnd={() => onDragEndNode?.()}
       onClick={() => onSelect(node.nodeId)}
       onKeyDown={handleCardKeyDown}
       onMouseEnter={() => {
@@ -292,49 +280,68 @@ export function SubagentCard({
               </button>
             ) : null}
 
-            {onMoveNode ? (
-              <div class="move-pop-wrap" ref={moveRef} onClick={(e) => e.stopPropagation()}>
-                <button
-                  type="button"
-                  class="card-action-btn"
-                  title="Move to another board"
-                  aria-label={`Move @${node.handle} to another board`}
-                  onClick={() => setMoveOpen((prev) => !prev)}
-                >
-                  <MoveIcon size={15} />
-                </button>
-                {moveOpen ? (
-                  <div class="move-popover" role="menu">
-                    {boards
-                      .filter((b) => b.boardId !== (currentBoardId || node.boardId))
-                      .map((b) => (
+            {onForkNode ? (() => {
+              const otherBoards = boards.filter(
+                (b) => b.boardId !== (currentBoardId || node.boardId),
+              );
+              return (
+                <div class="move-pop-wrap" ref={forkRef} onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    class="card-action-btn"
+                    title="Fork conversation"
+                    aria-label={`Fork @${node.handle}`}
+                    aria-haspopup="menu"
+                    aria-expanded={forkOpen}
+                    onClick={() => setForkOpen((prev) => !prev)}
+                  >
+                    <ForkIcon size={15} />
+                  </button>
+                  {forkOpen ? (
+                    <div class="move-popover" role="menu">
+                      <button
+                        type="button"
+                        class="move-pop-item"
+                        onClick={() => {
+                          setForkOpen(false);
+                          onForkNode(node.nodeId);
+                        }}
+                      >
+                        <ForkIcon size={13} />
+                        <span>This board</span>
+                      </button>
+                      {otherBoards.length > 0 ? (
+                        <div class="move-pop-sep" role="separator" />
+                      ) : null}
+                      {otherBoards.map((b) => (
                         <button
                           key={b.boardId}
                           type="button"
                           class="move-pop-item"
                           onClick={() => {
-                            setMoveOpen(false);
-                            onMoveNode(node.nodeId, b.boardId);
+                            setForkOpen(false);
+                            onForkNode(node.nodeId, b.boardId);
                           }}
                         >
                           <span>{b.title}</span>
                         </button>
                       ))}
-                    <button
-                      type="button"
-                      class="move-pop-item is-new"
-                      onClick={() => {
-                        setMoveOpen(false);
-                        onMoveNode(node.nodeId, "__new__");
-                      }}
-                    >
-                      <PlusIcon size={13} />
-                      <span>New board</span>
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
+                      <button
+                        type="button"
+                        class="move-pop-item is-new"
+                        onClick={() => {
+                          setForkOpen(false);
+                          onForkNode(node.nodeId, "__new__");
+                        }}
+                      >
+                        <PlusIcon size={13} />
+                        <span>New board</span>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })() : null}
 
             <button
               type="button"

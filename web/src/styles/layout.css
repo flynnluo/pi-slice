@@ -114,8 +114,28 @@ button:focus-visible,
 .overview-header-left {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   min-width: 0;
+}
+
+.pi-global-crumb-btn {
+  width: 26px;
+  height: 26px;
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.pi-global-crumb-btn:hover {
+  color: var(--text-primary);
+}
+
+.pi-crumb-sep {
+  color: var(--text-tertiary);
+  opacity: 0.45;
+  font-size: 13px;
+  line-height: 1;
+  user-select: none;
+  flex-shrink: 0;
 }
 
 .ov-count-pill {
@@ -746,68 +766,6 @@ button:focus-visible,
   border-color: var(--border-primary);
   background: var(--bg-secondary);
   color: var(--text-primary);
-}
-
-/* Floating Glass Board Drop Dock (appears only while dragging a card) */
-
-.board-drop-dock {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 10px;
-  z-index: 45;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 12px;
-  border: 1px solid var(--border-primary);
-  background: color-mix(in srgb, var(--bg-primary) 88%, transparent);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: var(--shadow-popover);
-  animation: pi-toast-in 140ms var(--ease-spring) both;
-}
-
-.board-drop-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.board-drop-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.board-drop-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: var(--radius-pill);
-  border: 1px dashed var(--border-primary);
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 500;
-  transition: background-color 110ms ease, border-color 110ms ease, transform 110ms ease;
-}
-
-.board-drop-pill.is-over {
-  border-style: solid;
-  border-color: var(--led-green);
-  background: color-mix(in srgb, var(--led-green) 16%, var(--bg-secondary));
-  transform: scale(1.03);
 }
 
 /* Global Toast Notification — anchored bottom-right above composer so top menus stay clear */

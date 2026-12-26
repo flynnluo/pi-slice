@@ -74,7 +74,7 @@ export const piCommands = signal<PiSlashCommandEntry[]>([]);
 export const defaultModel = signal<string | null>(null);
 export const defaultThinking = signal<ThinkingEffort | null>(null);
 export const hoveredNodeId = signal<string | null>(null);
-export const activeView = signal<"overview" | "detail">("overview");
+export const activeView = signal<"global" | "overview" | "detail">("overview");
 export const selectedNodeId = signal<string | null>(null);
 export const historyOpen = signal<boolean>(false);
 export const graphCollapsed = signal<boolean>(false);
@@ -215,6 +215,11 @@ export function dismissToast(): void {
     toastTimer = null;
   }
   toastMessage.value = null;
+}
+
+export function openGlobalView(): void {
+  hoveredNodeId.value = null;
+  activeView.value = "global";
 }
 
 export function openNodeDetail(nodeId: string): void {

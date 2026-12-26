@@ -950,6 +950,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
         UiDispatchRequest::ForkNode {
             board_id,
             node_id,
+            target_board_id,
             entry_id,
             name,
         } => {
@@ -962,20 +963,28 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 .fork_existing_node(
                     &resolved_board_id,
                     &node.node_id,
+                    target_board_id.as_deref(),
                     entry_id.as_deref(),
                     name.as_deref(),
                 )
                 .await
             {
-                Ok((forked, detail)) => UiDispatchResponse {
-                    ok: true,
-                    message: Some(format!("Forked @{} into @{}", node.handle, forked.handle)),
-                    node: Some(forked),
-                    detail: Some(detail),
-                    board: runtime.board.get_snapshot(&resolved_board_id),
-                    boards: Some(runtime.board.list_boards()),
-                    ..Default::default()
-                },
+                Ok((forked, detail, dest_board_id, dest_title)) => {
+                    let message = if dest_board_id == resolved_board_id {
+                        format!("Forked @{} into @{}", node.handle, forked.handle)
+                    } else {
+                        format!("Forked @{} to \"{}\"", node.handle, dest_title)
+                    };
+                    UiDispatchResponse {
+                        ok: true,
+                        message: Some(message),
+                        node: Some(forked),
+                        detail: Some(detail),
+                        board: runtime.board.get_snapshot(&resolved_board_id),
+                        boards: Some(runtime.board.list_boards()),
+                        ..Default::default()
+                    }
+                }
                 Err(e) => UiDispatchResponse::err(e),
             }
         }

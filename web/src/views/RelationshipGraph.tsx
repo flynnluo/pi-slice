@@ -93,6 +93,64 @@ interface GraphLayout {
   hasOverflow: boolean;
 }
 
+interface HubRhythm {
+  mode: "idle" | "spawning" | "thinking" | "tool" | "streaming";
+  activeCount: number;
+  hasError: boolean;
+  activeBrands: AgentNodeSummary["brand"][];
+  eventSig: string;
+}
+
+function resolveHubRhythm(hubNodes: AgentNodeSummary[]): HubRhythm {
+  const active = hubNodes.filter((n) => isActiveStatus(n.status));
+  const hasError = hubNodes.some((n) => n.status === "error");
+  const settledCount = hubNodes.length - active.length;
+
+  let mode: HubRhythm["mode"] = "idle";
+  if (active.length > 0) {
+    if (active.some((n) => n.status === "running" && n.activity.kind === "streaming")) {
+      mode = "streaming";
+    } else if (
+      active.some(
+        (n) =>
+          n.status === "running" &&
+          (n.activity.kind === "tool" ||
+            n.activity.kind === "bash" ||
+            n.activity.kind === "peer"),
+      )
+    ) {
+      mode = "tool";
+    } else if (active.some((n) => n.status === "spawning")) {
+      mode = active.some((n) => n.status === "running") ? "thinking" : "spawning";
+    } else {
+      mode = "thinking";
+    }
+  }
+
+  const seenBrands = new Set<AgentNodeSummary["brand"]>();
+  const activeBrands: AgentNodeSummary["brand"][] = [];
+  for (const n of active) {
+    if (!seenBrands.has(n.brand)) {
+      seenBrands.add(n.brand);
+      activeBrands.push(n.brand);
+    }
+  }
+
+  const phaseKey = active
+    .map((n) => `${n.nodeId}:${n.status}:${n.activity.kind}:${n.activity.updatedAt}`)
+    .sort()
+    .join("|");
+  const eventSig = `${active.length}|${settledCount}|${phaseKey}`;
+
+  return {
+    mode,
+    activeCount: active.length,
+    hasError,
+    activeBrands,
+    eventSig,
+  };
+}
+
 function beamTimingVars(nodeId: string, color: string): JSX.CSSProperties {
   let hash = 2166136261;
   for (let i = 0; i < nodeId.length; i += 1) {
@@ -414,6 +472,11 @@ export function RelationshipGraph({
   const [canvasWidth, setCanvasWidth] = useState(compact ? 290 : 380);
   const [deckExpanded, setDeckExpanded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [brandTick, setBrandTick] = useState(0);
+  const [agyImpulseSeq, setAgyImpulseSeq] = useState(0);
+  const [directImpulseSeq, setDirectImpulseSeq] = useState(0);
+  const prevAgySigRef = useRef<string | null>(null);
+  const prevDirectSigRef = useRef<string | null>(null);
 
   const nodes = getAllNodes();
   const edges = peerEdges.value;
@@ -464,18 +527,62 @@ export function RelationshipGraph({
     return () => observer.disconnect();
   }, [collapsed, domain]);
 
-  const agyActiveNode = nodes.find(
-    (n) => n.parent.kind !== "direct" && isActiveStatus(n.status),
-  );
-  const directActiveNode = nodes.find(
-    (n) => n.parent.kind === "direct" && isActiveStatus(n.status),
-  );
-  const agyHasActive = Boolean(agyActiveNode);
-  const directHasActive = Boolean(directActiveNode);
-  const agyEmitColor = agyActiveNode ? brandColorVar(agyActiveNode.brand) : "#3186FF";
-  const directEmitColor = directActiveNode
-    ? brandColorVar(directActiveNode.brand)
-    : "#4D9ABF";
+  const nodeMap = new Map<string, AgentNodeSummary>();
+  for (const n of nodes) nodeMap.set(n.nodeId, n);
+  const agyAllNodes: AgentNodeSummary[] = [];
+  const directAllNodes: AgentNodeSummary[] = [];
+  for (const n of nodes) {
+    let root: AgentNodeSummary = n;
+    let guard = 0;
+    while (root.parent.kind === "node" && guard < 8) {
+      const p = nodeMap.get(root.parent.id);
+      if (!p) break;
+      root = p;
+      guard += 1;
+    }
+    if (root.parent.kind === "direct") directAllNodes.push(n);
+    else agyAllNodes.push(n);
+  }
+
+  const agyRhythm = resolveHubRhythm(agyAllNodes);
+  const directRhythm = resolveHubRhythm(directAllNodes);
+  const needsBrandCycle =
+    agyRhythm.activeBrands.length >= 2 || directRhythm.activeBrands.length >= 2;
+
+  useEffect(() => {
+    if (collapsed || !needsBrandCycle) return;
+    const t = window.setInterval(() => setBrandTick((v) => v + 1), 4500);
+    return () => window.clearInterval(t);
+  }, [collapsed, needsBrandCycle]);
+
+  useEffect(() => {
+    const prev = prevAgySigRef.current;
+    prevAgySigRef.current = agyRhythm.eventSig;
+    if (prev !== null && prev !== agyRhythm.eventSig && (agyRhythm.activeCount > 0 || prev.split("|")[0] !== "0")) {
+      setAgyImpulseSeq((v) => v + 1);
+    }
+  }, [agyRhythm.eventSig, agyRhythm.activeCount]);
+
+  useEffect(() => {
+    const prev = prevDirectSigRef.current;
+    prevDirectSigRef.current = directRhythm.eventSig;
+    if (
+      prev !== null &&
+      prev !== directRhythm.eventSig &&
+      (directRhythm.activeCount > 0 || prev.split("|")[0] !== "0")
+    ) {
+      setDirectImpulseSeq((v) => v + 1);
+    }
+  }, [directRhythm.eventSig, directRhythm.activeCount]);
+
+  const agyEmitColor =
+    agyRhythm.activeBrands.length > 0
+      ? brandColorVar(agyRhythm.activeBrands[brandTick % agyRhythm.activeBrands.length])
+      : "#3186FF";
+  const directEmitColor =
+    directRhythm.activeBrands.length > 0
+      ? brandColorVar(directRhythm.activeBrands[brandTick % directRhythm.activeBrands.length])
+      : "#4D9ABF";
 
   const agyReceivingBeam =
     domain !== "direct" &&
@@ -628,21 +735,43 @@ export function RelationshipGraph({
     hub: HubAnchor,
     label: string,
     isAgy: boolean,
-    isActive: boolean,
+    rhythm: HubRhythm,
     emitColor: string,
+    impulseSeq: number,
   ) => {
     const hubDomain: "agy" | "direct" = isAgy ? "agy" : "direct";
     const isFolded = Boolean(foldedDomains?.[hubDomain]);
-    const badgeClasses = `rel-hub-badge${isActive ? " is-emitting" : ""}${isAgy && agyReceivingBeam ? " is-receiving-beam" : ""}${isFolded ? " is-folded" : ""}${onToggleDomainFold ? " is-interactive" : ""}`;
+    const isActive = rhythm.activeCount > 0;
+    const isMulti = rhythm.activeCount >= 2;
+    const isStaticError = !isActive && rhythm.hasError;
+    const badgeClasses = [
+      "rel-hub-badge",
+      isActive ? "is-emitting" : "",
+      isActive && !isFolded ? `is-rhythm-${rhythm.mode}` : "",
+      isMulti && !isFolded ? "is-multi" : "",
+      isStaticError ? "is-has-error" : "",
+      isAgy && agyReceivingBeam ? "is-receiving-beam" : "",
+      isFolded ? "is-folded" : "",
+      onToggleDomainFold ? "is-interactive" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
     const inner = (
       <>
         {isActive && !isFolded ? (
           <>
+            <span class="rel-hub-aura" aria-hidden="true" />
             <span class="rel-hub-sonar is-ring-1" aria-hidden="true" />
             <span class="rel-hub-sonar is-ring-2" aria-hidden="true" />
           </>
         ) : null}
-        {isAgy ? <AntigravityHubIcon size={20} /> : <DirectHubIcon size={20} />}
+        {impulseSeq > 0 && !isFolded ? (
+          <span key={impulseSeq} class="rel-hub-impulse" aria-hidden="true" />
+        ) : null}
+        <span class="rel-hub-icon">
+          {isAgy ? <AntigravityHubIcon size={20} /> : <DirectHubIcon size={20} />}
+        </span>
       </>
     );
 
@@ -848,10 +977,10 @@ export function RelationshipGraph({
         </svg>
 
         {layout.agyHub
-          ? renderHub(layout.agyHub, "AGY", true, agyHasActive, agyEmitColor)
+          ? renderHub(layout.agyHub, "AGY", true, agyRhythm, agyEmitColor, agyImpulseSeq)
           : null}
         {layout.directHub
-          ? renderHub(layout.directHub, "Pi", false, directHasActive, directEmitColor)
+          ? renderHub(layout.directHub, "Pi", false, directRhythm, directEmitColor, directImpulseSeq)
           : null}
 
         {layout.cards.map((pos) => {

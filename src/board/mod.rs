@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use crate::domain::{
-    AgentNodeSummary, BoardEvent, BoardListEntry, BoardSnapshot, LiveActivity, NodeStatus,
-    PeerEdge, WorktreeInfo,
+    AgentNodeSummary, BoardEvent, BoardListEntry, BoardNodePreview, BoardSnapshot, LiveActivity,
+    NodeStatus, PeerEdge, WorktreeInfo,
 };
 use crate::util;
 
@@ -152,14 +152,42 @@ impl BoardManager {
         let guard = self.boards.read().unwrap_or_else(|e| e.into_inner());
         let mut out: Vec<BoardListEntry> = guard
             .values()
-            .map(|b| BoardListEntry {
-                board_id: b.board_id.clone(),
-                workspace_cwd: b.workspace_cwd.clone(),
-                title: b.title.clone(),
-                pending: b.pending,
-                node_count: b.nodes.len(),
-                running_count: b.nodes.iter().filter(|n| n.status.is_active()).count(),
-                updated_at: b.updated_at,
+            .map(|b| {
+                let mut sorted_nodes = b.nodes.clone();
+                sorted_nodes.sort_by(|a, b| {
+                    let a_act = u8::from(a.status.is_active());
+                    let b_act = u8::from(b.status.is_active());
+                    b_act
+                        .cmp(&a_act)
+                        .then_with(|| b.created_at.cmp(&a.created_at))
+                        .then_with(|| a.handle.cmp(&b.handle))
+                });
+                let nodes: Vec<BoardNodePreview> = sorted_nodes
+                    .into_iter()
+                    .map(|n| BoardNodePreview {
+                        node_id: n.node_id,
+                        handle: n.handle,
+                        parent: n.parent,
+                        brand: n.brand,
+                        model: n.model,
+                        thinking: n.thinking,
+                        mode: n.mode,
+                        status: n.status,
+                        activity_kind: n.activity.kind,
+                        updated_at: n.updated_at,
+                    })
+                    .collect();
+
+                BoardListEntry {
+                    board_id: b.board_id.clone(),
+                    workspace_cwd: b.workspace_cwd.clone(),
+                    title: b.title.clone(),
+                    pending: b.pending,
+                    node_count: b.nodes.len(),
+                    running_count: b.nodes.iter().filter(|n| n.status.is_active()).count(),
+                    updated_at: b.updated_at,
+                    nodes,
+                }
             })
             .collect();
         out.sort_by(|a, b| {
@@ -1223,6 +1251,11 @@ mod tests {
         let canon = fs::canonicalize(&session_path).ok();
         let linked = mgr.find_nodes_by_session_file(&session_path, canon.as_deref());
         assert_eq!(linked, vec![(b1.board_id.clone(), node.node_id.clone())]);
+
+        let listed = mgr.list_boards();
+        let listed_b1 = listed.iter().find(|b| b.board_id == b1.board_id).unwrap();
+        assert_eq!(listed_b1.nodes.len(), 1);
+        assert_eq!(listed_b1.nodes[0].handle, "gemini");
 
         // Prune empty boards keeping b3 -> removes b2 (empty & inactive), keeps b1 (non-empty) & b3 (kept)
         let pruned = mgr.prune_empty_boards(Some(&b3.board_id)).unwrap();

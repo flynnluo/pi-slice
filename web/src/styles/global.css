@@ -1,0 +1,474 @@
+/* ============================================================================
+ * Global Boards Topology Wall & Cross-Board Drag-and-Drop
+ * ============================================================================ */
+
+.gb-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-primary);
+}
+
+.gb-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+}
+
+.gb-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gb-header-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-primary);
+}
+
+.gb-header-count {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.gb-drag-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--led-green) 42%, transparent);
+  background: color-mix(in srgb, var(--led-green) 14%, transparent);
+  color: var(--led-green);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.gb-drag-mode-pill.is-fork {
+  border-color: color-mix(in srgb, var(--accent-solid) 48%, transparent);
+  background: color-mix(in srgb, var(--accent-solid) 16%, transparent);
+  color: var(--text-info);
+}
+
+.gb-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.gb-prune-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.gb-prune-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.gb-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 14px 20px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-primary) transparent;
+}
+
+.gb-grid {
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+
+@media (min-width: 700px) {
+  .gb-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1100px) {
+  .gb-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.gb-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+  cursor: pointer;
+  min-width: 0;
+  transition:
+    border-color var(--dur-fast) ease,
+    background-color var(--dur-fast) ease,
+    box-shadow var(--dur-fast) ease;
+}
+
+.gb-card:hover {
+  border-color: var(--border-primary);
+  background: color-mix(in srgb, var(--bg-tertiary) 45%, var(--bg-secondary));
+}
+
+.gb-card.is-current {
+  border-color: color-mix(in srgb, var(--accent-solid) 42%, var(--border-primary));
+}
+
+.gb-card.is-drop-move {
+  border-style: dashed;
+  border-color: var(--led-green);
+  background: color-mix(in srgb, var(--led-green) 8%, var(--bg-secondary));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--led-green) 22%, transparent);
+}
+
+.gb-card.is-drop-fork {
+  border-style: dashed;
+  border-color: var(--accent-solid);
+  background: color-mix(in srgb, var(--accent-solid) 10%, var(--bg-secondary));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-solid) 24%, transparent);
+}
+
+.gb-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  min-height: 24px;
+}
+
+.gb-card-title-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gb-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gb-rename-input {
+  width: 100%;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--ring-primary);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.gb-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.gb-card-meta-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+  margin-right: 4px;
+}
+
+.gb-card-act-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.gb-card:hover .gb-card-act-btn,
+.gb-card:focus-within .gb-card-act-btn {
+  opacity: 1;
+}
+
+.gb-card-act-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.gb-card-act-btn.is-del:hover {
+  background: var(--bg-danger);
+  color: var(--led-red);
+}
+
+.gb-card-folder {
+  margin-top: -5px;
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gb-mini-topo {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 2px;
+  min-width: 0;
+}
+
+.gb-empty-board {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-secondary);
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+
+.gb-mini-group {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.gb-mini-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.gb-mini-edge {
+  fill: none;
+  stroke: var(--border-primary);
+  stroke-width: 1.1;
+  opacity: 0.45;
+}
+
+.gb-mini-edge.is-active {
+  stroke-width: 1.5;
+  opacity: 0.78;
+}
+
+.gb-mini-hub {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gb-mini-hub.is-active {
+  border-color: color-mix(in srgb, var(--gb-emit, #3186ff) 55%, var(--border-primary));
+}
+
+.gb-mini-hub-ring {
+  position: absolute;
+  inset: -1px;
+  border-radius: 7px;
+  border: 1px solid var(--gb-emit, #3186ff);
+  opacity: 0;
+  pointer-events: none;
+  animation: gb-hub-pulse 2.7s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+}
+
+.gb-mini-hub.is-streaming .gb-mini-hub-ring {
+  animation-duration: 1.9s;
+}
+
+@keyframes gb-hub-pulse {
+  0% { transform: scale(1); opacity: 0.5; }
+  100% { transform: scale(1.42); opacity: 0; }
+}
+
+.gb-mini-list {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.gb-node-pill {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: grab;
+  min-width: 0;
+  transition: border-color var(--dur-fast) ease, opacity var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+
+.gb-node-pill:active {
+  cursor: grabbing;
+}
+
+.gb-node-pill:hover {
+  border-color: color-mix(in srgb, var(--gb-brand, var(--border-primary)) 65%, var(--border-primary));
+  background: var(--bg-tertiary);
+}
+
+.gb-node-pill.is-active {
+  border-color: color-mix(in srgb, var(--gb-brand, var(--led-yellow)) 45%, var(--border-primary));
+}
+
+.gb-node-pill.is-dragging {
+  opacity: 0.42;
+}
+
+.gb-node-icon {
+  flex: 0 0 auto;
+}
+
+.gb-node-handle {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.gb-node-model {
+  font-family: var(--font-code);
+  font-size: 10px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.gb-node-spacer {
+  flex: 1 1 auto;
+}
+
+.gb-node-overflow {
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px dashed var(--border-secondary);
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.gb-drop-banner {
+  position: absolute;
+  inset: auto 10px 10px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--led-green) 50%, transparent);
+  background: color-mix(in srgb, var(--bg-primary) 90%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--led-green);
+  font-size: 11.5px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.gb-drop-banner.is-fork {
+  border-color: color-mix(in srgb, var(--accent-solid) 55%, transparent);
+  color: var(--text-info);
+}
+
+.gb-new-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 112px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px dashed var(--border-primary);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+
+.gb-new-card:hover {
+  border-color: var(--text-secondary);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+
+.gb-new-card.is-drop-move {
+  border-color: var(--led-green);
+  background: color-mix(in srgb, var(--led-green) 10%, var(--bg-secondary));
+  color: var(--led-green);
+}
+
+.gb-new-card.is-drop-fork {
+  border-color: var(--accent-solid);
+  background: color-mix(in srgb, var(--accent-solid) 10%, var(--bg-secondary));
+  color: var(--text-info);
+}

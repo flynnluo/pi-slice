@@ -16,7 +16,7 @@ import {
   CheckIcon,
   ChevronIcon,
   CopyIcon,
-  MoveIcon,
+  ForkIcon,
   PlusIcon,
   StatusLed,
   StopIcon,
@@ -39,7 +39,7 @@ export interface DetailViewProps {
   onAbort: (nodeId: string) => void;
   onDelete: (nodeId: string) => void;
   onRename: (nodeId: string, newHandle: string) => void;
-  onMoveNode?: (nodeId: string, targetBoardId: string) => void;
+  onForkNode?: (nodeId: string, targetBoardId?: string) => void;
   boards?: BoardListEntry[];
   currentBoardId?: string;
   onOpenFile: (fileRef: string) => void;
@@ -905,7 +905,7 @@ export function DetailView({
   onAbort,
   onDelete,
   onRename,
-  onMoveNode,
+  onForkNode,
   boards = [],
   currentBoardId = "",
   onOpenFile,
@@ -919,28 +919,28 @@ export function DetailView({
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [sibDropdownOpen, setSibDropdownOpen] = useState(false);
-  const [moveOpen, setMoveOpen] = useState(false);
+  const [forkOpen, setForkOpen] = useState(false);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const siblingsRef = useRef<HTMLDivElement>(null);
   const sibDropdownRef = useRef<HTMLDivElement>(null);
-  const moveRef = useRef<HTMLDivElement>(null);
+  const forkRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setRenaming(false);
     setSibDropdownOpen(false);
-    setMoveOpen(false);
+    setForkOpen(false);
   }, [node?.nodeId]);
 
   useEffect(() => {
-    if (!moveOpen) return;
+    if (!forkOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (moveRef.current && !moveRef.current.contains(e.target as Node)) {
-        setMoveOpen(false);
+      if (forkRef.current && !forkRef.current.contains(e.target as Node)) {
+        setForkOpen(false);
       }
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
-  }, [moveOpen]);
+  }, [forkOpen]);
 
   useEffect(() => {
     if (renaming && renameInputRef.current) {
@@ -1332,49 +1332,68 @@ export function DetailView({
               </button>
             )}
 
-            {onMoveNode ? (
-              <div class="move-pop-wrap" ref={moveRef}>
-                <button
-                  type="button"
-                  class="dv-icon-btn"
-                  title="Move to another board"
-                  aria-label={`Move @${node.handle} to another board`}
-                  onClick={() => setMoveOpen((prev) => !prev)}
-                >
-                  <MoveIcon size={15} />
-                </button>
-                {moveOpen ? (
-                  <div class="move-popover" role="menu">
-                    {boards
-                      .filter((b) => b.boardId !== (currentBoardId || node.boardId))
-                      .map((b) => (
+            {onForkNode ? (() => {
+              const otherBoards = boards.filter(
+                (b) => b.boardId !== (currentBoardId || node.boardId),
+              );
+              return (
+                <div class="move-pop-wrap" ref={forkRef}>
+                  <button
+                    type="button"
+                    class="dv-icon-btn"
+                    title="Fork conversation"
+                    aria-label={`Fork @${node.handle}`}
+                    aria-haspopup="menu"
+                    aria-expanded={forkOpen}
+                    onClick={() => setForkOpen((prev) => !prev)}
+                  >
+                    <ForkIcon size={15} />
+                  </button>
+                  {forkOpen ? (
+                    <div class="move-popover" role="menu">
+                      <button
+                        type="button"
+                        class="move-pop-item"
+                        onClick={() => {
+                          setForkOpen(false);
+                          onForkNode(node.nodeId);
+                        }}
+                      >
+                        <ForkIcon size={13} />
+                        <span>This board</span>
+                      </button>
+                      {otherBoards.length > 0 ? (
+                        <div class="move-pop-sep" role="separator" />
+                      ) : null}
+                      {otherBoards.map((b) => (
                         <button
                           key={b.boardId}
                           type="button"
                           class="move-pop-item"
                           onClick={() => {
-                            setMoveOpen(false);
-                            onMoveNode(node.nodeId, b.boardId);
+                            setForkOpen(false);
+                            onForkNode(node.nodeId, b.boardId);
                           }}
                         >
                           <span>{b.title}</span>
                         </button>
                       ))}
-                    <button
-                      type="button"
-                      class="move-pop-item is-new"
-                      onClick={() => {
-                        setMoveOpen(false);
-                        onMoveNode(node.nodeId, "__new__");
-                      }}
-                    >
-                      <PlusIcon size={13} />
-                      <span>New board</span>
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
+                      <button
+                        type="button"
+                        class="move-pop-item is-new"
+                        onClick={() => {
+                          setForkOpen(false);
+                          onForkNode(node.nodeId, "__new__");
+                        }}
+                      >
+                        <PlusIcon size={13} />
+                        <span>New board</span>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })() : null}
 
             <button
               type="button"

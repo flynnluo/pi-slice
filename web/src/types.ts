@@ -155,6 +155,19 @@ export interface BoardSnapshot {
   revision: number;
 }
 
+export interface BoardNodePreview {
+  nodeId: string;
+  handle: string;
+  parent: ParentKind;
+  brand: ProviderBrand;
+  model: string | null;
+  thinking: ThinkingEffort | null;
+  mode: ExecMode;
+  status: NodeStatus;
+  activityKind: string;
+  updatedAt: number;
+}
+
 export interface BoardListEntry {
   boardId: string;
   workspaceCwd: string;
@@ -163,6 +176,7 @@ export interface BoardListEntry {
   nodeCount: number;
   runningCount: number;
   updatedAt: number;
+  nodes?: BoardNodePreview[];
 }
 
 export interface ModelCatalogEntry {
@@ -629,6 +643,7 @@ export type UiDispatchRequest =
       action: "fork_node";
       boardId?: string;
       nodeId: string;
+      targetBoardId?: string;
       entryId?: string;
       name?: string;
     }

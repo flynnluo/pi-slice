@@ -4,10 +4,9 @@ import { useState } from "preact/hooks";
 import {
   AntigravityHubIcon,
   DirectHubIcon,
+  GridOverviewIcon,
   HistoryIcon,
-  MoveIcon,
   PiMark,
-  PlusIcon,
   TrashIcon,
 } from "../icons";
 import {
@@ -40,7 +39,8 @@ export interface OverviewViewProps {
   onCreateBoard?: () => void;
   onRenameBoard?: (boardId: string, title: string) => void;
   onPruneEmptyBoards?: () => void;
-  onMoveNode?: (nodeId: string, targetBoardId: string) => void;
+  onForkNode?: (nodeId: string, targetBoardId?: string) => void;
+  onOpenGlobal: () => void;
   onQuickCommand?: (cmd: string) => void;
   onOpenFile: (filePath: string, cwd?: string) => void;
 }
@@ -107,7 +107,8 @@ export function OverviewView({
   onCreateBoard,
   onRenameBoard,
   onPruneEmptyBoards,
-  onMoveNode,
+  onForkNode,
+  onOpenGlobal,
   onQuickCommand,
   onOpenFile,
 }: OverviewViewProps): JSX.Element {
@@ -116,8 +117,6 @@ export function OverviewView({
   const globalMode = isGlobalSurface.value;
   const conn = connectionState.value;
   const ids = nodeOrder.value;
-  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
-  const [dropHoverId, setDropHoverId] = useState<string | null>(null);
   const [foldedDomains, setFoldedDomains] = useState<{ agy: boolean; direct: boolean }>({
     agy: false,
     direct: false,
@@ -132,7 +131,6 @@ export function OverviewView({
   const piIds = ids.filter((id) => getNodeSnapshot(id)?.parent.kind === "direct");
   const hasBothGroups = agyIds.length > 0 && piIds.length > 0;
   const singleDomain: "agy" | "direct" = piIds.length > 0 && agyIds.length === 0 ? "direct" : "agy";
-  const otherBoards = boards.filter((b) => b.boardId !== (meta?.boardId ?? ""));
 
   const renderCard = (id: string) => (
     <SubagentCard
@@ -145,12 +143,7 @@ export function OverviewView({
       onBeamToAgy={onBeamToAgy}
       onAbort={onAbortNode}
       onDelete={onDeleteNode}
-      onMoveNode={onMoveNode}
-      onDragStartNode={(nid) => setDraggingNodeId(nid)}
-      onDragEndNode={() => {
-        setDraggingNodeId(null);
-        setDropHoverId(null);
-      }}
+      onForkNode={onForkNode}
       onOpenFile={onOpenFile}
     />
   );
@@ -159,6 +152,16 @@ export function OverviewView({
     <div class="overview-view">
       <header class="overview-header">
         <div class="overview-header-left">
+          <button
+            type="button"
+            class="pi-icon-btn pi-global-crumb-btn"
+            title="Global"
+            aria-label="Global boards overview"
+            onClick={onOpenGlobal}
+          >
+            <GridOverviewIcon size={15} />
+          </button>
+          <span class="pi-crumb-sep" aria-hidden="true">/</span>
           <BoardSwitcher
             currentBoardId={meta?.boardId ?? ""}
             boards={boards}
@@ -361,64 +364,6 @@ export function OverviewView({
           </div>
         )}
       </div>
-
-      {draggingNodeId && onMoveNode ? (
-        <div
-          class="board-drop-dock"
-          aria-label="Drop card to move to another board"
-        >
-          <span class="board-drop-title">
-            <MoveIcon size={14} />
-            <span>Move to</span>
-          </span>
-          <div class="board-drop-pills">
-            {otherBoards.map((b) => (
-              <button
-                key={b.boardId}
-                type="button"
-                class={`board-drop-pill${dropHoverId === b.boardId ? " is-over" : ""}`}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDropHoverId(b.boardId);
-                }}
-                onDragLeave={() => {
-                  if (dropHoverId === b.boardId) setDropHoverId(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const nid = draggingNodeId;
-                  setDraggingNodeId(null);
-                  setDropHoverId(null);
-                  if (nid) onMoveNode(nid, b.boardId);
-                }}
-              >
-                {b.title}
-              </button>
-            ))}
-            <button
-              type="button"
-              class={`board-drop-pill is-new${dropHoverId === "__new__" ? " is-over" : ""}`}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDropHoverId("__new__");
-              }}
-              onDragLeave={() => {
-                if (dropHoverId === "__new__") setDropHoverId(null);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                const nid = draggingNodeId;
-                setDraggingNodeId(null);
-                setDropHoverId(null);
-                if (nid) onMoveNode(nid, "__new__");
-              }}
-            >
-              <PlusIcon size={13} />
-              <span>New board</span>
-            </button>
-          </div>
-        </div>
-      ) : null}
     </div>
   );
 }

@@ -737,51 +737,89 @@ impl AppRuntime {
     }
 
     /// Forks an existing board node (optionally at a specific `.jsonl` v2 `entry_id`) into a
-    /// fresh sibling node on the same board.
+    /// Forks an existing node (at an optional JSONL tree entry) into a fresh node on the same or target board.
     pub async fn fork_existing_node(
         &self,
         board_id: &str,
         node_id: &str,
+        target_board_id: Option<&str>,
         entry_id: Option<&str>,
         explicit_name: Option<&str>,
-    ) -> Result<(AgentNodeSummary, NodeDetailStream), String> {
+    ) -> Result<(AgentNodeSummary, NodeDetailStream, String, String), String> {
         let src = self
             .board
             .resolve_node(board_id, node_id)
             .ok_or_else(|| format!("Node `{node_id}` not found on board `{board_id}`"))?;
-        let src_file = src
+
+        let (dest_board_id, dest_title) = match target_board_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some("__new__") => {
+                let nb = self.board.create_board(&src.cwd, None)?;
+                (nb.board_id, nb.title)
+            }
+            Some(tid) if tid != board_id => {
+                let snap = self
+                    .board
+                    .get_snapshot(tid)
+                    .ok_or_else(|| format!("Board `{tid}` not found"))?;
+                (snap.board_id, snap.title)
+            }
+            _ => {
+                let title = self
+                    .board
+                    .get_snapshot(board_id)
+                    .map(|s| s.title)
+                    .unwrap_or_else(|| board_id.to_string());
+                (board_id.to_string(), title)
+            }
+        };
+        let is_cross_board = dest_board_id != board_id;
+
+        let existing_src_file = src
             .session_file
             .as_deref()
             .map(PathBuf::from)
-            .filter(|p| p.is_file())
-            .ok_or_else(|| {
-                format!(
-                    "No persisted .jsonl session file yet for @{} (send at least one message first)",
-                    src.handle
-                )
-            })?;
+            .filter(|p| p.is_file());
 
-        let s_dir = self.sessions_dir.clone();
-        let target_cwd = src.cwd.clone();
-        let entry_owned = entry_id.map(ToString::to_string);
-        let (new_sid, forked_path) = tokio::task::spawn_blocking(move || {
-            archive::fork_session_at_entry(
-                &src_file,
-                &s_dir,
-                entry_owned.as_deref(),
-                Some(&target_cwd),
-            )
-        })
-        .await
-        .map_err(|e| format!("Fork task failed: {e}"))??;
+        let (new_sid, forked_session_file, items, preview_model, preview_text) =
+            if let Some(src_file) = existing_src_file {
+                let s_dir = self.sessions_dir.clone();
+                let target_cwd = src.cwd.clone();
+                let entry_owned = entry_id.map(ToString::to_string);
+                let (sid, forked_path) = tokio::task::spawn_blocking(move || {
+                    archive::fork_session_at_entry(
+                        &src_file,
+                        &s_dir,
+                        entry_owned.as_deref(),
+                        Some(&target_cwd),
+                    )
+                })
+                .await
+                .map_err(|e| format!("Fork task failed: {e}"))??;
 
-        let preview_path = forked_path.clone();
-        let preview =
-            tokio::task::spawn_blocking(move || archive::load_session_timeline(&preview_path, 400))
+                let preview_path = forked_path.clone();
+                let preview = tokio::task::spawn_blocking(move || {
+                    archive::load_session_timeline(&preview_path, 400)
+                })
                 .await
                 .map_err(|e| format!("Failed to load forked session: {e}"))??;
+                (
+                    sid,
+                    Some(forked_path.to_string_lossy().into_owned()),
+                    preview.items,
+                    preview.meta.model,
+                    preview.meta.preview,
+                )
+            } else {
+                (
+                    util::uuid_v7(),
+                    None,
+                    Vec::new(),
+                    None,
+                    src.task_brief.clone(),
+                )
+            };
 
-        let model = src.model.clone().or(preview.meta.model.clone());
+        let model = src.model.clone().or(preview_model);
         let brand = model
             .as_deref()
             .map(util::classify_brand)
@@ -790,21 +828,40 @@ impl AppRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
-            .or_else(|| Some(format!("{}-fork", src.handle)));
+            .or_else(|| {
+                if is_cross_board {
+                    Some(src.handle.clone())
+                } else {
+                    Some(format!("{}-fork", src.handle))
+                }
+            });
         let (handle, handle_locked) =
             self.board
-                .allocate_handle(board_id, desired_name.as_deref(), model.as_deref());
+                .allocate_handle(&dest_board_id, desired_name.as_deref(), model.as_deref());
+
+        let parent = if is_cross_board {
+            match &src.parent {
+                ParentKind::Agy => ParentKind::Agy,
+                _ => ParentKind::Direct,
+            }
+        } else {
+            ParentKind::Direct
+        };
 
         let now = util::now_ms();
         let new_node_id = util::uuid_v7();
         let summary = AgentNodeSummary {
             node_id: new_node_id.clone(),
-            board_id: board_id.to_string(),
+            board_id: dest_board_id.clone(),
             handle: handle.clone(),
             handle_locked,
-            title: format!("{} (fork)", src.title),
-            task_brief: preview.meta.preview.clone(),
-            parent: ParentKind::Direct,
+            title: if is_cross_board {
+                src.title.clone()
+            } else {
+                format!("{} (fork)", src.title)
+            },
+            task_brief: preview_text.clone(),
+            parent,
             depth: 0,
             role: src.role,
             mode: src.mode,
@@ -814,17 +871,17 @@ impl AppRuntime {
             cwd: src.cwd.clone(),
             worktree: None,
             session_id: new_sid,
-            session_file: Some(forked_path.to_string_lossy().into_owned()),
+            session_file: forked_session_file,
             status: NodeStatus::Hibernated,
             docked_to_agy: false,
             activity: LiveActivity::settled(
                 format!("Forked from @{}", src.handle),
                 now,
             ),
-            conclusion_preview: if preview.meta.preview.is_empty() {
+            conclusion_preview: if preview_text.is_empty() {
                 None
             } else {
-                Some(preview.meta.preview.clone())
+                Some(preview_text)
             },
             touched_files: Vec::new(),
             diff_stat: None,
@@ -839,22 +896,22 @@ impl AppRuntime {
             last_error: None,
         };
 
-        let saved = self.board.add_node(board_id, summary)?;
+        let saved = self.board.add_node(&dest_board_id, summary)?;
         let detail = NodeDetailStream {
             node_id: new_node_id.clone(),
-            items: preview.items,
+            items,
             queued_steer: Vec::new(),
             queued_follow_up: Vec::new(),
             revision: 1,
         };
         self.pool.register_node(saved.clone(), None).await;
         self.event_hub.publish(BoardEvent::NodeUpsert {
-            board_id: board_id.to_string(),
+            board_id: dest_board_id.clone(),
             node: saved.clone(),
         });
         self.publish_boards_updated(None, None);
 
-        Ok((saved, detail))
+        Ok((saved, detail, dest_board_id, dest_title))
     }
 
     /// Pulls an external `.jsonl` session into `board_id` via `Fork` (default) or `Adopt`.

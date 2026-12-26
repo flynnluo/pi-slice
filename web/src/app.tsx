@@ -4,6 +4,7 @@ import "./styles/tokens.css";
 import "./styles/layout.css";
 import "./styles/graph.css";
 import "./styles/cards.css";
+import "./styles/global.css";
 import "./styles/detail.css";
 import "./styles/composer.css";
 
@@ -42,6 +43,7 @@ import {
   isGlobalSurface,
   markNodesRecentlyBeamed,
   modelsCatalog,
+  openGlobalView,
   openNodeDetail,
   pendingAutoFollowBoard,
   pendingFocusEvent,
@@ -72,6 +74,7 @@ import type {
 } from "./types";
 import { BoardSwitcher } from "./views/BoardSwitcher";
 import { DetailView } from "./views/DetailView";
+import { GlobalBoardsView } from "./views/GlobalBoardsView";
 import { HistorySheet } from "./views/HistorySheet";
 import { ActiveSummaryPill, OverviewView } from "./views/OverviewView";
 import { RelationshipGraph } from "./views/RelationshipGraph";
@@ -531,10 +534,32 @@ function App() {
     (boardId: string) => {
       loadedDetailIdsRef.current.clear();
       void handleDispatch({ action: "switch_board", boardId }).then((res) => {
-        if (!res.ok && res.error) showToast("error", res.error);
+        if (!res.ok && res.error) {
+          showToast("error", res.error);
+        } else {
+          backToOverview();
+        }
       });
     },
     [handleDispatch],
+  );
+
+  const handleOpenNodeFromGlobal = useCallback(
+    (boardId: string, nodeId: string) => {
+      if (boardId === boardMeta.peek()?.boardId) {
+        focusNodeAndLoad(nodeId);
+        return;
+      }
+      loadedDetailIdsRef.current.clear();
+      void handleDispatch({ action: "switch_board", boardId }).then((res) => {
+        if (!res.ok && res.error) {
+          showToast("error", res.error);
+          return;
+        }
+        focusNodeAndLoad(nodeId);
+      });
+    },
+    [focusNodeAndLoad, handleDispatch],
   );
 
   const handleDeleteBoard = useCallback(
@@ -560,8 +585,9 @@ function App() {
     }).then((res) => {
       if (!res.ok && res.error) {
         showToast("error", res.error);
-      } else if (res.message) {
-        showToast("info", res.message);
+      } else {
+        backToOverview();
+        if (res.message) showToast("info", res.message);
       }
     });
   }, [handleDispatch]);
@@ -581,10 +607,51 @@ function App() {
     [handleDispatch],
   );
 
-  const handleMoveNode = useCallback(
-    (nodeId: string, targetBoardId: string) => {
+  const handleForkNode = useCallback(
+    (nodeId: string, targetBoardId?: string) => {
+      const currentBoardId = boardMeta.peek()?.boardId;
+      const isSameBoard = !targetBoardId || targetBoardId === currentBoardId;
+      void handleDispatch({
+        action: "fork_node",
+        nodeId,
+        ...(targetBoardId ? { targetBoardId } : {}),
+      }).then((res) => {
+        if (!res.ok) {
+          if (res.error) showToast("error", res.error);
+          return;
+        }
+        if (isSameBoard && res.node) {
+          focusNodeAndLoad(res.node.nodeId);
+        }
+        if (res.message) showToast("info", res.message);
+      });
+    },
+    [focusNodeAndLoad, handleDispatch],
+  );
+
+  const handleMoveNodeFromGlobal = useCallback(
+    (srcBoardId: string, nodeId: string, targetBoardId: string) => {
       void handleDispatch({
         action: "move_node",
+        boardId: srcBoardId,
+        nodeId,
+        targetBoardId,
+      }).then((res) => {
+        if (!res.ok && res.error) {
+          showToast("error", res.error);
+        } else if (res.message) {
+          showToast("info", res.message);
+        }
+      });
+    },
+    [handleDispatch],
+  );
+
+  const handleForkNodeFromGlobal = useCallback(
+    (srcBoardId: string, nodeId: string, targetBoardId: string) => {
+      void handleDispatch({
+        action: "fork_node",
+        boardId: srcBoardId,
         nodeId,
         targetBoardId,
       }).then((res) => {
@@ -632,9 +699,26 @@ function App() {
     if (!autoFollowEv) return;
     pendingAutoFollowBoard.value = null;
     if (autoFollowEv.boardId === boardMeta.peek()?.boardId) return;
+    if (activeView.peek() === "global") {
+      showToast("info", `Dispatched on ${autoFollowEv.title}`);
+      return;
+    }
     void bootstrapBoard(autoFollowEv.boardId);
     showToast("info", `Switched to ${autoFollowEv.title}`);
   }, [autoFollowEv?.seq, bootstrapBoard]);
+
+  // Escape from Global returns to current board Overview
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape" && activeView.peek() === "global" && !historyOpen.peek()) {
+        e.preventDefault();
+        backToOverview();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const handlePruneEmptyBoards = useCallback(() => {
     const currentId = boardMeta.peek()?.boardId;
@@ -793,11 +877,12 @@ function App() {
   const isWideOverview = shellWidth >= 740;
   const isWideHistory = shellWidth >= 780;
   const isMasterDetail = shellWidth >= 920;
+  const inGlobal = view === "global";
   const inMasterDetail = isMasterDetail && view === "detail" && Boolean(curNodeId);
 
   const composerEl = (
     <CliComposer
-      activeView={view}
+      activeView={view === "detail" ? "detail" : "overview"}
       activeNode={view === "detail" ? activeNode : null}
       nodes={allNodes}
       models={catalog}
@@ -826,11 +911,37 @@ function App() {
       class={`pi-shell${isWideOverview ? " is-wide" : ""}${isMasterDetail ? " is-master-detail" : ""}`}
     >
       <main class="pi-stage">
-        {inMasterDetail && curNodeId ? (
+        {inGlobal ? (
+          <div key="global" class="pi-view-pane">
+            <GlobalBoardsView
+              boards={boardsList.value}
+              currentBoardId={meta?.boardId ?? ""}
+              onSelectBoard={handleSwitchBoard}
+              onOpenNode={handleOpenNodeFromGlobal}
+              onCreateBoard={handleCreateBoard}
+              onRenameBoard={handleRenameBoard}
+              onDeleteBoard={handleDeleteBoard}
+              onPruneEmptyBoards={handlePruneEmptyBoards}
+              onOpenHistory={handleOpenHistory}
+              onMoveNode={handleMoveNodeFromGlobal}
+              onForkNode={handleForkNodeFromGlobal}
+            />
+          </div>
+        ) : inMasterDetail && curNodeId ? (
           <div key="master-detail" class="pi-workspace-split">
             <aside class="pi-master-rail" aria-label="Board navigation rail">
               <header class="pi-rail-header">
                 <div class="pi-rail-header-left">
+                  <button
+                    type="button"
+                    class="pi-icon-btn pi-global-crumb-btn"
+                    title="Global"
+                    aria-label="Global boards overview"
+                    onClick={openGlobalView}
+                  >
+                    <GridOverviewIcon size={15} />
+                  </button>
+                  <span class="pi-crumb-sep" aria-hidden="true">/</span>
                   <BoardSwitcher
                     currentBoardId={meta?.boardId ?? ""}
                     boards={boardsList.value}
@@ -844,15 +955,6 @@ function App() {
                   <ActiveSummaryPill />
                 </div>
                 <div class="pi-rail-header-actions">
-                  <button
-                    type="button"
-                    class="pi-icon-btn"
-                    title="Full Overview"
-                    aria-label="Return to full overview"
-                    onClick={backToOverview}
-                  >
-                    <GridOverviewIcon size={15} />
-                  </button>
                   <button
                     type="button"
                     class="pi-icon-btn"
@@ -885,7 +987,7 @@ function App() {
                 onAbort={handleAbortNode}
                 onDelete={handleDeleteNode}
                 onRename={handleRenameNode}
-                onMoveNode={handleMoveNode}
+                onForkNode={handleForkNode}
                 boards={boardsList.value}
                 currentBoardId={meta?.boardId ?? ""}
                 onOpenFile={(fileRef) =>
@@ -913,7 +1015,7 @@ function App() {
               onAbort={handleAbortNode}
               onDelete={handleDeleteNode}
               onRename={handleRenameNode}
-              onMoveNode={handleMoveNode}
+              onForkNode={handleForkNode}
               boards={boardsList.value}
               currentBoardId={meta?.boardId ?? ""}
               onOpenFile={(fileRef) =>
@@ -941,7 +1043,8 @@ function App() {
               onCreateBoard={handleCreateBoard}
               onRenameBoard={handleRenameBoard}
               onPruneEmptyBoards={handlePruneEmptyBoards}
-              onMoveNode={handleMoveNode}
+              onForkNode={handleForkNode}
+              onOpenGlobal={openGlobalView}
               onQuickCommand={handleQuickCommand}
               onOpenFile={handleOpenFile}
             />
@@ -949,7 +1052,7 @@ function App() {
         )}
       </main>
 
-      {!inMasterDetail ? composerEl : null}
+      {!inMasterDetail && !inGlobal ? composerEl : null}
 
       <HistorySheet
         open={showHistory}
