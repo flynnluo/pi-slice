@@ -1,0 +1,235 @@
+/* ============================================================================
+ * Pi Slice Design Tokens — Native Antigravity Host Fidelity
+ * Maps 1:1 to SEP-1865 / Antigravity injected CSS variables with light-dark()
+ * ============================================================================ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces — Seamless Native Antigravity Obsidian Elevation */
+  --bg-primary: var(--color-background-primary, light-dark(#ffffff, #0f1115));
+  --bg-secondary: var(--color-background-secondary, light-dark(#f6f7f9, #15181e));
+  --bg-tertiary: var(--color-background-tertiary, light-dark(#eceff3, #1d212a));
+  --bg-inverse: var(--color-background-inverse, light-dark(#181a1f, #f2f4f8));
+
+  /* Refined Dark-Mode Primary Accent (replaces glaring pure-white fills) */
+  --accent-solid: light-dark(#2563eb, #3b82f6);
+  --accent-solid-hover: light-dark(#1d4ed8, #4f8ff7);
+  --accent-solid-fg: #f8fafc;
+  --accent-tint: light-dark(rgba(37, 99, 235, 0.1), rgba(59, 130, 246, 0.16));
+
+  /* Semantic Role Pill Accents */
+  --role-reviewer-fg: light-dark(#4f46e5, #a5b4fc);
+  --role-reviewer-bg: light-dark(rgba(79, 70, 229, 0.1), rgba(129, 140, 248, 0.14));
+  --role-worker-fg: light-dark(#b45309, #fcd34d);
+  --role-worker-bg: light-dark(rgba(217, 119, 6, 0.1), rgba(251, 191, 36, 0.14));
+
+  /* Semantic Surface Tints */
+  --bg-info: var(
+    --color-background-info,
+    light-dark(rgba(37, 99, 235, 0.08), rgba(96, 165, 250, 0.14))
+  );
+  --bg-success: var(
+    --color-background-success,
+    light-dark(rgba(21, 128, 61, 0.09), rgba(74, 222, 128, 0.14))
+  );
+  --bg-warning: var(
+    --color-background-warning,
+    light-dark(rgba(180, 83, 9, 0.1), rgba(251, 191, 36, 0.14))
+  );
+  --bg-danger: var(
+    --color-background-danger,
+    light-dark(rgba(220, 38, 38, 0.09), rgba(248, 113, 113, 0.14))
+  );
+
+  /* Text — calibrated 3-tier luminance so muted CLI metadata stays legible */
+  --text-primary: var(--color-text-primary, light-dark(#161920, #f3f5f8));
+  --text-secondary: color-mix(in srgb, var(--text-primary) 74%, var(--bg-primary));
+  --text-tertiary: color-mix(in srgb, var(--text-primary) 58%, var(--bg-primary));
+  --text-inverse: var(--color-text-inverse, light-dark(#ffffff, #121418));
+  --text-info: var(--color-text-info, light-dark(#2563eb, #60a5fa));
+  --text-success: var(--color-text-success, light-dark(#15803d, #4ade80));
+  --text-warning: var(--color-text-warning, light-dark(#b45309, #fbbf24));
+  --text-danger: var(--color-text-danger, light-dark(#dc2626, #f87171));
+
+  /* Borders & Focus Ring */
+  --border-primary: var(
+    --color-border-primary,
+    light-dark(rgba(15, 23, 42, 0.13), rgba(255, 255, 255, 0.12))
+  );
+  --border-secondary: var(
+    --color-border-secondary,
+    light-dark(rgba(15, 23, 42, 0.075), rgba(255, 255, 255, 0.065))
+  );
+  --ring-primary: var(--color-ring-primary, light-dark(#2563eb, #60a5fa));
+
+  /* Typography */
+  --font-ui: var(
+    --font-sans,
+    -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif
+  );
+  --font-code: var(
+    --font-mono,
+    ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace
+  );
+
+  /* Provider Brand Accents (calibrated for light & dark contrast) */
+  --brand-openai: light-dark(#0f9d76, #19c37d);
+  --brand-gemini: light-dark(#2563eb, #60a5fa);
+  --brand-claude: light-dark(#c2623a, #e8926e);
+  --brand-deepseek: light-dark(#3b5bff, #6b88ff);
+  --brand-qwen: light-dark(#615ced, #a855f7);
+  --brand-kimi: light-dark(#0284c7, #38bdf8);
+  --brand-grok: light-dark(#374151, #e5e7eb);
+  --brand-meta: light-dark(#0064e0, #55a3ff);
+  --brand-xiaomi: light-dark(#ea580c, #ff7a1a);
+  --brand-glm: light-dark(#2563eb, #38bdf8);
+  --brand-minimax: light-dark(#e11d48, #fb7185);
+  --brand-mistral: light-dark(#d97706, #fbbf24);
+  --brand-other: light-dark(#64748b, #94a3b8);
+
+  /* Semantic Traffic-Light LED Palette (Red / Orange / Yellow / Green / Slate) */
+  --led-green: light-dark(#16a34a, #4ade80);
+  --led-yellow: light-dark(#ca8a04, #facc15);
+  --led-orange: light-dark(#ea580c, #fb923c);
+  --led-red: light-dark(#dc2626, #f87171);
+  --led-slate: light-dark(#94a3b8, #64748b);
+
+  /* Geometry & Motion */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-pill: 999px;
+
+  --shadow-popover: light-dark(
+    0 8px 24px rgba(15, 23, 42, 0.12),
+    0 10px 28px rgba(0, 0, 0, 0.45)
+  );
+
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 120ms;
+  --dur-view: 160ms;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+/* ============================================================================
+ * Shared Semantic Status LED (GPU-composited breathing / ripple motion)
+ * ============================================================================ */
+
+.pi-led {
+  position: relative;
+  display: inline-block;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.pi-led-sm {
+  width: 7px;
+  height: 7px;
+}
+
+.pi-led-md {
+  width: 8px;
+  height: 8px;
+}
+
+.pi-led::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Yellow breathing: spawning / thinking / tool execution */
+.pi-led.is-thinking {
+  background: var(--led-yellow);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--led-yellow) 55%, transparent);
+  animation: pi-led-breathe 1.5s ease-in-out infinite;
+}
+
+.pi-led.is-thinking::after {
+  border: 1.5px solid var(--led-yellow);
+  animation: pi-led-ring 1.8s var(--ease-spring) infinite;
+}
+
+/* Green ripple: actively streaming output */
+.pi-led.is-streaming {
+  background: var(--led-green);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--led-green) 60%, transparent);
+}
+
+.pi-led.is-streaming::after {
+  border: 1.5px solid var(--led-green);
+  animation: pi-led-ring 1.35s var(--ease-spring) infinite;
+}
+
+/* Green steady: settled cleanly & ready */
+.pi-led.is-idle {
+  background: var(--led-green);
+  opacity: 0.9;
+}
+
+/* Orange breathing: compacting context */
+.pi-led.is-compacting {
+  background: var(--led-orange);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--led-orange) 50%, transparent);
+  animation: pi-led-breathe 1.6s ease-in-out infinite;
+}
+
+/* Orange steady: aborted */
+.pi-led.is-aborted {
+  background: var(--led-orange);
+  opacity: 0.92;
+}
+
+/* Red subtle danger halo: error */
+.pi-led.is-error {
+  background: var(--led-red);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--led-red) 55%, transparent);
+}
+
+/* Muted slate: hibernated / sleeping */
+.pi-led.is-hibernated {
+  background: var(--led-slate);
+  opacity: 0.55;
+}
+
+@keyframes pi-led-breathe {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.84);
+  }
+}
+
+@keyframes pi-led-ring {
+  0% {
+    opacity: 0.72;
+    transform: scale(0.65);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.85);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pi-led,
+  .pi-led::after {
+    animation: none !important;
+  }
+}

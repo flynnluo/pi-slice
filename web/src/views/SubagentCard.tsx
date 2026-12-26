@@ -1,0 +1,484 @@
+import { useComputed, type ReadonlySignal } from "@preact/signals";
+import type { JSX } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { shortModelName } from "../bridge";
+import {
+  BeamToAgyIcon,
+  BrandIcon,
+  CheckIcon,
+  MoveIcon,
+  PlusIcon,
+  StatusLed,
+  StopIcon,
+  TrashIcon,
+  WorktreeBranchIcon,
+  brandColorVar,
+} from "../icons";
+import {
+  hoveredNodeId,
+  isActiveStatus,
+  recentlyBeamedIds,
+  showToast,
+} from "../store/board";
+import type { AgentNodeSummary, BoardListEntry } from "../types";
+
+export interface SubagentCardProps {
+  nodeSignal: ReadonlySignal<AgentNodeSummary | null>;
+  canDockToAgy?: boolean;
+  boards?: BoardListEntry[];
+  currentBoardId?: string;
+  onSelect: (nodeId: string) => void;
+  onBeamToAgy: (nodeId: string) => void;
+  onAbort: (nodeId: string) => void;
+  onDelete: (nodeId: string) => void;
+  onMoveNode?: (nodeId: string, targetBoardId: string) => void;
+  onDragStartNode?: (nodeId: string) => void;
+  onDragEndNode?: () => void;
+  onOpenFile: (filePath: string, cwd?: string) => void;
+}
+
+function formatElapsed(startedAt: number | null, now: number): string {
+  if (!startedAt) return "0s";
+  const sec = Math.max(0, Math.floor((now - startedAt) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  if (min < 60) return `${min}m ${rem}s`;
+  const hr = Math.floor(min / 60);
+  return `${hr}h ${min % 60}m`;
+}
+
+function formatRelativeAge(updatedAt: number, now: number): string {
+  if (!updatedAt) return "";
+  const sec = Math.max(0, Math.floor((now - updatedAt) / 1000));
+  if (sec < 10) return "just now";
+  if (sec < 60) return `${sec}s ago`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  return `${Math.floor(hr / 24)}d ago`;
+}
+
+function shortBranchLabel(branch: string): string {
+  return branch.replace(/^pi-slice\//, "");
+}
+
+function shortFileLabel(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/");
+  const parts = normalized.split("/");
+  if (parts.length <= 2) return normalized;
+  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+}
+
+function compactDiffStat(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const summary = trimmed.includes("\n")
+    ? (trimmed.split("\n").filter((l) => l.trim().length > 0).pop() ?? "").trim()
+    : trimmed;
+  if (!summary) return null;
+  return summary.length > 36 ? `${summary.slice(0, 35)}…` : summary;
+}
+
+/** Client-side Markdown stripper so even older persisted summaries render cleanly. */
+function cleanPreviewText(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/(?:^|\s)#{1,6}\s+/g, " ")
+    .replace(/(?:^|\s)(?:-{3,}|\*{3,}|_{3,})(?=\s|$)/g, " ")
+    .replace(/^\s*[-*>]\s+/gm, "")
+    .replace(/\*\*/g, "")
+    .replace(/__/g, "")
+    .replace(/`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function copyBranchMergeCmd(branch: string): Promise<void> {
+  const cmd = `git merge --no-ff ${branch}`;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(cmd);
+      showToast("info", `Copied: ${cmd}`);
+      return;
+    }
+  } catch {
+    // ignore clipboard fallback below
+  }
+  showToast("info", `Merge command: ${cmd}`);
+}
+
+export function SubagentCard({
+  nodeSignal,
+  canDockToAgy = true,
+  boards = [],
+  currentBoardId = "",
+  onSelect,
+  onBeamToAgy,
+  onAbort,
+  onDelete,
+  onMoveNode,
+  onDragStartNode,
+  onDragEndNode,
+  onOpenFile,
+}: SubagentCardProps): JSX.Element | null {
+  const node = nodeSignal.value;
+  const [moveOpen, setMoveOpen] = useState(false);
+  const moveRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!moveOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (moveRef.current && !moveRef.current.contains(e.target as Node)) {
+        setMoveOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [moveOpen]);
+
+  const isHighlightedSig = useComputed(() => {
+    const cur = nodeSignal.value;
+    return cur !== null && hoveredNodeId.value === cur.nodeId;
+  });
+  const isHighlighted = isHighlightedSig.value;
+
+  const justBeamedSig = useComputed(() => {
+    const cur = nodeSignal.value;
+    return cur !== null && Boolean(recentlyBeamedIds.value[cur.nodeId]);
+  });
+  const justBeamed = justBeamedSig.value;
+
+  const active = node !== null && isActiveStatus(node.status);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const timer = setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+
+  if (!node) return null;
+
+  const brandColor = brandColorVar(node.brand);
+  const modelText = shortModelName(node.model);
+  const thinkingText =
+    node.thinking && node.thinking !== "off" ? node.thinking : null;
+
+  const isStreaming =
+    node.status === "running" && node.activity.kind === "streaming";
+  const titleIsHandle =
+    node.title.trim().replace(/^@+/, "").toLowerCase() ===
+    node.handle.trim().toLowerCase();
+  const rawBrief =
+    node.taskBrief.trim() || (!titleIsHandle ? node.title.trim() : "");
+  const brief = cleanPreviewText(rawBrief);
+  const conclusion = node.conclusionPreview
+    ? cleanPreviewText(node.conclusionPreview)
+    : "";
+  const visibleFiles = node.touchedFiles.slice(0, 4);
+  const extraFileCount = Math.max(0, node.touchedFiles.length - visibleFiles.length);
+  const diffSummary = compactDiffStat(node.diffStat);
+
+  const handleCardKeyDown = (e: KeyboardEvent) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onSelect(node.nodeId);
+    }
+  };
+
+  return (
+    <article
+      draggable={Boolean(onMoveNode)}
+      class={`subagent-card${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isHighlighted ? " is-highlighted" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
+      style={{ "--card-brand": brandColor } as JSX.CSSProperties}
+      role="button"
+      tabIndex={0}
+      aria-label={`Open @${node.handle} detail view`}
+      onDragStart={(e) => {
+        if (!onMoveNode) return;
+        setMoveOpen(false);
+        e.dataTransfer?.setData("text/plain", node.nodeId);
+        onDragStartNode?.(node.nodeId);
+      }}
+      onDragEnd={() => onDragEndNode?.()}
+      onClick={() => onSelect(node.nodeId)}
+      onKeyDown={handleCardKeyDown}
+      onMouseEnter={() => {
+        hoveredNodeId.value = node.nodeId;
+      }}
+      onMouseLeave={() => {
+        if (hoveredNodeId.peek() === node.nodeId) {
+          hoveredNodeId.value = null;
+        }
+      }}
+    >
+      {/* Row 1: Bare True-Color Brand Icon, Bright @handle, LED, Semantic Role Pill, Timer & Smart-Reveal Actions */}
+      <div class="card-header">
+        <div class="card-identity">
+          <BrandIcon brand={node.brand} size={18} className="card-brand-icon" />
+
+          <span class="card-handle">@{node.handle}</span>
+
+          <StatusLed
+            status={node.status}
+            activityKind={node.activity.kind}
+            size="sm"
+          />
+
+          {node.role ? (
+            <span class={`card-pill card-pill-role is-${node.role}`}>
+              {node.role === "worker" ? "Worker" : "Reviewer"}
+            </span>
+          ) : null}
+
+          <span class={`card-pill card-pill-mode is-${node.mode}`}>
+            {node.mode === "readonly" ? "RO" : "WRITE"}
+          </span>
+        </div>
+
+        <div class="card-right-slot">
+          <span class={`card-timer${active ? " is-live" : ""}`}>
+            {active
+              ? formatElapsed(node.startedAt ?? node.createdAt, now)
+              : formatRelativeAge(node.updatedAt, now)}
+          </span>
+
+          <div
+            class={`card-actions${active || justBeamed ? " is-pinned" : ""}`}
+          >
+            {canDockToAgy ? (
+              <button
+                type="button"
+                class={`card-action-btn card-beam-btn${justBeamed ? " is-beamed" : ""}`}
+                title={
+                  justBeamed
+                    ? "Attached to Antigravity"
+                    : "Attach summary to Antigravity"
+                }
+                aria-label="Attach summary to Antigravity"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onBeamToAgy(node.nodeId);
+                }}
+              >
+                {justBeamed ? (
+                  <CheckIcon size={16} />
+                ) : (
+                  <BeamToAgyIcon size={16} />
+                )}
+              </button>
+            ) : null}
+
+            {active ? (
+              <button
+                type="button"
+                class="card-action-btn card-stop-btn is-always-visible"
+                title="Stop subagent"
+                aria-label={`Stop @${node.handle}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAbort(node.nodeId);
+                }}
+              >
+                <StopIcon size={14} />
+              </button>
+            ) : null}
+
+            {onMoveNode ? (
+              <div class="move-pop-wrap" ref={moveRef} onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  class="card-action-btn"
+                  title="Move to another board"
+                  aria-label={`Move @${node.handle} to another board`}
+                  onClick={() => setMoveOpen((prev) => !prev)}
+                >
+                  <MoveIcon size={15} />
+                </button>
+                {moveOpen ? (
+                  <div class="move-popover" role="menu">
+                    {boards
+                      .filter((b) => b.boardId !== (currentBoardId || node.boardId))
+                      .map((b) => (
+                        <button
+                          key={b.boardId}
+                          type="button"
+                          class="move-pop-item"
+                          onClick={() => {
+                            setMoveOpen(false);
+                            onMoveNode(node.nodeId, b.boardId);
+                          }}
+                        >
+                          <span>{b.title}</span>
+                        </button>
+                      ))}
+                    <button
+                      type="button"
+                      class="move-pop-item is-new"
+                      onClick={() => {
+                        setMoveOpen(false);
+                        onMoveNode(node.nodeId, "__new__");
+                      }}
+                    >
+                      <PlusIcon size={13} />
+                      <span>New board</span>
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <button
+              type="button"
+              class="card-action-btn card-delete-btn"
+              title="Delete from board"
+              aria-label={`Delete @${node.handle}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDelete(node.nodeId);
+              }}
+            >
+              <TrashIcon size={16} />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Row 2: Clean Metadata Strip */}
+      <div class="card-meta-row">
+        <span class="card-model" title={node.model ?? "Default model"}>
+          {modelText}
+        </span>
+        {thinkingText ? (
+          <>
+            <span class="card-meta-dot">·</span>
+            <span class="card-thinking-tag">{thinkingText}</span>
+          </>
+        ) : null}
+
+        {node.worktree && !node.worktree.mergedOrCleaned ? (
+          <>
+            <span class="card-meta-dot">·</span>
+            <button
+              type="button"
+              class="card-worktree-chip"
+              title={`Isolated worktree ${node.worktree.branch} — click to copy git merge command`}
+              onClick={(e) => {
+                e.stopPropagation();
+                void copyBranchMergeCmd(node.worktree!.branch);
+              }}
+            >
+              <WorktreeBranchIcon size={13} />
+              <span>{shortBranchLabel(node.worktree.branch)}</span>
+            </button>
+          </>
+        ) : null}
+
+        {node.status === "hibernated" ? (
+          <>
+            <span class="card-meta-dot">·</span>
+            <span
+              class="card-meta-muted"
+              title="Process hibernated to save memory; resumes automatically on send"
+            >
+              Sleeping
+            </span>
+          </>
+        ) : null}
+
+        <span class="card-meta-spacer" />
+
+        {active && node.decodeTps && node.decodeTps > 0 ? (
+          <span class="card-meta-metric">{Math.round(node.decodeTps)} tok/s</span>
+        ) : node.contextPct !== null && node.contextPct !== undefined ? (
+          <span
+            class={`card-meta-metric${node.contextPct >= 80 ? " is-warn" : ""}`}
+            title="Context window usage"
+          >
+            {Math.round(node.contextPct)}% ctx
+          </span>
+        ) : null}
+      </div>
+
+      {/* Row 3: Live Activity or Clean 2-Line Summary */}
+      {active ? (
+        <>
+          <div class="card-ticker" aria-live="polite">
+            <span
+              key={`${node.activity.updatedAt}-${node.activity.summary}`}
+              class="card-ticker-text"
+            >
+              {cleanPreviewText(
+                node.activity.summary ||
+                  (node.status === "spawning"
+                    ? "Starting pi subprocess…"
+                    : node.status === "compacting"
+                      ? "Compacting conversation context…"
+                      : "Thinking…"),
+              )}
+            </span>
+          </div>
+          {brief ? <p class="card-brief is-single">{brief}</p> : null}
+        </>
+      ) : node.status === "error" ? (
+        <div class="card-error-line">
+          {cleanPreviewText(
+            node.lastError || node.activity.summary || "Subagent exited with an error.",
+          )}
+        </div>
+      ) : conclusion ? (
+        <p class="card-conclusion">{conclusion}</p>
+      ) : brief ? (
+        <p class="card-brief">{brief}</p>
+      ) : node.status === "aborted" ? (
+        <div class="card-aborted-line">Aborted before completion.</div>
+      ) : null}
+
+      {/* Row 4: Touched Files & Diff Stat Footer */}
+      {visibleFiles.length > 0 ||
+      diffSummary ||
+      node.interventions.length > 0 ? (
+        <div class="card-footer">
+          {visibleFiles.map((file) => (
+            <button
+              key={file}
+              type="button"
+              class="card-file-pill"
+              title={`Open ${file} in side pane`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenFile(file, node.worktree?.path || node.cwd);
+              }}
+            >
+              {shortFileLabel(file)}
+            </button>
+          ))}
+          {extraFileCount > 0 ? (
+            <span class="card-file-more">+{extraFileCount}</span>
+          ) : null}
+          {diffSummary ? (
+            <span class="card-diff-stat" title={node.diffStat ?? diffSummary}>
+              {diffSummary}
+            </span>
+          ) : null}
+          {node.interventions.length > 0 ? (
+            <span
+              class="card-intervention-pill"
+              title={node.interventions.join(" · ")}
+            >
+              Intervened
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+    </article>
+  );
+}

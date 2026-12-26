@@ -1,0 +1,12 @@
+{
+  "pi-slice-fastpath": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./bin/pi-slice hook",
+        "timeout": 5
+      }
+    ]
+  }
+}

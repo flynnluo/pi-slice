@@ -1,0 +1,25 @@
+[package]
+name = "pi-slice"
+version = "0.0.0"
+edition = "2021"
+license-file = "LICENSE"
+description = "Standalone Antigravity multi-provider subagent workbench and native pi (--mode rpc) side-pane CLI"
+
+[[bin]]
+name = "pi-slice"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "io-std", "sync", "time", "net", "signal", "fs"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

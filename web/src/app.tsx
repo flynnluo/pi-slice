@@ -1,0 +1,865 @@
+import { render } from "preact";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import "./styles/tokens.css";
+import "./styles/layout.css";
+import "./styles/graph.css";
+import "./styles/cards.css";
+import "./styles/detail.css";
+import "./styles/composer.css";
+
+import {
+  buildAgyPillBlock,
+  callUiBootstrap,
+  callUiDispatch,
+  canSendMessage,
+  canUpdateModelContext,
+  connectApp,
+  dockNodesToAgyPill,
+  openExternalUrl,
+  openFileInSidePane,
+  sendToAgyWithPill,
+} from "./bridge";
+import { CliComposer } from "./composer/CliComposer";
+import { BeamToAgyIcon, BrandIcon } from "./icons";
+import {
+  activeView,
+  applyBoardSnapshot,
+  backToOverview,
+  boardMeta,
+  boardsList,
+  clearActiveBoard,
+  connectionState,
+  defaultModel,
+  defaultThinking,
+  dismissToast,
+  eventCursor,
+  findNodeByHandle,
+  getAllNodes,
+  getNodeSignal,
+  getNodeSnapshot,
+  historyOpen,
+  hydrateBootstrap,
+  isGlobalSurface,
+  markNodesRecentlyBeamed,
+  modelsCatalog,
+  openNodeDetail,
+  pendingFocusEvent,
+  piCommands,
+  removeNodeSummary,
+  scopedModels,
+  selectedNodeId,
+  showToast,
+  startEventLoop,
+  stopEventLoop,
+  toastMessage,
+  triggerLocalBeamPulse,
+  upsertNodeSummary,
+} from "./store/board";
+import {
+  getNodeStreamSignal,
+  getNodeStreamSnapshot,
+  setNodeDetailStream,
+} from "./store/streams";
+import type {
+  HistoryPreview,
+  HistorySessionMeta,
+  PiOpenHint,
+  ProviderBrand,
+  PullMode,
+  UiDispatchRequest,
+  UiDispatchResponse,
+} from "./types";
+import { DetailView } from "./views/DetailView";
+import { HistorySheet } from "./views/HistorySheet";
+import { OverviewView } from "./views/OverviewView";
+
+const EMPTY_NODE_SIGNAL = getNodeSignal("__empty__");
+const EMPTY_STREAM_SIGNAL = getNodeStreamSignal("__empty__");
+
+function renderBrandGlyph(brand: ProviderBrand, size = 15) {
+  return <BrandIcon brand={brand} size={size} colored />;
+}
+
+function renderBeamGlyph(size = 15) {
+  return <BeamToAgyIcon size={size} />;
+}
+
+function attachBoardId(
+  req: UiDispatchRequest,
+  currentBoardId: string | undefined,
+): UiDispatchRequest {
+  if (!currentBoardId) return req;
+  switch (req.action) {
+    case "list_history":
+    case "preview_history":
+    case "delete_history":
+    case "switch_board":
+    case "delete_board":
+    case "create_board":
+    case "rename_board":
+    case "prune_empty_boards":
+    case "focus_panel":
+    case "reload_catalog":
+    case "set_scoped_models":
+      return req;
+    default:
+      if (req.boardId) return req;
+      return { ...req, boardId: currentBoardId };
+  }
+}
+
+function App() {
+  const [canDock, setCanDock] = useState<boolean>(true);
+  const [detailLoading, setDetailLoading] = useState<boolean>(false);
+  const [historySessions, setHistorySessions] = useState<HistorySessionMeta[]>(
+    [],
+  );
+  const [historyLoading, setHistoryLoading] = useState<boolean>(false);
+  const [historyPreview, setHistoryPreview] = useState<HistoryPreview | null>(
+    null,
+  );
+  const [previewLoading, setPreviewLoading] = useState<boolean>(false);
+  const [prefillCommand, setPrefillCommand] = useState<{
+    text: string;
+    seq: number;
+  } | null>(null);
+
+  const bootstrappedRef = useRef<boolean>(false);
+  const loadedDetailIdsRef = useRef<Set<string>>(new Set());
+  const lastWorkspaceCwdRef = useRef<string>("");
+
+  const loadNodeDetail = useCallback(async (nodeId: string, force = false) => {
+    const existing = getNodeStreamSnapshot(nodeId);
+    if (!force && loadedDetailIdsRef.current.has(nodeId) && existing) {
+      return existing;
+    }
+
+    setDetailLoading(true);
+    try {
+      const boardId = boardMeta.peek()?.boardId;
+      const res = await callUiDispatch({
+        action: "load_detail",
+        ...(boardId ? { boardId } : {}),
+        nodeId,
+      });
+      if (res.ok && res.detail) {
+        setNodeDetailStream(res.detail);
+        loadedDetailIdsRef.current.add(nodeId);
+        if (res.node) {
+          upsertNodeSummary(res.node);
+        }
+        return res.detail;
+      }
+      if (!res.ok && res.error) {
+        showToast("error", res.error);
+      }
+      return existing;
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to load session detail",
+      );
+      return existing;
+    } finally {
+      setDetailLoading(false);
+    }
+  }, []);
+
+  const focusNodeAndLoad = useCallback(
+    (nodeId: string) => {
+      openNodeDetail(nodeId);
+      void loadNodeDetail(nodeId, false);
+    },
+    [loadNodeDetail],
+  );
+
+  const bootstrapBoard = useCallback(
+    async (
+      reqBoardId?: string,
+      reqWorkspaceCwd?: string,
+      focusNodeId?: string,
+      focusHandle?: string,
+    ) => {
+      try {
+        const res = await callUiBootstrap({
+          ...(reqBoardId ? { boardId: reqBoardId } : {}),
+          ...(reqWorkspaceCwd ? { workspaceCwd: reqWorkspaceCwd } : {}),
+          includeModels: true,
+        });
+        bootstrappedRef.current = true;
+        loadedDetailIdsRef.current.clear();
+        hydrateBootstrap(res);
+
+        const targetId =
+          focusNodeId ??
+          res.focusNodeId ??
+          (focusHandle ? findNodeByHandle(focusHandle)?.nodeId : undefined);
+        if (targetId && getNodeSnapshot(targetId)) {
+          focusNodeAndLoad(targetId);
+        }
+      } catch (err) {
+        connectionState.value = "offline";
+        showToast(
+          "error",
+          err instanceof Error
+            ? err.message
+            : "Failed to connect to Pi Slice server",
+        );
+      }
+    },
+    [focusNodeAndLoad],
+  );
+
+  const handleOpenHint = useCallback(
+    (hint: PiOpenHint) => {
+      const currentBoardId = boardMeta.peek()?.boardId;
+      const needsRebootstrap =
+        !bootstrappedRef.current ||
+        (Boolean(hint.boardId) && hint.boardId !== currentBoardId);
+
+      if (needsRebootstrap) {
+        void bootstrapBoard(
+          hint.boardId || undefined,
+          hint.workspaceCwd,
+          hint.focusNodeId,
+          hint.focusHandle,
+        );
+        return;
+      }
+
+      if (hint.focusNodeId && getNodeSnapshot(hint.focusNodeId)) {
+        focusNodeAndLoad(hint.focusNodeId);
+        return;
+      }
+      if (hint.focusHandle) {
+        const matched = findNodeByHandle(hint.focusHandle);
+        if (matched) {
+          focusNodeAndLoad(matched.nodeId);
+        }
+      }
+    },
+    [bootstrapBoard, focusNodeAndLoad],
+  );
+
+  useEffect(() => {
+    let disposed = false;
+
+    void (async () => {
+      try {
+        const info = await connectApp({
+          onHostContext: (_ctx, surface, caps) => {
+            if (disposed) return;
+            isGlobalSurface.value = surface === "global";
+            setCanDock(Boolean(caps?.updateModelContext));
+          },
+          onOpenHint: (hint) => {
+            if (disposed) return;
+            handleOpenHint(hint);
+          },
+        });
+
+        if (disposed) return;
+        isGlobalSurface.value = info.surface === "global";
+        setCanDock(
+          Boolean(info.hostCapabilities?.updateModelContext) &&
+            info.surface !== "global",
+        );
+
+        if (!bootstrappedRef.current) {
+          await bootstrapBoard();
+        }
+        if (disposed) return;
+
+        startEventLoop({
+          onRebootstrap: async (boardId) => {
+            await bootstrapBoard(boardId);
+          },
+        });
+      } catch (err) {
+        if (disposed) return;
+        connectionState.value = "offline";
+        showToast(
+          "error",
+          err instanceof Error ? err.message : "Failed to initialize Pi Slice",
+        );
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      stopEventLoop();
+    };
+  }, [bootstrapBoard, handleOpenHint]);
+
+  const handleDispatch = useCallback(
+    async (req: UiDispatchRequest): Promise<UiDispatchResponse> => {
+      const currentBoardId = boardMeta.peek()?.boardId;
+      const payload = attachBoardId(req, currentBoardId);
+      try {
+        const res = await callUiDispatch(payload);
+        if (res.ok) {
+          if (res.board) {
+            if (res.board.workspaceCwd) {
+              lastWorkspaceCwdRef.current = res.board.workspaceCwd;
+            }
+            applyBoardSnapshot(
+              res.board,
+              payload.action !== "switch_board" &&
+                payload.action !== "delete_board" &&
+                payload.action !== "create_board",
+            );
+          } else if (payload.action === "delete_board") {
+            clearActiveBoard();
+          }
+          if (res.boards) {
+            boardsList.value = res.boards;
+          }
+          if (res.models) {
+            modelsCatalog.value = res.models;
+          }
+          if (res.scopedModels) {
+            scopedModels.value = res.scopedModels;
+          }
+          if (res.piCommands) {
+            piCommands.value = res.piCommands;
+          }
+          if (res.node) {
+            upsertNodeSummary(res.node);
+          }
+          if (res.detail) {
+            setNodeDetailStream(res.detail);
+            loadedDetailIdsRef.current.add(res.detail.nodeId);
+          }
+          if (typeof res.eventCursor === "number") {
+            eventCursor.value = res.eventCursor;
+          }
+          if (payload.action === "delete_node") {
+            removeNodeSummary(payload.nodeId);
+          }
+        }
+        return res;
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error ? err.message : "Dispatch request failed",
+        };
+      }
+    },
+    [],
+  );
+
+  const buildPillBlocks = useCallback(async (nodeIds: string[]) => {
+    const blocks = [];
+    for (const nodeId of nodeIds) {
+      const node = getNodeSnapshot(nodeId);
+      if (!node) continue;
+      let stream = getNodeStreamSnapshot(nodeId);
+      if (!stream || stream.items.length === 0) {
+        try {
+          const boardId = boardMeta.peek()?.boardId;
+          const res = await callUiDispatch({
+            action: "load_detail",
+            ...(boardId ? { boardId } : {}),
+            nodeId,
+          });
+          if (res.ok && res.detail) {
+            stream = res.detail;
+            setNodeDetailStream(res.detail);
+            loadedDetailIdsRef.current.add(nodeId);
+          }
+        } catch {
+          // Fall back to summary conclusionPreview
+        }
+      }
+      blocks.push(buildAgyPillBlock(node, stream));
+    }
+    return blocks;
+  }, []);
+
+  const handleBeamNodesToAgy = useCallback(
+    async (nodeIds: string[]) => {
+      const uniqueIds = Array.from(new Set(nodeIds)).filter((id) =>
+        Boolean(getNodeSnapshot(id)),
+      );
+      if (uniqueIds.length === 0) return;
+
+      if (!canUpdateModelContext()) {
+        showToast(
+          "warning",
+          "Beam-to-AGY is unavailable in this surface (open Pi Slice in a conversation side pane).",
+        );
+        return;
+      }
+
+      for (const id of uniqueIds) {
+        triggerLocalBeamPulse(id, "agy", "beam_agy");
+      }
+
+      try {
+        const blocks = await buildPillBlocks(uniqueIds);
+        if (blocks.length === 0) return;
+        await dockNodesToAgyPill(blocks);
+        markNodesRecentlyBeamed(uniqueIds);
+        showToast(
+          "info",
+          blocks.length === 1
+            ? `Attached @${blocks[0].handle} to Antigravity`
+            : `Attached ${blocks.length} subagents to Antigravity`,
+        );
+      } catch (err) {
+        showToast(
+          "error",
+          err instanceof Error
+            ? err.message
+            : "Failed to attach context to Antigravity",
+        );
+      }
+    },
+    [buildPillBlocks],
+  );
+
+  const handleBeamSingleNode = useCallback(
+    (nodeId: string) => {
+      void handleBeamNodesToAgy([nodeId]);
+    },
+    [handleBeamNodesToAgy],
+  );
+
+  const handleSendToAgy = useCallback(
+    async (nodeIds: string[], shortMessage: string) => {
+      const uniqueIds = Array.from(new Set(nodeIds)).filter((id) =>
+        Boolean(getNodeSnapshot(id)),
+      );
+      if (!canSendMessage()) {
+        showToast(
+          "warning",
+          "Messaging Antigravity is unavailable in this view.",
+        );
+        return;
+      }
+
+      for (const id of uniqueIds) {
+        triggerLocalBeamPulse(id, "agy", "beam_agy");
+      }
+
+      try {
+        const blocks = await buildPillBlocks(uniqueIds);
+        await sendToAgyWithPill(blocks, shortMessage);
+        if (uniqueIds.length > 0) {
+          markNodesRecentlyBeamed(uniqueIds);
+        }
+        showToast("info", "Sent summary pill and message to Antigravity");
+      } catch (err) {
+        showToast(
+          "error",
+          err instanceof Error
+            ? err.message
+            : "Failed to send message to Antigravity",
+        );
+      }
+    },
+    [buildPillBlocks],
+  );
+
+  const handleAbortNode = useCallback(
+    (nodeId: string) => {
+      void handleDispatch({ action: "abort", nodeId }).then((res) => {
+        if (!res.ok && res.error) showToast("error", res.error);
+      });
+    },
+    [handleDispatch],
+  );
+
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => {
+      void handleDispatch({ action: "delete_node", nodeId }).then((res) => {
+        if (!res.ok && res.error) showToast("error", res.error);
+      });
+    },
+    [handleDispatch],
+  );
+
+  const handleRenameNode = useCallback(
+    (nodeId: string, newHandle: string) => {
+      void handleDispatch({
+        action: "rename",
+        nodeId,
+        handle: newHandle,
+      }).then((res) => {
+        if (!res.ok && res.error) showToast("error", res.error);
+      });
+    },
+    [handleDispatch],
+  );
+
+  const handleClearSettled = useCallback(() => {
+    void handleDispatch({ action: "clear_settled" }).then((res) => {
+      if (!res.ok && res.error) {
+        showToast("error", res.error);
+      } else if (res.message) {
+        showToast("info", res.message);
+      }
+    });
+  }, [handleDispatch]);
+
+  const handleSwitchBoard = useCallback(
+    (boardId: string) => {
+      loadedDetailIdsRef.current.clear();
+      void handleDispatch({ action: "switch_board", boardId }).then((res) => {
+        if (!res.ok && res.error) showToast("error", res.error);
+      });
+    },
+    [handleDispatch],
+  );
+
+  const handleDeleteBoard = useCallback(
+    (boardId: string) => {
+      loadedDetailIdsRef.current.clear();
+      void handleDispatch({ action: "delete_board", boardId }).then((res) => {
+        if (!res.ok && res.error) {
+          showToast("error", res.error);
+        } else if (res.message) {
+          showToast("info", res.message);
+        }
+      });
+    },
+    [handleDispatch],
+  );
+
+  const handleCreateBoard = useCallback(() => {
+    const ws = boardMeta.peek()?.workspaceCwd || lastWorkspaceCwdRef.current;
+    loadedDetailIdsRef.current.clear();
+    void handleDispatch({
+      action: "create_board",
+      ...(ws ? { workspaceCwd: ws } : {}),
+    }).then((res) => {
+      if (!res.ok && res.error) {
+        showToast("error", res.error);
+      } else if (res.message) {
+        showToast("info", res.message);
+      }
+    });
+  }, [handleDispatch]);
+
+  const handleRenameBoard = useCallback(
+    (boardId: string, title: string) => {
+      void handleDispatch({ action: "rename_board", boardId, title }).then(
+        (res) => {
+          if (!res.ok && res.error) {
+            showToast("error", res.error);
+          } else if (res.message) {
+            showToast("info", res.message);
+          }
+        },
+      );
+    },
+    [handleDispatch],
+  );
+
+  const handleMoveNode = useCallback(
+    (nodeId: string, targetBoardId: string) => {
+      void handleDispatch({
+        action: "move_node",
+        nodeId,
+        targetBoardId,
+      }).then((res) => {
+        if (!res.ok && res.error) {
+          showToast("error", res.error);
+        } else if (res.message) {
+          showToast("info", res.message);
+        }
+      });
+    },
+    [handleDispatch],
+  );
+
+  // React to live FocusNode events dispatched from inline cards
+  const focusEv = pendingFocusEvent.value;
+  useEffect(() => {
+    if (!focusEv) return;
+    const currentId = boardMeta.peek()?.boardId;
+    if (focusEv.boardId && focusEv.boardId !== currentId) {
+      void bootstrapBoard(
+        focusEv.boardId,
+        undefined,
+        focusEv.nodeId ?? undefined,
+        focusEv.handle ?? undefined,
+      );
+      return;
+    }
+    if (focusEv.nodeId && getNodeSnapshot(focusEv.nodeId)) {
+      focusNodeAndLoad(focusEv.nodeId);
+      return;
+    }
+    if (focusEv.handle) {
+      const matched = findNodeByHandle(focusEv.handle);
+      if (matched) {
+        focusNodeAndLoad(matched.nodeId);
+        return;
+      }
+    }
+    backToOverview();
+  }, [focusEv?.seq]);
+
+  const handlePruneEmptyBoards = useCallback(() => {
+    const currentId = boardMeta.peek()?.boardId;
+    void handleDispatch({
+      action: "prune_empty_boards",
+      ...(currentId ? { keepBoardId: currentId } : {}),
+    }).then((res) => {
+      if (!res.ok && res.error) {
+        showToast("error", res.error);
+      } else if (res.message) {
+        showToast("info", res.message);
+      }
+    });
+  }, [handleDispatch]);
+
+  const handleQuickCommand = useCallback((cmd: string) => {
+    setPrefillCommand((prev) => ({ text: cmd, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  const handleDeleteHistory = useCallback(
+    async (filePath: string) => {
+      const res = await handleDispatch({
+        action: "delete_history",
+        filePath,
+      });
+      if (!res.ok) {
+        showToast("error", res.error || "Failed to delete session");
+        return;
+      }
+      if (res.history) {
+        setHistorySessions(res.history);
+      } else {
+        setHistorySessions((prev) => prev.filter((s) => s.filePath !== filePath));
+      }
+      if (historyPreview?.meta.filePath === filePath) {
+        setHistoryPreview(null);
+      }
+      showToast("info", res.message || "Deleted archived session");
+    },
+    [handleDispatch, historyPreview?.meta.filePath],
+  );
+
+  const handleOpenFile = useCallback((filePath: string, cwd?: string) => {
+    const baseCwd = cwd || boardMeta.peek()?.workspaceCwd;
+    void openFileInSidePane(filePath, baseCwd);
+  }, []);
+
+  const handleOpenExternal = useCallback((url: string) => {
+    void openExternalUrl(url);
+  }, []);
+
+  const fetchHistory = useCallback(
+    async (query: string) => {
+      setHistoryLoading(true);
+      try {
+        const res = await handleDispatch({
+          action: "list_history",
+          ...(query.trim() ? { query: query.trim() } : {}),
+          limit: 60,
+        });
+        if (res.ok && res.history) {
+          setHistorySessions(res.history);
+        } else if (!res.ok && res.error) {
+          showToast("error", res.error);
+        }
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [handleDispatch],
+  );
+
+  const handleOpenHistory = useCallback(() => {
+    historyOpen.value = true;
+    setHistoryPreview(null);
+    void fetchHistory("");
+  }, [fetchHistory]);
+
+  const handleCloseHistory = useCallback(() => {
+    historyOpen.value = false;
+  }, []);
+
+  const handleSelectHistoryPreview = useCallback(
+    (filePath: string) => {
+      setPreviewLoading(true);
+      void handleDispatch({
+        action: "preview_history",
+        filePath,
+        maxItems: 120,
+      })
+        .then((res) => {
+          if (res.ok && res.preview) {
+            setHistoryPreview(res.preview);
+          } else if (!res.ok && res.error) {
+            showToast("error", res.error);
+          }
+        })
+        .finally(() => {
+          setPreviewLoading(false);
+        });
+    },
+    [handleDispatch],
+  );
+
+  const handlePullHistory = useCallback(
+    (filePath: string, mode: PullMode) => {
+      const ws = boardMeta.peek()?.workspaceCwd;
+      void handleDispatch({
+        action: "pull_history",
+        ...(ws ? { workspaceCwd: ws } : {}),
+        filePath,
+        mode,
+      }).then((res) => {
+        if (!res.ok) {
+          showToast("error", res.error || "Failed to pull session");
+          return;
+        }
+        historyOpen.value = false;
+        if (res.node) {
+          showToast(
+            "info",
+            mode === "fork"
+              ? `Forked @${res.node.handle} into board`
+              : `Resumed @${res.node.handle} on board`,
+          );
+          focusNodeAndLoad(res.node.nodeId);
+        }
+      });
+    },
+    [focusNodeAndLoad, handleDispatch],
+  );
+
+  const view = activeView.value;
+  const curNodeId = selectedNodeId.value;
+  const meta = boardMeta.value;
+  if (meta?.workspaceCwd) {
+    lastWorkspaceCwdRef.current = meta.workspaceCwd;
+  }
+  const workspaceCwd = meta?.workspaceCwd || lastWorkspaceCwdRef.current;
+  const allNodes = getAllNodes();
+  const activeNodeSignal = curNodeId
+    ? getNodeSignal(curNodeId)
+    : EMPTY_NODE_SIGNAL;
+  const activeStreamSignal = curNodeId
+    ? getNodeStreamSignal(curNodeId)
+    : EMPTY_STREAM_SIGNAL;
+  const activeNode = curNodeId ? activeNodeSignal.value : null;
+  const toast = toastMessage.value;
+  const showHistory = historyOpen.value;
+  const catalog = modelsCatalog.value;
+  const scoped = scopedModels.value;
+  const localPiCommands = piCommands.value;
+  const defModel = defaultModel.value;
+  const defThinking = defaultThinking.value;
+
+  return (
+    <div class="pi-shell">
+      <main class="pi-stage">
+        {view === "detail" && curNodeId ? (
+          <div key="detail" class="pi-view-pane">
+            <DetailView
+              nodeSignal={activeNodeSignal}
+              streamSignal={activeStreamSignal}
+              siblings={allNodes}
+              loading={detailLoading}
+              onBack={backToOverview}
+              onSelectNode={focusNodeAndLoad}
+              onBeamToAgy={handleBeamSingleNode}
+              onAbort={handleAbortNode}
+              onDelete={handleDeleteNode}
+              onRename={handleRenameNode}
+              onMoveNode={handleMoveNode}
+              boards={boardsList.value}
+              currentBoardId={meta?.boardId ?? ""}
+              onOpenFile={(fileRef) =>
+                handleOpenFile(fileRef, activeNode?.cwd || workspaceCwd)
+              }
+              onOpenExternal={handleOpenExternal}
+              onNotify={(level, msg) => showToast(level, msg)}
+              renderBrandIcon={renderBrandGlyph}
+              renderBeamIcon={renderBeamGlyph}
+            />
+          </div>
+        ) : (
+          <div key="overview" class="pi-view-pane">
+            <OverviewView
+              canDockToAgy={canDock}
+              onSelectNode={focusNodeAndLoad}
+              onBeamToAgy={handleBeamSingleNode}
+              onAbortNode={handleAbortNode}
+              onDeleteNode={handleDeleteNode}
+              onClearSettled={handleClearSettled}
+              onOpenHistory={handleOpenHistory}
+              onSwitchBoard={handleSwitchBoard}
+              onDeleteBoard={handleDeleteBoard}
+              onCreateBoard={handleCreateBoard}
+              onRenameBoard={handleRenameBoard}
+              onPruneEmptyBoards={handlePruneEmptyBoards}
+              onMoveNode={handleMoveNode}
+              onQuickCommand={handleQuickCommand}
+              onOpenFile={handleOpenFile}
+            />
+          </div>
+        )}
+      </main>
+
+      <CliComposer
+        activeView={view}
+        activeNode={view === "detail" ? activeNode : null}
+        nodes={allNodes}
+        models={catalog}
+        scopedModels={scoped}
+        boards={boardsList.value}
+        currentBoardId={meta?.boardId ?? ""}
+        piCommands={localPiCommands}
+        defaultModel={defModel}
+        defaultThinking={defThinking}
+        workspaceCwd={workspaceCwd}
+        prefillCommand={prefillCommand}
+        onDispatch={handleDispatch}
+        onBeamToAgy={handleBeamNodesToAgy}
+        onSendToAgy={handleSendToAgy}
+        onOpenHistory={handleOpenHistory}
+        onSelectNode={focusNodeAndLoad}
+        onBackToOverview={backToOverview}
+        onNotify={(level, msg) => showToast(level, msg)}
+        renderBrandIcon={renderBrandGlyph}
+      />
+
+      <HistorySheet
+        open={showHistory}
+        sessions={historySessions}
+        loading={historyLoading}
+        preview={historyPreview}
+        previewLoading={previewLoading}
+        workspaceCwd={workspaceCwd}
+        onClose={handleCloseHistory}
+        onSearch={(q) => void fetchHistory(q)}
+        onSelectPreview={handleSelectHistoryPreview}
+        onPull={handlePullHistory}
+        onDeleteSession={handleDeleteHistory}
+        renderBrandIcon={renderBrandGlyph}
+      />
+
+      {toast ? (
+        <div
+          class={`pi-toast is-${toast.level}`}
+          role="status"
+          aria-live="polite"
+          onClick={dismissToast}
+        >
+          <span>{toast.message}</span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const root = document.getElementById("app");
+if (root) {
+  render(<App />, root);
+}

@@ -1,0 +1,687 @@
+// Frozen 1:1 TypeScript wire contracts mirroring src/domain.rs.
+// All JSON object keys use camelCase; tagged enums use snake_case discriminants.
+
+// ============================================================================
+// Core Enums
+// ============================================================================
+
+export type AgentRole = "reviewer" | "worker";
+
+export type ExecMode = "readonly" | "write";
+
+export type ThinkingEffort =
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
+
+export type ProviderBrand =
+  | "openai"
+  | "gemini"
+  | "claude"
+  | "deepseek"
+  | "qwen"
+  | "kimi"
+  | "grok"
+  | "meta"
+  | "xiaomi"
+  | "glm"
+  | "minimax"
+  | "mistral"
+  | "other";
+
+export type NodeStatus =
+  | "spawning"
+  | "running"
+  | "compacting"
+  | "idle"
+  | "hibernated"
+  | "aborted"
+  | "error";
+
+export type ParentKind =
+  | { kind: "agy" }
+  | { kind: "direct" }
+  | { kind: "node"; id: string };
+
+export type PullMode = "fork" | "adopt";
+
+export type LiveActivityKind =
+  | "thinking"
+  | "streaming"
+  | "tool"
+  | "bash"
+  | "peer"
+  | "settled"
+  | "error"
+  | (string & {});
+
+export type PeerEdgeKind =
+  | "context_relay"
+  | "peer_send"
+  | "beam_agy"
+  | (string & {});
+
+export type TimelineRole = "user" | "assistant" | "peer" | "bash" | "system";
+
+export type NoticeLevel = "info" | "warning" | "error" | (string & {});
+
+// ============================================================================
+// Core Domain Entities
+// ============================================================================
+
+export interface WorktreeInfo {
+  branch: string;
+  path: string;
+  baseCommit: string;
+  mergedOrCleaned: boolean;
+}
+
+export interface LiveActivity {
+  kind: LiveActivityKind;
+  summary: string;
+  updatedAt: number;
+}
+
+export interface AgentNodeSummary {
+  nodeId: string;
+  boardId: string;
+  handle: string;
+  handleLocked: boolean;
+  title: string;
+  taskBrief: string;
+  parent: ParentKind;
+  depth: number;
+  role: AgentRole | null;
+  mode: ExecMode;
+  brand: ProviderBrand;
+  model: string | null;
+  thinking: ThinkingEffort | null;
+  cwd: string;
+  worktree: WorktreeInfo | null;
+  sessionId: string;
+  sessionFile: string | null;
+  status: NodeStatus;
+  dockedToAgy: boolean;
+  activity: LiveActivity;
+  conclusionPreview: string | null;
+  touchedFiles: string[];
+  diffStat: string | null;
+  interventions: string[];
+  contextFrom: string[];
+  startedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  tokenTotal: number;
+  contextPct: number | null;
+  decodeTps: number | null;
+  lastError: string | null;
+}
+
+export interface PeerEdge {
+  id: string;
+  fromNodeId: string;
+  fromHandle: string;
+  toNodeId: string;
+  toHandle: string;
+  kind: PeerEdgeKind;
+  active: boolean;
+  label: string | null;
+  timestamp: number;
+}
+
+export interface BeamPulse {
+  id: string;
+  boardId: string;
+  fromNodeId: string;
+  /** "agy" or target nodeId */
+  toTarget: string;
+  kind: PeerEdgeKind;
+  timestamp: number;
+}
+
+export interface BoardSnapshot {
+  boardId: string;
+  workspaceCwd: string;
+  pending: boolean;
+  title: string;
+  nodes: AgentNodeSummary[];
+  edges: PeerEdge[];
+  createdAt: number;
+  updatedAt: number;
+  revision: number;
+}
+
+export interface BoardListEntry {
+  boardId: string;
+  workspaceCwd: string;
+  title: string;
+  pending: boolean;
+  nodeCount: number;
+  runningCount: number;
+  updatedAt: number;
+}
+
+export interface ModelCatalogEntry {
+  id: string;
+  provider: string;
+  modelId: string;
+  label: string;
+  brand: ProviderBrand;
+  familySlug: string;
+  pinned: boolean;
+  isDefault: boolean;
+  reasoning: boolean;
+  defaultThinking: ThinkingEffort | null;
+  supportedThinking: ThinkingEffort[];
+  contextWindow: number | null;
+}
+
+export interface HistorySessionMeta {
+  sessionId: string;
+  filePath: string;
+  title: string;
+  cwd: string;
+  model: string | null;
+  brand: ProviderBrand;
+  messageCount: number;
+  preview: string;
+  createdAt: number;
+  updatedAt: number;
+  fileSize: number;
+}
+
+export interface PiSlashCommandEntry {
+  name: string;
+  description: string;
+  source: "skill" | "prompt" | "extension" | (string & {});
+  path?: string | null;
+}
+
+export interface SessionTreeEntry {
+  id: string;
+  parentId?: string | null;
+  role: string;
+  preview: string;
+  timestamp: number;
+  onActiveBranch: boolean;
+  depth: number;
+}
+
+export interface SessionStatsInfo {
+  nodeId: string;
+  handle: string;
+  sessionId: string;
+  sessionFile?: string | null;
+  model?: string | null;
+  thinking?: ThinkingEffort | null;
+  cwd: string;
+  tokenTotal: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheRead: number;
+  cacheWrite: number;
+  contextPct?: number | null;
+  messageCount: number;
+  worktreeBranch?: string | null;
+  worktreePath?: string | null;
+  diffStat?: string | null;
+  touchedFiles: string[];
+}
+
+// ============================================================================
+// Timeline & Node Detail Stream
+// ============================================================================
+
+export interface TokenUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  total: number;
+}
+
+export interface ToolDiff {
+  before?: string | null;
+  after?: string | null;
+  unified?: string | null;
+  filePath?: string | null;
+}
+
+export type TimelineBlock =
+  | {
+      type: "text";
+      text: string;
+    }
+  | {
+      type: "thinking";
+      text: string;
+      collapsed?: boolean;
+    }
+  | {
+      type: "tool_call";
+      toolCallId: string;
+      toolName: string;
+      args: unknown;
+      result?: string | null;
+      isError: boolean;
+      durationMs?: number | null;
+      diff?: ToolDiff | null;
+      filePath?: string | null;
+      status: "running" | "done" | "error" | (string & {});
+    }
+  | {
+      type: "bash";
+      command: string;
+      output: string;
+      exitCode?: number | null;
+      isError: boolean;
+      running: boolean;
+      excludeFromContext: boolean;
+    }
+  | {
+      type: "peer_message";
+      direction: "in" | "out" | (string & {});
+      peerNodeId: string;
+      peerHandle: string;
+      text: string;
+      hopCount: number;
+    }
+  | {
+      type: "system_notice";
+      level: NoticeLevel;
+      text: string;
+    }
+  | {
+      type: "compaction";
+      summary: string;
+      tokensBefore?: number | null;
+      tokensAfter?: number | null;
+      inProgress: boolean;
+    }
+  | {
+      type: "image";
+      mimeType: string;
+      data: string;
+    };
+
+export interface TimelineItem {
+  id: string;
+  role: TimelineRole;
+  blocks: TimelineBlock[];
+  createdAt: number;
+  updatedAt: number;
+  streaming: boolean;
+  model?: string | null;
+  errorMessage?: string | null;
+  usage?: TokenUsage | null;
+}
+
+export interface NodeDetailStream {
+  nodeId: string;
+  items: TimelineItem[];
+  queuedSteer: string[];
+  queuedFollowUp: string[];
+  revision: number;
+}
+
+export interface HistoryPreview {
+  meta: HistorySessionMeta;
+  items: TimelineItem[];
+  truncated: boolean;
+}
+
+// ============================================================================
+// Event Bus & RPC Wire Contracts
+// ============================================================================
+
+export type ItemDeltaField =
+  | "text"
+  | "thinking"
+  | "output"
+  | "tool_partial"
+  | (string & {});
+
+export type BoardEvent =
+  | {
+      type: "board_snapshot";
+      snapshot: BoardSnapshot;
+    }
+  | {
+      type: "board_rebound";
+      oldBoardId: string;
+      newBoardId: string;
+      snapshot: BoardSnapshot;
+    }
+  | {
+      type: "node_upsert";
+      boardId: string;
+      node: AgentNodeSummary;
+    }
+  | {
+      type: "node_removed";
+      boardId: string;
+      nodeId: string;
+    }
+  | {
+      type: "item_upsert";
+      boardId: string;
+      nodeId: string;
+      item: TimelineItem;
+      revision: number;
+    }
+  | {
+      type: "item_delta";
+      boardId: string;
+      nodeId: string;
+      itemId: string;
+      blockIndex: number;
+      field: ItemDeltaField;
+      delta: string;
+      revision: number;
+    }
+  | {
+      type: "queue_updated";
+      boardId: string;
+      nodeId: string;
+      queuedSteer: string[];
+      queuedFollowUp: string[];
+      revision: number;
+    }
+  | {
+      type: "peer_edge_upsert";
+      boardId: string;
+      edge: PeerEdge;
+    }
+  | {
+      type: "beam_pulse";
+      pulse: BeamPulse;
+    }
+  | {
+      type: "catalog_updated";
+      models: ModelCatalogEntry[];
+    }
+  | {
+      type: "focus_node";
+      boardId: string;
+      nodeId?: string | null;
+      handle?: string | null;
+    }
+  | {
+      type: "notice";
+      boardId?: string | null;
+      level: NoticeLevel;
+      message: string;
+    };
+
+export interface SpawnTaskInput {
+  task: string;
+  role?: AgentRole;
+  model?: string;
+  thinking?: ThinkingEffort;
+  mode?: ExecMode;
+  isolated?: boolean;
+  name?: string;
+  contextFrom?: string[];
+}
+
+export interface UiImageAttachment {
+  mimeType: string;
+  data: string;
+}
+
+export interface PiOpenHint {
+  boardId: string;
+  workspaceCwd?: string;
+  focusNodeId?: string;
+  focusHandle?: string;
+}
+
+export interface UiBootstrapRequest {
+  boardId?: string;
+  workspaceCwd?: string;
+  includeModels?: boolean;
+}
+
+export interface UiBootstrapResponse {
+  board: BoardSnapshot;
+  boards: BoardListEntry[];
+  models: ModelCatalogEntry[];
+  scopedModels?: string[];
+  piCommands?: PiSlashCommandEntry[];
+  defaultModel: string | null;
+  defaultThinking: ThinkingEffort | null;
+  eventCursor: number;
+  focusNodeId?: string;
+  serverVersion: string;
+}
+
+export interface UiEventsRequest {
+  boardId?: string;
+  cursor: number;
+  waitMs?: number;
+  client?: "panel" | "inline";
+}
+
+export interface UiEventsResponse {
+  boardId: string;
+  cursor: number;
+  reset?: boolean;
+  events: BoardEvent[];
+}
+
+export type UiDispatchRequest =
+  | {
+      action: "spawn_direct";
+      boardId?: string;
+      workspaceCwd?: string;
+      prompt?: string;
+      role?: AgentRole;
+      mode?: ExecMode;
+      model?: string;
+      thinking?: ThinkingEffort;
+      isolated?: boolean;
+      name?: string;
+      images?: UiImageAttachment[];
+    }
+  | {
+      action: "send";
+      boardId?: string;
+      nodeId: string;
+      message: string;
+      images?: UiImageAttachment[];
+    }
+  | {
+      action: "steer";
+      boardId?: string;
+      nodeId: string;
+      message: string;
+    }
+  | {
+      action: "follow_up";
+      boardId?: string;
+      nodeId: string;
+      message: string;
+    }
+  | {
+      action: "abort";
+      boardId?: string;
+      nodeId: string;
+    }
+  | {
+      action: "bash";
+      boardId?: string;
+      nodeId: string;
+      command: string;
+      excludeFromContext?: boolean;
+    }
+  | {
+      action: "set_model";
+      boardId?: string;
+      nodeId: string;
+      model: string;
+      thinking?: ThinkingEffort;
+    }
+  | {
+      action: "set_thinking";
+      boardId?: string;
+      nodeId: string;
+      thinking: ThinkingEffort;
+    }
+  | {
+      action: "set_mode";
+      boardId?: string;
+      nodeId: string;
+      mode: ExecMode;
+    }
+  | {
+      action: "rename";
+      boardId?: string;
+      nodeId: string;
+      handle: string;
+    }
+  | {
+      action: "new_session";
+      boardId?: string;
+      nodeId: string;
+    }
+  | {
+      action: "compact";
+      boardId?: string;
+      nodeId: string;
+      instructions?: string;
+    }
+  | {
+      action: "mark_docked";
+      boardId?: string;
+      nodeIds: string[];
+      docked?: boolean;
+    }
+  | {
+      action: "delete_node";
+      boardId?: string;
+      nodeId: string;
+    }
+  | {
+      action: "clear_settled";
+      boardId?: string;
+    }
+  | {
+      action: "list_history";
+      query?: string;
+      cwdFilter?: string;
+      limit?: number;
+    }
+  | {
+      action: "preview_history";
+      filePath: string;
+      maxItems?: number;
+    }
+  | {
+      action: "pull_history";
+      boardId?: string;
+      workspaceCwd?: string;
+      filePath: string;
+      mode: PullMode;
+      name?: string;
+    }
+  | {
+      action: "switch_board";
+      boardId: string;
+    }
+  | {
+      action: "delete_board";
+      boardId: string;
+    }
+  | {
+      action: "create_board";
+      workspaceCwd?: string;
+      title?: string;
+    }
+  | {
+      action: "rename_board";
+      boardId: string;
+      title: string;
+    }
+  | {
+      action: "prune_empty_boards";
+      keepBoardId?: string;
+    }
+  | {
+      action: "load_detail";
+      boardId?: string;
+      nodeId: string;
+    }
+  | {
+      action: "delete_history";
+      filePath: string;
+    }
+  | {
+      action: "fork_node";
+      boardId?: string;
+      nodeId: string;
+      entryId?: string;
+      name?: string;
+    }
+  | {
+      action: "get_tree";
+      boardId?: string;
+      nodeId: string;
+    }
+  | {
+      action: "get_stats";
+      boardId?: string;
+      nodeId: string;
+    }
+  | {
+      action: "get_diff";
+      boardId?: string;
+      nodeId: string;
+    }
+  | {
+      action: "clear_queue";
+      boardId?: string;
+      nodeId: string;
+    }
+  | {
+      action: "reload_catalog";
+      workspaceCwd?: string;
+    }
+  | {
+      action: "set_scoped_models";
+      models: string[];
+    }
+  | {
+      action: "move_node";
+      boardId?: string;
+      nodeId: string;
+      targetBoardId: string;
+    }
+  | {
+      action: "focus_panel";
+      boardId?: string;
+      nodeId?: string;
+      handle?: string;
+    };
+
+export interface UiDispatchResponse {
+  ok: boolean;
+  message?: string;
+  error?: string;
+  node?: AgentNodeSummary;
+  detail?: NodeDetailStream;
+  board?: BoardSnapshot;
+  boards?: BoardListEntry[];
+  history?: HistorySessionMeta[];
+  preview?: HistoryPreview;
+  tree?: SessionTreeEntry[];
+  stats?: SessionStatsInfo;
+  diff?: string;
+  models?: ModelCatalogEntry[];
+  scopedModels?: string[];
+  piCommands?: PiSlashCommandEntry[];
+  eventCursor?: number;
+}

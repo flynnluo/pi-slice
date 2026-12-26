@@ -1,0 +1,851 @@
+import type { ComponentChildren } from "preact";
+import { useCallback, useEffect, useRef } from "preact/hooks";
+import { CheckIcon, StatusLed } from "../icons";
+import type {
+  AgentNodeSummary,
+  ModelCatalogEntry,
+  PiSlashCommandEntry,
+  ProviderBrand,
+  SessionTreeEntry,
+  ThinkingEffort,
+} from "../types";
+
+export type PaletteMode =
+  | "command"
+  | "model"
+  | "scoped_models"
+  | "thinking"
+  | "mode"
+  | "spawn"
+  | "mention"
+  | "tree"
+  | "move";
+
+export interface SlashCommandDef {
+  name: string;
+  aliases: string[];
+  usage: string;
+  argHint?: string;
+  description: string;
+  insertText: string;
+  immediate?: boolean;
+}
+
+export const THINKING_LEVELS: readonly ThinkingEffort[] = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+
+/**
+ * Ensures the selected effort is strictly legal for the target model's supported thinking list.
+ */
+export function snapEffortForModel(
+  desired: ThinkingEffort,
+  supported: readonly ThinkingEffort[],
+  defaultEffort?: ThinkingEffort | null,
+): ThinkingEffort {
+  if (supported.length === 0) return desired;
+  if (supported.includes(desired)) return desired;
+  if (defaultEffort && supported.includes(defaultEffort)) return defaultEffort;
+  if (supported.includes("high")) return "high";
+  return supported[supported.length - 1];
+}
+
+function formatThinkingRange(levels: readonly ThinkingEffort[]): string | null {
+  if (levels.length === 0) return null;
+  if (levels.length === 1) return levels[0];
+  if (levels.length === 2) return `${levels[0]}·${levels[1]}`;
+  return `${levels[0]}–${levels[levels.length - 1]}`;
+}
+
+export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
+  {
+    name: "/model",
+    aliases: ["/m"],
+    usage: "/model [spec[:thinking]]",
+    argHint: "[model]",
+    description: "Switch model & effort",
+    insertText: "/model ",
+  },
+  {
+    name: "/scoped-models",
+    aliases: ["/scoped"],
+    usage: "/scoped-models",
+    description: "Edit enabledModels in settings.json",
+    insertText: "/scoped-models",
+    immediate: true,
+  },
+  {
+    name: "/thinking",
+    aliases: ["/t"],
+    usage: "/thinking <level>",
+    argHint: "<level>",
+    description: "Set reasoning effort",
+    insertText: "/thinking ",
+  },
+  {
+    name: "/mode",
+    aliases: [],
+    usage: "/mode <ro|write>",
+    argHint: "<ro|write>",
+    description: "Switch readonly or write mode",
+    insertText: "/mode ",
+  },
+  {
+    name: "/spawn",
+    aliases: ["/s"],
+    usage: "/spawn [worker|reviewer] [model]",
+    argHint: "[role] [model]",
+    description: "Spawn a new subagent",
+    insertText: "/spawn ",
+  },
+  {
+    name: "/fork",
+    aliases: [],
+    usage: "/fork [name]",
+    argHint: "[name]",
+    description: "Fork current session",
+    insertText: "/fork",
+    immediate: true,
+  },
+  {
+    name: "/tree",
+    aliases: [],
+    usage: "/tree",
+    description: "Browse branches & fork turn",
+    insertText: "/tree",
+    immediate: true,
+  },
+  {
+    name: "/session",
+    aliases: ["/stats"],
+    usage: "/session",
+    description: "Tokens, cache & context %",
+    insertText: "/session",
+    immediate: true,
+  },
+  {
+    name: "/diff",
+    aliases: [],
+    usage: "/diff",
+    description: "Git diff & merge command",
+    insertText: "/diff",
+    immediate: true,
+  },
+  {
+    name: "/export",
+    aliases: [],
+    usage: "/export",
+    description: "Export transcript as Markdown",
+    insertText: "/export",
+    immediate: true,
+  },
+  {
+    name: "/resume",
+    aliases: ["/r"],
+    usage: "/resume",
+    description: "Open Session History (⌘K)",
+    insertText: "/resume",
+    immediate: true,
+  },
+  {
+    name: "/new",
+    aliases: [],
+    usage: "/new",
+    description: "Start a fresh session",
+    insertText: "/new",
+    immediate: true,
+  },
+  {
+    name: "/compact",
+    aliases: [],
+    usage: "/compact [instructions]",
+    argHint: "[hint]",
+    description: "Compact session context",
+    insertText: "/compact ",
+  },
+  {
+    name: "/name",
+    aliases: [],
+    usage: "/name <handle>",
+    argHint: "<handle>",
+    description: "Rename current node",
+    insertText: "/name ",
+  },
+  {
+    name: "/steer",
+    aliases: [],
+    usage: "/steer <message>",
+    argHint: "<msg>",
+    description: "Steer running subagent",
+    insertText: "/steer ",
+  },
+  {
+    name: "/queue",
+    aliases: ["/q"],
+    usage: "/queue <message>",
+    argHint: "<msg>",
+    description: "Queue follow-up prompt",
+    insertText: "/queue ",
+  },
+  {
+    name: "/clear-queue",
+    aliases: [],
+    usage: "/clear-queue",
+    description: "Clear pending queue",
+    insertText: "/clear-queue",
+    immediate: true,
+  },
+  {
+    name: "/stop",
+    aliases: ["/abort"],
+    usage: "/stop",
+    description: "Abort running turn",
+    insertText: "/stop",
+    immediate: true,
+  },
+  {
+    name: "/delete",
+    aliases: [],
+    usage: "/delete [@handle]",
+    argHint: "[@handle]",
+    description: "Remove node & worktree",
+    insertText: "/delete ",
+  },
+  {
+    name: "/move",
+    aliases: ["/mv"],
+    usage: "/move <board>",
+    argHint: "<board>",
+    description: "Move node to another board",
+    insertText: "/move ",
+  },
+  {
+    name: "/reload",
+    aliases: [],
+    usage: "/reload",
+    description: "Reload models & skills",
+    insertText: "/reload",
+    immediate: true,
+  },
+  {
+    name: "/ctx",
+    aliases: [],
+    usage: "/ctx [@handle|all]",
+    argHint: "[@handle]",
+    description: "Attach summary to Antigravity",
+    insertText: "/ctx",
+    immediate: true,
+  },
+  {
+    name: "/copy",
+    aliases: [],
+    usage: "/copy",
+    description: "Copy latest response",
+    insertText: "/copy",
+    immediate: true,
+  },
+  {
+    name: "/clear",
+    aliases: [],
+    usage: "/clear",
+    description: "Clear settled nodes",
+    insertText: "/clear",
+    immediate: true,
+  },
+  {
+    name: "/help",
+    aliases: [],
+    usage: "/help",
+    description: "Commands & shortcuts",
+    insertText: "/help",
+    immediate: true,
+  },
+];
+
+export type PaletteItem =
+  | {
+      kind: "command";
+      id: string;
+      command: SlashCommandDef;
+    }
+  | {
+      kind: "pi_command";
+      id: string;
+      entry: PiSlashCommandEntry;
+    }
+  | {
+      kind: "model";
+      id: string;
+      entry: ModelCatalogEntry;
+      supportedThinking: ThinkingEffort[];
+      section?: "scoped" | "all";
+    }
+  | {
+      kind: "expand_all_models";
+      id: string;
+      hiddenCount: number;
+    }
+  | {
+      kind: "scoped_toggle";
+      id: string;
+      entry: ModelCatalogEntry;
+      enabled: boolean;
+    }
+  | {
+      kind: "thinking";
+      id: string;
+      level: ThinkingEffort;
+      active: boolean;
+    }
+  | {
+      kind: "mode";
+      id: string;
+      mode: "readonly" | "write";
+      label: string;
+      description: string;
+      active: boolean;
+    }
+  | {
+      kind: "spawn";
+      id: string;
+      label: string;
+      insertText: string;
+      description: string;
+      badge?: string;
+      brand?: ProviderBrand;
+    }
+  | {
+      kind: "mention_node";
+      id: string;
+      node: AgentNodeSummary;
+    }
+  | {
+      kind: "mention_special";
+      id: string;
+      handle: "all" | "agy";
+      label: string;
+      description: string;
+    }
+  | {
+      kind: "tree_entry";
+      id: string;
+      entry: SessionTreeEntry;
+    }
+  | {
+      kind: "move_target";
+      id: string;
+      boardId: string;
+      label: string;
+      meta: string;
+    };
+
+export interface CommandPaletteProps {
+  open: boolean;
+  mode: PaletteMode;
+  items: PaletteItem[];
+  selectedIndex: number;
+  selectedEffort: ThinkingEffort;
+  scopedCount?: number;
+  scopedSaved?: boolean;
+  onSelectIndex: (index: number) => void;
+  onChooseItem: (item: PaletteItem, effort?: ThinkingEffort) => void;
+  onChangeEffort: (effort: ThinkingEffort) => void;
+  onClose: () => void;
+  renderBrandIcon?: (brand: ProviderBrand, size?: number) => ComponentChildren;
+}
+
+function formatContextWindow(tokens: number | null): string | null {
+  if (!tokens || tokens <= 0) return null;
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
+  return String(tokens);
+}
+
+function formatShortModel(model: string | null): string {
+  if (!model) return "default";
+  const slash = model.lastIndexOf("/");
+  return slash >= 0 ? model.slice(slash + 1) : model;
+}
+
+function modeTitle(mode: PaletteMode): string {
+  switch (mode) {
+    case "command":
+      return "Commands";
+    case "model":
+      return "Models";
+    case "scoped_models":
+      return "Scoped Models";
+    case "thinking":
+      return "Thinking Effort";
+    case "mode":
+      return "Execution Mode";
+    case "spawn":
+      return "Spawn Subagent";
+    case "mention":
+      return "Route Target";
+    case "tree":
+      return "Session Tree";
+    case "move":
+      return "Move to Board";
+  }
+}
+
+export function CommandPalette({
+  open,
+  mode,
+  items,
+  selectedIndex,
+  selectedEffort,
+  scopedCount,
+  scopedSaved,
+  onSelectIndex,
+  onChooseItem,
+  onChangeEffort,
+  onClose,
+  renderBrandIcon,
+}: CommandPaletteProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Instant scroll prevents smooth-scroll lag & keeps keyboard navigation razor-sharp
+  useEffect(() => {
+    if (!open || !listRef.current) return;
+    const activeEl = listRef.current.querySelector<HTMLElement>(".cp-item.is-selected");
+    if (activeEl) {
+      activeEl.scrollIntoView({ block: "nearest", behavior: "instant" });
+    }
+  }, [open, selectedIndex, items.length]);
+
+  // Only select via mouse when cursor genuinely moved (prevents stationary mouse hijacking ↑/↓)
+  const handleItemPointerMove = useCallback(
+    (idx: number, e: MouseEvent) => {
+      const prev = lastPointerRef.current;
+      if (prev && prev.x === e.clientX && prev.y === e.clientY) return;
+      lastPointerRef.current = { x: e.clientX, y: e.clientY };
+      if (idx !== selectedIndex) {
+        onSelectIndex(idx);
+      }
+    },
+    [selectedIndex, onSelectIndex],
+  );
+
+  if (!open) return null;
+
+  const selectedItem = items[selectedIndex];
+  const activeModelItem =
+    mode === "model" && selectedItem?.kind === "model" ? selectedItem : null;
+  const activeEffortLevels = activeModelItem
+    ? activeModelItem.supportedThinking.length > 0
+      ? activeModelItem.supportedThinking
+      : activeModelItem.entry.reasoning
+        ? THINKING_LEVELS
+        : []
+    : null;
+  const activeEffectiveEffort =
+    activeModelItem && activeEffortLevels && activeEffortLevels.length > 0
+      ? snapEffortForModel(
+          selectedEffort,
+          activeEffortLevels,
+          activeModelItem.entry.defaultThinking,
+        )
+      : selectedEffort;
+
+  let prevModelSection: string | undefined;
+
+  return (
+    <div
+      class="cp-popover"
+      role="listbox"
+      aria-label={modeTitle(mode)}
+      onMouseDown={(e) => {
+        e.preventDefault();
+      }}
+    >
+      <div class="cp-header">
+        <span class="cp-title">{modeTitle(mode)}</span>
+        <span class="cp-hint">
+          {mode === "model"
+            ? "↑↓ move · ←→ effort · Tab all"
+            : mode === "scoped_models"
+              ? "↑↓ move · Enter toggle · Esc done"
+              : mode === "tree"
+                ? "↑↓ select · Enter fork · Esc close"
+                : mode === "move"
+                  ? "↑↓ select · Enter move · Esc close"
+                  : "↑↓ move · Tab fill · Enter run"}
+        </span>
+      </div>
+
+      <div class="cp-list" ref={listRef}>
+        {items.length === 0 ? (
+          <div class="cp-empty">
+            No matching {modeTitle(mode).toLowerCase()} found.{" "}
+            <button type="button" class="cp-dismiss-inline" onClick={onClose}>
+              Dismiss
+            </button>
+          </div>
+        ) : (
+          items.map((item, idx) => {
+            const isSelected = idx === selectedIndex;
+
+            if (item.kind === "command") {
+              const { command } = item;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  class={`cp-item cp-item-cmd${isSelected ? " is-selected" : ""}`}
+                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                  onClick={() => onChooseItem(item)}
+                >
+                  <div class="cp-cmd-left">
+                    <span class="cp-cmd-usage">{command.name}</span>
+                    {command.argHint && (
+                      <span class="cp-cmd-arg">{command.argHint}</span>
+                    )}
+                  </div>
+                  <span class="cp-item-desc">{command.description}</span>
+                </button>
+              );
+            }
+
+            if (item.kind === "pi_command") {
+              const { entry } = item;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  class={`cp-item cp-item-cmd${isSelected ? " is-selected" : ""}`}
+                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                  onClick={() => onChooseItem(item)}
+                >
+                  <div class="cp-cmd-left">
+                    <span class="cp-cmd-usage">{entry.name}</span>
+                    <span class="cp-badge">{entry.source}</span>
+                  </div>
+                  <span class="cp-item-desc">{entry.description}</span>
+                </button>
+              );
+            }
+
+            if (item.kind === "model") {
+              const { entry } = item;
+              const ctx = formatContextWindow(entry.contextWindow);
+              const rangeLabel = formatThinkingRange(item.supportedThinking);
+              const showSectionHeader =
+                item.section && item.section !== prevModelSection;
+              prevModelSection = item.section;
+
+              return (
+                <div key={item.id} class="cp-model-group-item">
+                  {showSectionHeader ? (
+                    <div class="cp-section-label">
+                      {item.section === "scoped" ? "Scoped Models" : "All Models"}
+                    </div>
+                  ) : null}
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    class={`cp-item cp-item-model-row${isSelected ? " is-selected" : ""}`}
+                    onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                    onClick={() =>
+                      onChooseItem(
+                        item,
+                        item.supportedThinking.length > 0
+                          ? snapEffortForModel(
+                              isSelected ? activeEffectiveEffort : selectedEffort,
+                              item.supportedThinking,
+                              entry.defaultThinking,
+                            )
+                          : entry.defaultThinking ?? selectedEffort,
+                      )
+                    }
+                  >
+                    <div class="cp-model-id-group">
+                      {renderBrandIcon && (
+                        <span class="cp-brand-slot">
+                          {renderBrandIcon(entry.brand, 15)}
+                        </span>
+                      )}
+                      <span class="cp-model-label">{entry.label || entry.modelId}</span>
+                      <span class="cp-model-provider">{entry.provider}</span>
+                    </div>
+                    <div class="cp-model-meta">
+                      {entry.isDefault && <span class="cp-badge">default</span>}
+                      {rangeLabel && <span class="cp-ctx-badge">{rangeLabel}</span>}
+                      {ctx && <span class="cp-ctx-badge">{ctx}</span>}
+                    </div>
+                  </button>
+                </div>
+              );
+            }
+
+            if (item.kind === "expand_all_models") {
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  class={`cp-item cp-expand-row${isSelected ? " is-selected" : ""}`}
+                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                  onClick={() => onChooseItem(item)}
+                >
+                  <span class="cp-expand-label">
+                    Show all {item.hiddenCount} other models…
+                  </span>
+                  <span class="cp-badge">Tab</span>
+                </button>
+              );
+            }
+
+            if (item.kind === "scoped_toggle") {
+              const { entry, enabled } = item;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  class={`cp-item cp-item-scoped${isSelected ? " is-selected" : ""}${enabled ? "" : " is-unscoped"}`}
+                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                  onClick={() => onChooseItem(item)}
+                >
+                  <div class="cp-item-main">
+                    <span class="cp-check-slot" aria-hidden="true">
+                      {enabled ? <CheckIcon size={14} /> : null}
+                    </span>
+                    {renderBrandIcon && (
+                      <span class="cp-brand-slot">
+                        {renderBrandIcon(entry.brand, 15)}
+                      </span>
+                    )}
+                    <span class="cp-model-label">{entry.label || entry.modelId}</span>
+                    <span class="cp-model-provider">{entry.provider}</span>
+                  </div>
+                </button>
+              );
+            }
+
+            if (item.kind === "thinking") {
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  class={`cp-item${isSelected ? " is-selected" : ""}`}
+                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                  onClick={() => onChooseItem(item)}
+                >
+                  <div class="cp-item-main">
+                    <span class="cp-cmd-usage">{item.level}</span>
+                    {item.active && <span class="cp-badge cp-badge-accent">current</span>}
+                  </div>
+                  <span class="cp-item-desc">
+                    {item.level === "off"
+                      ? "Disable extended reasoning"
+                      : `Set thinking effort to ${item.level}`}
+                  </span>
+                </button>
+              );
+            }
+
+            if (item.kind === "mode") {
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  class={`cp-item${isSelected ? " is-selected" : ""}`}
+                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                  onClick={() => onChooseItem(item)}
+                >
+                  <div class="cp-item-main">
+                    <span class="cp-cmd-usage">{item.label}</span>
+                    {item.active && <span class="cp-badge cp-badge-accent">current</span>}
+                  </div>
+                  <span class="cp-item-desc">{item.description}</span>
+                </button>
+              );
+            }
+
+            if (item.kind === "spawn") {
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  class={`cp-item${isSelected ? " is-selected" : ""}`}
+                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                  onClick={() => onChooseItem(item)}
+                >
+                  <div class="cp-item-main">
+                    {item.brand && renderBrandIcon && (
+                      <span class="cp-brand-slot">
+                        {renderBrandIcon(item.brand, 14)}
+                      </span>
+                    )}
+                    <span class="cp-cmd-usage">{item.label}</span>
+                    {item.badge && <span class="cp-badge">{item.badge}</span>}
+                  </div>
+                  <span class="cp-item-desc">{item.description}</span>
+                </button>
+              );
+            }
+
+            if (item.kind === "tree_entry") {
+              const { entry } = item;
+              const indent = Math.min(entry.depth, 6) * 10;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  class={`cp-item cp-tree-item${isSelected ? " is-selected" : ""}`}
+                  style={{ paddingLeft: `${8 + indent}px` }}
+                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                  onClick={() => onChooseItem(item)}
+                >
+                  <div class="cp-item-main">
+                    <span
+                      class={`cp-tree-dot${entry.onActiveBranch ? " is-active" : ""}`}
+                      title={entry.onActiveBranch ? "Active branch" : "Alternate branch"}
+                    />
+                    <span class="cp-badge">{entry.role}</span>
+                    <span class="cp-item-desc">{entry.preview || entry.id}</span>
+                  </div>
+                  <span class="cp-ctx-badge">Fork</span>
+                </button>
+              );
+            }
+
+            if (item.kind === "move_target") {
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  class={`cp-item${isSelected ? " is-selected" : ""}`}
+                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                  onClick={() => onChooseItem(item)}
+                >
+                  <div class="cp-item-main">
+                    <span class="cp-cmd-usage">{item.label}</span>
+                  </div>
+                  <span class="cp-item-desc">{item.meta}</span>
+                </button>
+              );
+            }
+
+            if (item.kind === "mention_node") {
+              const { node } = item;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  class={`cp-item${isSelected ? " is-selected" : ""}`}
+                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                  onClick={() => onChooseItem(item)}
+                >
+                  <div class="cp-item-main">
+                    <StatusLed
+                      status={node.status}
+                      activityKind={node.activity.kind}
+                      size="sm"
+                    />
+                    {renderBrandIcon && (
+                      <span class="cp-brand-slot">
+                        {renderBrandIcon(node.brand, 14)}
+                      </span>
+                    )}
+                    <span class="cp-mention-handle">@{node.handle}</span>
+                    {node.role && (
+                      <span class="cp-badge">{node.role}</span>
+                    )}
+                    <span class="cp-badge">
+                      {node.mode === "readonly" ? "RO" : "WRITE"}
+                    </span>
+                  </div>
+                  <span class="cp-item-desc">
+                    {formatShortModel(node.model)} · {node.status}
+                  </span>
+                </button>
+              );
+            }
+
+            // mention_special (@all / @agy)
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                class={`cp-item${isSelected ? " is-selected" : ""}`}
+                onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                onClick={() => onChooseItem(item)}
+              >
+                <div class="cp-item-main">
+                  <span class="cp-mention-handle">@{item.handle}</span>
+                  <span class="cp-badge">{item.label}</span>
+                </div>
+                <span class="cp-item-desc">{item.description}</span>
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      {/* Live dynamic thinking effort bar showing strictly the highlighted model's supported levels */}
+      {activeModelItem && activeEffortLevels && activeEffortLevels.length > 0 ? (
+        <div class="cp-sticky-effort-bar" onClick={(e) => e.stopPropagation()}>
+          <span class="cp-effort-label">Thinking</span>
+          <div class="cp-effort-pills">
+            {activeEffortLevels.map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                class={`cp-effort-pill${activeEffectiveEffort === lvl ? " is-active" : ""}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onChangeEffort(lvl);
+                }}
+              >
+                {lvl}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Instant-save status footer for /scoped-models */}
+      {mode === "scoped_models" ? (
+        <div class="cp-scoped-footer">
+          <span class="cp-hint">{scopedCount ?? 0} selected</span>
+          {scopedSaved ? (
+            <span class="cp-scoped-saved">Saved ✓</span>
+          ) : (
+            <span class="cp-hint">Esc done</span>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
