@@ -223,7 +223,7 @@ export function SubagentCard({
       {/* Row 1: Bare True-Color Brand Icon, Bright @handle, LED, Semantic Role Pill, Timer & Smart-Reveal Actions */}
       <div class="card-header">
         <div class="card-identity">
-          <BrandIcon brand={node.brand} size={18} className="card-brand-icon" />
+          <BrandIcon brand={node.brand} size={20} className="card-brand-icon" />
 
           <span class="card-handle">@{node.handle}</span>
 

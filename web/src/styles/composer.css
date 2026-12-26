@@ -4,13 +4,19 @@
    ========================================================================== */
 
 .cli-composer-wrap {
-
   position: relative;
   flex: 0 0 auto;
   padding: 8px 12px 10px;
   border-top: 1px solid var(--border-secondary);
   background: var(--bg-primary);
   font-family: var(--font-ui);
+}
+
+.cli-composer-inner {
+  position: relative;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
 }
 
 /* ---------- Image Attachment Chips ---------- */
@@ -212,8 +218,8 @@
 
 .cli-overlay-card {
   position: absolute;
-  left: 12px;
-  right: 12px;
+  left: 0;
+  right: 0;
   bottom: calc(100% + 6px);
   z-index: 45;
   border-radius: 12px;
@@ -334,8 +340,8 @@
 
 .cp-popover {
   position: absolute;
-  left: 12px;
-  right: 12px;
+  left: 0;
+  right: 0;
   bottom: calc(100% + 6px);
   z-index: 40;
   border-radius: 12px;

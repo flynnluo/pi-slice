@@ -164,11 +164,11 @@ export function brandDisplayName(brand: ProviderBrand): string {
   }
 }
 
-/** Official Pi Slice multi-tone emblem matching plugin/assets/logo.svg */
+/** Official Pi Slice multi-tone emblem matching plugin/assets/logo.svg (tightened viewBox for optical balance) */
 export function PiMark({ size = 16, className }: IconProps): JSX.Element {
   return (
     <svg
-      viewBox="0 0 800 800"
+      viewBox="125 125 550 550"
       width={size}
       height={size}
       class={className}
@@ -1011,6 +1011,28 @@ export function CollapseIcon({ size = 16, className }: IconProps): JSX.Element {
     >
       <polyline points="7 10 12 5.5 17 10" />
       <polyline points="7 18.5 12 14 17 18.5" />
+    </svg>
+  );
+}
+
+export function GridOverviewIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      class={className}
+      aria-hidden="true"
+    >
+      <rect x="3.5" y="3.5" width="7" height="7" rx="1.6" />
+      <rect x="13.5" y="3.5" width="7" height="7" rx="1.6" />
+      <rect x="3.5" y="13.5" width="7" height="7" rx="1.6" />
+      <rect x="13.5" y="13.5" width="7" height="7" rx="1.6" />
     </svg>
   );
 }

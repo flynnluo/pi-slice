@@ -918,7 +918,7 @@ impl McpDaemon {
             json!({
                 "protocolVersion": "2025-03-26",
                 "capabilities": {},
-                "clientInfo": { "name": "pi-slice-e2e", "version": "0.1.1" }
+                "clientInfo": { "name": "pi-slice-e2e", "version": "0.1.2" }
             }),
         );
         assert_eq!(
@@ -2837,7 +2837,7 @@ fn gate_11_mcp_config_env_launcher_data_dir_and_discovery() {
             "params": {
                 "protocolVersion": "2025-03-26",
                 "capabilities": {},
-                "clientInfo": { "name": "gate11", "version": "0.1.1" }
+                "clientInfo": { "name": "gate11", "version": "0.1.2" }
             }
         }),
         json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} }),

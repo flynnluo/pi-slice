@@ -172,7 +172,7 @@ function InlineStepsApp() {
     let disposed = false;
     let cursor = 0;
 
-    const app = new App({ name: "Pi Slice Inline", version: "0.1.1" }, {});
+    const app = new App({ name: "Pi Slice Inline", version: "0.1.2" }, {});
     appRef.current = app;
 
     const applyHostCtx = (ctx: ReturnType<App["getHostContext"]>) => {
@@ -468,7 +468,7 @@ function InlineStepsApp() {
             setExpanded((prev) => !prev);
           }}
         >
-          <PiMark size={14} />
+          <PiMark size={13} />
           <span class="inline-steps-label">{summaryText}</span>
           <ChevronIcon
             size={14}

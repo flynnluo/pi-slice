@@ -32,6 +32,7 @@ export interface DetailViewProps {
   streamSignal: ReadonlySignal<NodeDetailStream | null>;
   siblings: AgentNodeSummary[];
   loading: boolean;
+  hideSiblings?: boolean;
   onBack: () => void;
   onSelectNode: (nodeId: string) => void;
   onBeamToAgy: (nodeId: string) => void;
@@ -897,6 +898,7 @@ export function DetailView({
   streamSignal,
   siblings,
   loading,
+  hideSiblings = false,
   onBack,
   onSelectNode,
   onBeamToAgy,
@@ -1038,145 +1040,194 @@ export function DetailView({
             <BackIcon size={16} />
           </button>
 
-          <div class="dv-siblings-wrap">
-            <div
-              ref={siblingsRef}
-              class="dv-siblings"
-              role="tablist"
-              aria-label="Board subagents"
-              onWheel={(e) => {
-                const strip = siblingsRef.current;
-                if (!strip) return;
-                if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                  strip.scrollLeft += e.deltaY;
-                  e.preventDefault();
-                }
-              }}
-            >
-              {siblings.map((sib) => {
-                const active = sib.nodeId === node.nodeId;
-                if (active && renaming) {
-                  return (
-                    <div key={sib.nodeId} class="dv-sib-pill is-active is-renaming">
-                      <StatusLed
-                        status={sib.status}
-                        activityKind={sib.activity.kind}
-                        size="sm"
-                      />
-                      {renderBrandIcon && (
-                        <span class="dv-sib-brand">
-                          {renderBrandIcon(sib.brand, 14)}
-                        </span>
-                      )}
-                      <input
-                        ref={renameInputRef}
-                        type="text"
-                        class="dv-rename-input"
-                        value={renameDraft}
-                        aria-label="Rename handle"
-                        onInput={(e) =>
-                          setRenameDraft((e.target as HTMLInputElement).value)
-                        }
-                        onBlur={commitRename}
-                        onKeyDown={(e) => {
-                          if (e.isComposing || e.keyCode === 229) return;
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            commitRename();
-                          } else if (e.key === "Escape") {
-                            e.preventDefault();
-                            setRenaming(false);
-                          }
-                        }}
-                      />
-                    </div>
-                  );
-                }
-                return (
-                  <button
-                    key={sib.nodeId}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    class={`dv-sib-pill${active ? " is-active" : ""}`}
-                    onClick={() => {
-                      if (!active) onSelectNode(sib.nodeId);
-                    }}
-                    onDblClick={active ? startRename : undefined}
-                    title={
-                      active
-                        ? `@${sib.handle} · double-click to rename`
-                        : `@${sib.handle} · ${shortModelLabel(sib.model)} (${sib.status})`
+          {hideSiblings ? (
+            <div class="dv-active-title">
+              <StatusLed
+                status={node.status}
+                activityKind={node.activity.kind}
+                size="sm"
+              />
+              {renderBrandIcon && (
+                <span class="dv-active-brand">
+                  {renderBrandIcon(node.brand, 18)}
+                </span>
+              )}
+              {renaming ? (
+                <input
+                  ref={renameInputRef}
+                  type="text"
+                  class="dv-rename-input"
+                  value={renameDraft}
+                  aria-label="Rename handle"
+                  onInput={(e) =>
+                    setRenameDraft((e.target as HTMLInputElement).value)
+                  }
+                  onBlur={commitRename}
+                  onKeyDown={(e) => {
+                    if (e.isComposing || e.keyCode === 229) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      commitRename();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      setRenaming(false);
                     }
-                  >
-                    <StatusLed
-                      status={sib.status}
-                      activityKind={sib.activity.kind}
-                      size="sm"
-                    />
-                    {renderBrandIcon && (
-                      <span class="dv-sib-brand">
-                        {renderBrandIcon(sib.brand, 14)}
-                      </span>
-                    )}
-                    <span class="dv-sib-handle">@{sib.handle}</span>
-                  </button>
-                );
-              })}
+                  }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  class="dv-active-handle"
+                  title={`@${node.handle} · double-click to rename`}
+                  onDblClick={startRename}
+                >
+                  @{node.handle}
+                </button>
+              )}
             </div>
-          </div>
-
-          {siblings.length > 1 && (
-            <div class="dv-sib-jump-wrap" ref={sibDropdownRef}>
-              <button
-                type="button"
-                class={`dv-sib-jump-btn${sibDropdownOpen ? " is-open" : ""}`}
-                aria-haspopup="listbox"
-                aria-expanded={sibDropdownOpen}
-                title="Jump to any subagent on this board"
-                onClick={() => setSibDropdownOpen((prev) => !prev)}
-              >
-                <span>{siblings.length}</span>
-                <ChevronIcon size={13} direction={sibDropdownOpen ? "up" : "down"} />
-              </button>
-
-              {sibDropdownOpen && (
-                <div class="dv-sib-dropdown" role="listbox" aria-label="All subagents">
+          ) : (
+            <>
+              <div class="dv-siblings-wrap">
+                <div
+                  ref={siblingsRef}
+                  class="dv-siblings"
+                  role="tablist"
+                  aria-label="Board subagents"
+                  onWheel={(e) => {
+                    const strip = siblingsRef.current;
+                    if (!strip) return;
+                    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                      strip.scrollLeft += e.deltaY;
+                      e.preventDefault();
+                    }
+                  }}
+                >
                   {siblings.map((sib) => {
                     const active = sib.nodeId === node.nodeId;
+                    if (active && renaming) {
+                      return (
+                        <div key={sib.nodeId} class="dv-sib-pill is-active is-renaming">
+                          <StatusLed
+                            status={sib.status}
+                            activityKind={sib.activity.kind}
+                            size="sm"
+                          />
+                          {renderBrandIcon && (
+                            <span class="dv-sib-brand">
+                              {renderBrandIcon(sib.brand, 14)}
+                            </span>
+                          )}
+                          <input
+                            ref={renameInputRef}
+                            type="text"
+                            class="dv-rename-input"
+                            value={renameDraft}
+                            aria-label="Rename handle"
+                            onInput={(e) =>
+                              setRenameDraft((e.target as HTMLInputElement).value)
+                            }
+                            onBlur={commitRename}
+                            onKeyDown={(e) => {
+                              if (e.isComposing || e.keyCode === 229) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                commitRename();
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                setRenaming(false);
+                              }
+                            }}
+                          />
+                        </div>
+                      );
+                    }
                     return (
                       <button
                         key={sib.nodeId}
                         type="button"
-                        role="option"
+                        role="tab"
                         aria-selected={active}
-                        class={`dv-sib-dd-item${active ? " is-active" : ""}`}
+                        class={`dv-sib-pill${active ? " is-active" : ""}`}
                         onClick={() => {
-                          setSibDropdownOpen(false);
                           if (!active) onSelectNode(sib.nodeId);
                         }}
+                        onDblClick={active ? startRename : undefined}
+                        title={
+                          active
+                            ? `@${sib.handle} · double-click to rename`
+                            : `@${sib.handle} · ${shortModelLabel(sib.model)} (${sib.status})`
+                        }
                       >
                         <StatusLed
                           status={sib.status}
                           activityKind={sib.activity.kind}
                           size="sm"
                         />
-                        {renderBrandIcon && renderBrandIcon(sib.brand, 15)}
-                        <span class="dv-sib-dd-handle">@{sib.handle}</span>
-                        {sib.role && (
-                          <span class={`dv-badge dv-badge-role is-${sib.role}`}>
-                            {sib.role === "worker" ? "Worker" : "Reviewer"}
+                        {renderBrandIcon && (
+                          <span class="dv-sib-brand">
+                            {renderBrandIcon(sib.brand, 14)}
                           </span>
                         )}
-                        <span class="dv-sib-dd-model">
-                          {shortModelLabel(sib.model)}
-                        </span>
+                        <span class="dv-sib-handle">@{sib.handle}</span>
                       </button>
                     );
                   })}
                 </div>
+              </div>
+
+              {siblings.length > 1 && (
+                <div class="dv-sib-jump-wrap" ref={sibDropdownRef}>
+                  <button
+                    type="button"
+                    class={`dv-sib-jump-btn${sibDropdownOpen ? " is-open" : ""}`}
+                    aria-haspopup="listbox"
+                    aria-expanded={sibDropdownOpen}
+                    title="Jump to any subagent on this board"
+                    onClick={() => setSibDropdownOpen((prev) => !prev)}
+                  >
+                    <span>{siblings.length}</span>
+                    <ChevronIcon size={13} direction={sibDropdownOpen ? "up" : "down"} />
+                  </button>
+
+                  {sibDropdownOpen && (
+                    <div class="dv-sib-dropdown" role="listbox" aria-label="All subagents">
+                      {siblings.map((sib) => {
+                        const active = sib.nodeId === node.nodeId;
+                        return (
+                          <button
+                            key={sib.nodeId}
+                            type="button"
+                            role="option"
+                            aria-selected={active}
+                            class={`dv-sib-dd-item${active ? " is-active" : ""}`}
+                            onClick={() => {
+                              setSibDropdownOpen(false);
+                              if (!active) onSelectNode(sib.nodeId);
+                            }}
+                          >
+                            <StatusLed
+                              status={sib.status}
+                              activityKind={sib.activity.kind}
+                              size="sm"
+                            />
+                            {renderBrandIcon && renderBrandIcon(sib.brand, 15)}
+                            <span class="dv-sib-dd-handle">@{sib.handle}</span>
+                            {sib.role && (
+                              <span class={`dv-badge dv-badge-role is-${sib.role}`}>
+                                {sib.role === "worker" ? "Worker" : "Reviewer"}
+                              </span>
+                            )}
+                            <span class="dv-sib-dd-model">
+                              {shortModelLabel(sib.model)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               )}
-            </div>
+            </>
           )}
         </div>
 

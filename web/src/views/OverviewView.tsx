@@ -1,7 +1,15 @@
 import { useComputed } from "@preact/signals";
 import type { JSX } from "preact";
 import { useState } from "preact/hooks";
-import { HistoryIcon, MoveIcon, PiMark, PlusIcon, TrashIcon } from "../icons";
+import {
+  AntigravityHubIcon,
+  DirectHubIcon,
+  HistoryIcon,
+  MoveIcon,
+  PiMark,
+  PlusIcon,
+  TrashIcon,
+} from "../icons";
 import {
   boardMeta,
   boardsList,
@@ -19,6 +27,7 @@ import { RelationshipGraph } from "./RelationshipGraph";
 import { SubagentCard } from "./SubagentCard";
 
 export interface OverviewViewProps {
+  isWide?: boolean;
   canDockToAgy?: boolean;
   onSelectNode: (nodeId: string) => void;
   onBeamToAgy: (nodeId: string) => void;
@@ -36,7 +45,7 @@ export interface OverviewViewProps {
   onOpenFile: (filePath: string, cwd?: string) => void;
 }
 
-function ActiveSummaryPill(): JSX.Element | null {
+export function ActiveSummaryPill(): JSX.Element | null {
   const countsSig = useComputed(() => {
     const all = getAllNodes();
     const active = all.filter((n) => isActiveStatus(n.status)).length;
@@ -85,6 +94,7 @@ function ClearSettledButton({
 }
 
 export function OverviewView({
+  isWide = false,
   canDockToAgy = true,
   onSelectNode,
   onBeamToAgy,
@@ -108,11 +118,20 @@ export function OverviewView({
   const ids = nodeOrder.value;
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const [dropHoverId, setDropHoverId] = useState<string | null>(null);
+  const [foldedDomains, setFoldedDomains] = useState<{ agy: boolean; direct: boolean }>({
+    agy: false,
+    direct: false,
+  });
+
+  const toggleDomainFold = (d: "agy" | "direct") => {
+    setFoldedDomains((prev) => ({ ...prev, [d]: !prev[d] }));
+  };
 
   const effectiveCanDock = canDockToAgy && !globalMode;
   const agyIds = ids.filter((id) => getNodeSnapshot(id)?.parent.kind !== "direct");
   const piIds = ids.filter((id) => getNodeSnapshot(id)?.parent.kind === "direct");
   const hasBothGroups = agyIds.length > 0 && piIds.length > 0;
+  const singleDomain: "agy" | "direct" = piIds.length > 0 && agyIds.length === 0 ? "direct" : "agy";
   const otherBoards = boards.filter((b) => b.boardId !== (meta?.boardId ?? ""));
 
   const renderCard = (id: string) => (
@@ -178,7 +197,7 @@ export function OverviewView({
         {ids.length === 0 ? (
           <div class="pi-empty-state">
             <div class="pi-empty-emblem">
-              <PiMark size={28} />
+              <PiMark size={24} />
             </div>
             <h2 class="pi-empty-title">Ready for subagents</h2>
             <p class="pi-empty-desc">
@@ -208,21 +227,132 @@ export function OverviewView({
               </button>
             </div>
           </div>
+        ) : isWide && hasBothGroups ? (
+          <div class="overview-content is-dual-wide">
+            <div class="overview-dual-columns">
+              <div class="overview-domain-col is-agy">
+                <RelationshipGraph
+                  domain="agy"
+                  onSelectNode={onSelectNode}
+                  foldedDomains={foldedDomains}
+                  onToggleDomainFold={toggleDomainFold}
+                />
+                {foldedDomains.agy ? (
+                  <button
+                    type="button"
+                    class="ov-domain-folded-pill"
+                    onClick={() => toggleDomainFold("agy")}
+                  >
+                    AGY collapsed · {agyIds.length} {agyIds.length === 1 ? "agent" : "agents"} — click to expand
+                  </button>
+                ) : (
+                  <section class="subagent-list" aria-label="Antigravity subagents">
+                    {agyIds.map(renderCard)}
+                  </section>
+                )}
+              </div>
+
+              <div class="overview-domain-col is-direct">
+                <RelationshipGraph
+                  domain="direct"
+                  onSelectNode={onSelectNode}
+                  foldedDomains={foldedDomains}
+                  onToggleDomainFold={toggleDomainFold}
+                />
+                {foldedDomains.direct ? (
+                  <button
+                    type="button"
+                    class="ov-domain-folded-pill"
+                    onClick={() => toggleDomainFold("direct")}
+                  >
+                    Pi collapsed · {piIds.length} {piIds.length === 1 ? "agent" : "agents"} — click to expand
+                  </button>
+                ) : (
+                  <section class="subagent-list" aria-label="Pi sessions">
+                    {piIds.map(renderCard)}
+                  </section>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : isWide ? (
+          <div class="overview-content is-single-wide">
+            <div class="overview-single-graph">
+              <RelationshipGraph
+                onSelectNode={onSelectNode}
+                foldedDomains={foldedDomains}
+                onToggleDomainFold={toggleDomainFold}
+              />
+            </div>
+            {foldedDomains[singleDomain] ? (
+              <button
+                type="button"
+                class="ov-domain-folded-pill"
+                onClick={() => toggleDomainFold(singleDomain)}
+              >
+                {singleDomain === "agy" ? "AGY" : "Pi"} collapsed · {ids.length} {ids.length === 1 ? "agent" : "agents"} — click to expand
+              </button>
+            ) : (
+              <section class="subagent-list is-grid" aria-label="Subagents on this board">
+                {ids.map(renderCard)}
+              </section>
+            )}
+          </div>
         ) : (
           <div class="overview-content">
-            <RelationshipGraph onSelectNode={onSelectNode} />
+            <RelationshipGraph
+              onSelectNode={onSelectNode}
+              foldedDomains={foldedDomains}
+              onToggleDomainFold={toggleDomainFold}
+            />
 
             {hasBothGroups ? (
               <div class="subagent-groups">
                 <section class="subagent-list" aria-label="Antigravity subagents">
-                  <div class="ov-section-label">AGY</div>
-                  {agyIds.map(renderCard)}
+                  <div class="ov-section-label">
+                    <AntigravityHubIcon size={12} />
+                    <span>AGY</span>
+                    <span class="ov-section-count">· {agyIds.length}</span>
+                  </div>
+                  {foldedDomains.agy ? (
+                    <button
+                      type="button"
+                      class="ov-domain-folded-pill"
+                      onClick={() => toggleDomainFold("agy")}
+                    >
+                      Collapsed — click to expand
+                    </button>
+                  ) : (
+                    agyIds.map(renderCard)
+                  )}
                 </section>
                 <section class="subagent-list" aria-label="Pi sessions">
-                  <div class="ov-section-label">Pi</div>
-                  {piIds.map(renderCard)}
+                  <div class="ov-section-label">
+                    <DirectHubIcon size={12} />
+                    <span>Pi</span>
+                    <span class="ov-section-count">· {piIds.length}</span>
+                  </div>
+                  {foldedDomains.direct ? (
+                    <button
+                      type="button"
+                      class="ov-domain-folded-pill"
+                      onClick={() => toggleDomainFold("direct")}
+                    >
+                      Collapsed — click to expand
+                    </button>
+                  ) : (
+                    piIds.map(renderCard)
+                  )}
                 </section>
               </div>
+            ) : foldedDomains[singleDomain] ? (
+              <button
+                type="button"
+                class="ov-domain-folded-pill"
+                onClick={() => toggleDomainFold(singleDomain)}
+              >
+                {singleDomain === "agy" ? "AGY" : "Pi"} collapsed · {ids.length} {ids.length === 1 ? "agent" : "agents"} — click to expand
+              </button>
             ) : (
               <section class="subagent-list" aria-label="Subagents on this board">
                 {ids.map(renderCard)}

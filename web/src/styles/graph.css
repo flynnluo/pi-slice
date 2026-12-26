@@ -289,12 +289,37 @@
   position: relative;
   width: 36px;
   height: 36px;
+  padding: 0;
+  font: inherit;
   border-radius: 10px;
   border: 1px solid var(--border-primary);
   background: var(--bg-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition: border-color var(--dur-fast) ease, opacity var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
+}
+
+.rel-hub-badge.is-interactive {
+  cursor: pointer;
+}
+
+.rel-hub-badge.is-interactive:hover {
+  border-color: color-mix(in srgb, var(--hub-emit-color, var(--accent-solid)) 55%, var(--border-primary));
+  background: var(--bg-tertiary);
+}
+
+.rel-hub-badge.is-interactive:active {
+  transform: scale(0.95);
+}
+
+.rel-hub-badge.is-folded {
+  opacity: 0.62;
+  border-style: dashed;
+}
+
+.rel-hub-anchor.is-folded .rel-hub-caption {
+  opacity: 0.65;
 }
 
 .rel-hub-badge.is-emitting {
@@ -364,9 +389,9 @@
   border: 1px solid var(--border-secondary);
   background: var(--bg-secondary);
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
   text-align: left;
   cursor: pointer;
   transition:
@@ -376,11 +401,30 @@
     box-shadow var(--dur-fast) ease;
 }
 
+.rel-card-icon {
+  flex: 0 0 auto;
+}
+
+.rel-card-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+}
+
 .rel-card:hover,
 .rel-card.is-hovered {
   transform: translateX(1px);
   border-color: color-mix(in srgb, var(--tile-brand, var(--border-primary)) 65%, var(--border-primary));
   background: var(--bg-tertiary);
+}
+
+.rel-card.is-selected {
+  border-color: color-mix(in srgb, var(--tile-brand, var(--accent-solid)) 70%, var(--border-primary));
+  background: color-mix(in srgb, var(--tile-brand, var(--accent-solid)) 10%, var(--bg-tertiary));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--tile-brand, var(--accent-solid)) 22%, transparent);
 }
 
 .rel-card.is-active {
@@ -398,6 +442,7 @@
 
 .rel-card.is-child {
   padding: 5px 9px;
+  gap: 8px;
 }
 
 .rel-card-top {
@@ -454,7 +499,6 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  padding-left: 20px;
   font-size: 11px;
   line-height: 1.15;
   color: var(--text-tertiary);

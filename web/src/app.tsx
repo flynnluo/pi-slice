@@ -20,7 +20,7 @@ import {
   sendToAgyWithPill,
 } from "./bridge";
 import { CliComposer } from "./composer/CliComposer";
-import { BeamToAgyIcon, BrandIcon } from "./icons";
+import { BeamToAgyIcon, BrandIcon, GridOverviewIcon, HistoryIcon } from "./icons";
 import {
   activeView,
   applyBoardSnapshot,
@@ -70,9 +70,11 @@ import type {
   UiDispatchRequest,
   UiDispatchResponse,
 } from "./types";
+import { BoardSwitcher } from "./views/BoardSwitcher";
 import { DetailView } from "./views/DetailView";
 import { HistorySheet } from "./views/HistorySheet";
-import { OverviewView } from "./views/OverviewView";
+import { ActiveSummaryPill, OverviewView } from "./views/OverviewView";
+import { RelationshipGraph } from "./views/RelationshipGraph";
 
 const EMPTY_NODE_SIGNAL = getNodeSignal("__empty__");
 const EMPTY_STREAM_SIGNAL = getNodeStreamSignal("__empty__");
@@ -125,9 +127,30 @@ function App() {
     seq: number;
   } | null>(null);
 
+  const shellRef = useRef<HTMLDivElement>(null);
+  const [shellWidth, setShellWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 440,
+  );
   const bootstrappedRef = useRef<boolean>(false);
   const loadedDetailIdsRef = useRef<Set<string>>(new Set());
   const lastWorkspaceCwdRef = useRef<string>("");
+
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el) return;
+    const update = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setShellWidth(Math.round(w));
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", update);
+      return () => window.removeEventListener("resize", update);
+    }
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const loadNodeDetail = useCallback(async (nodeId: string, force = false) => {
     const existing = getNodeStreamSnapshot(nodeId);
@@ -767,12 +790,119 @@ function App() {
   const defModel = defaultModel.value;
   const defThinking = defaultThinking.value;
 
+  const isWideOverview = shellWidth >= 740;
+  const isWideHistory = shellWidth >= 780;
+  const isMasterDetail = shellWidth >= 920;
+  const inMasterDetail = isMasterDetail && view === "detail" && Boolean(curNodeId);
+
+  const composerEl = (
+    <CliComposer
+      activeView={view}
+      activeNode={view === "detail" ? activeNode : null}
+      nodes={allNodes}
+      models={catalog}
+      scopedModels={scoped}
+      boards={boardsList.value}
+      currentBoardId={meta?.boardId ?? ""}
+      piCommands={localPiCommands}
+      defaultModel={defModel}
+      defaultThinking={defThinking}
+      workspaceCwd={workspaceCwd}
+      prefillCommand={prefillCommand}
+      onDispatch={handleDispatch}
+      onBeamToAgy={handleBeamNodesToAgy}
+      onSendToAgy={handleSendToAgy}
+      onOpenHistory={handleOpenHistory}
+      onSelectNode={focusNodeAndLoad}
+      onBackToOverview={backToOverview}
+      onNotify={(level, msg) => showToast(level, msg)}
+      renderBrandIcon={renderBrandGlyph}
+    />
+  );
+
   return (
-    <div class="pi-shell">
+    <div
+      ref={shellRef}
+      class={`pi-shell${isWideOverview ? " is-wide" : ""}${isMasterDetail ? " is-master-detail" : ""}`}
+    >
       <main class="pi-stage">
-        {view === "detail" && curNodeId ? (
+        {inMasterDetail && curNodeId ? (
+          <div key="master-detail" class="pi-workspace-split">
+            <aside class="pi-master-rail" aria-label="Board navigation rail">
+              <header class="pi-rail-header">
+                <div class="pi-rail-header-left">
+                  <BoardSwitcher
+                    currentBoardId={meta?.boardId ?? ""}
+                    boards={boardsList.value}
+                    fallbackTitle={meta?.title}
+                    onSwitchBoard={handleSwitchBoard}
+                    onDeleteBoard={handleDeleteBoard}
+                    onCreateBoard={handleCreateBoard}
+                    onRenameBoard={handleRenameBoard}
+                    onPruneEmptyBoards={handlePruneEmptyBoards}
+                  />
+                  <ActiveSummaryPill />
+                </div>
+                <div class="pi-rail-header-actions">
+                  <button
+                    type="button"
+                    class="pi-icon-btn"
+                    title="Full Overview"
+                    aria-label="Return to full overview"
+                    onClick={backToOverview}
+                  >
+                    <GridOverviewIcon size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    class="pi-icon-btn"
+                    title="Session History (⌘K)"
+                    aria-label="Open Session History"
+                    onClick={handleOpenHistory}
+                  >
+                    <HistoryIcon size={16} />
+                  </button>
+                </div>
+              </header>
+              <div class="pi-rail-scroll">
+                <RelationshipGraph
+                  onSelectNode={focusNodeAndLoad}
+                  selectedNodeId={curNodeId}
+                  compact={true}
+                />
+              </div>
+            </aside>
+            <section class="pi-detail-pane">
+              <DetailView
+                hideSiblings={true}
+                nodeSignal={activeNodeSignal}
+                streamSignal={activeStreamSignal}
+                siblings={allNodes}
+                loading={detailLoading}
+                onBack={backToOverview}
+                onSelectNode={focusNodeAndLoad}
+                onBeamToAgy={handleBeamSingleNode}
+                onAbort={handleAbortNode}
+                onDelete={handleDeleteNode}
+                onRename={handleRenameNode}
+                onMoveNode={handleMoveNode}
+                boards={boardsList.value}
+                currentBoardId={meta?.boardId ?? ""}
+                onOpenFile={(fileRef) =>
+                  handleOpenFile(fileRef, activeNode?.cwd || workspaceCwd)
+                }
+                onOpenExternal={handleOpenExternal}
+                onNotify={(level, msg) => showToast(level, msg)}
+                renderBrandIcon={renderBrandGlyph}
+                renderBeamIcon={renderBeamGlyph}
+              />
+              {composerEl}
+            </section>
+          </div>
+        ) : view === "detail" && curNodeId ? (
           <div key="detail" class="pi-view-pane">
             <DetailView
+              hideSiblings={false}
               nodeSignal={activeNodeSignal}
               streamSignal={activeStreamSignal}
               siblings={allNodes}
@@ -798,6 +928,7 @@ function App() {
         ) : (
           <div key="overview" class="pi-view-pane">
             <OverviewView
+              isWide={isWideOverview}
               canDockToAgy={canDock}
               onSelectNode={focusNodeAndLoad}
               onBeamToAgy={handleBeamSingleNode}
@@ -818,31 +949,11 @@ function App() {
         )}
       </main>
 
-      <CliComposer
-        activeView={view}
-        activeNode={view === "detail" ? activeNode : null}
-        nodes={allNodes}
-        models={catalog}
-        scopedModels={scoped}
-        boards={boardsList.value}
-        currentBoardId={meta?.boardId ?? ""}
-        piCommands={localPiCommands}
-        defaultModel={defModel}
-        defaultThinking={defThinking}
-        workspaceCwd={workspaceCwd}
-        prefillCommand={prefillCommand}
-        onDispatch={handleDispatch}
-        onBeamToAgy={handleBeamNodesToAgy}
-        onSendToAgy={handleSendToAgy}
-        onOpenHistory={handleOpenHistory}
-        onSelectNode={focusNodeAndLoad}
-        onBackToOverview={backToOverview}
-        onNotify={(level, msg) => showToast(level, msg)}
-        renderBrandIcon={renderBrandGlyph}
-      />
+      {!inMasterDetail ? composerEl : null}
 
       <HistorySheet
         open={showHistory}
+        isWide={isWideHistory}
         sessions={historySessions}
         loading={historyLoading}
         preview={historyPreview}

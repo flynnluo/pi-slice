@@ -13,6 +13,7 @@ import { MarkdownBlock } from "./MarkdownBlock";
 
 export interface HistorySheetProps {
   open: boolean;
+  isWide?: boolean;
   sessions: HistorySessionMeta[];
   loading: boolean;
   preview: HistoryPreview | null;
@@ -195,6 +196,7 @@ function PreviewItem({ item, cwd }: { item: TimelineItem; cwd: string }) {
 
 export function HistorySheet({
   open,
+  isWide = false,
   sessions,
   loading,
   preview,
@@ -235,7 +237,7 @@ export function HistorySheet({
         e.preventDefault();
         if (confirmDeletePath) {
           setConfirmDeletePath(null);
-        } else if (selectedPath) {
+        } else if (!isWide && selectedPath) {
           setSelectedPath(null);
         } else {
           onClose();
@@ -244,7 +246,7 @@ export function HistorySheet({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose, selectedPath, confirmDeletePath]);
+  }, [open, isWide, onClose, selectedPath, confirmDeletePath]);
 
   useEffect(() => {
     return () => {
@@ -258,6 +260,18 @@ export function HistorySheet({
     if (!workspaceOnly || !workspaceCwd) return sessions;
     return sessions.filter((s) => matchesWorkspace(s.cwd, workspaceCwd));
   }, [sessions, workspaceOnly, workspaceCwd]);
+
+  useEffect(() => {
+    if (!open || !isWide) return;
+    if (selectedPath && filteredSessions.some((s) => s.filePath === selectedPath)) {
+      return;
+    }
+    if (filteredSessions.length > 0) {
+      const first = filteredSessions[0].filePath;
+      setSelectedPath(first);
+      onSelectPreview(first);
+    }
+  }, [open, isWide, filteredSessions, selectedPath, onSelectPreview]);
 
   const selectedMeta = useMemo(() => {
     if (!selectedPath) return null;
@@ -329,17 +343,279 @@ export function HistorySheet({
   };
 
   const inPreview = Boolean(selectedPath);
+  const showList = isWide || !inPreview;
+  const showPreview = isWide || inPreview;
+
+  const listPane = (
+    <div
+      class={`hs-list${isWide ? " is-wide" : ""}`}
+      role="listbox"
+      aria-label="Archived pi sessions"
+    >
+      {loading && filteredSessions.length === 0 ? (
+        <div class="hs-empty">Loading local pi sessions…</div>
+      ) : filteredSessions.length === 0 ? (
+        <div class="hs-empty">
+          {workspaceOnly && sessions.length > 0 ? (
+            <>
+              No sessions matched this workspace.{" "}
+              <button
+                type="button"
+                class="hs-link-btn"
+                onClick={() => setWorkspaceOnly(false)}
+              >
+                Show all ({sessions.length})
+              </button>
+            </>
+          ) : (
+            "No archived pi sessions found."
+          )}
+        </div>
+      ) : (
+        filteredSessions.map((session) => {
+          const isConfirming = confirmDeletePath === session.filePath;
+          const isDeleting = deletingPath === session.filePath;
+          const isSelected = selectedPath === session.filePath;
+          const snippet = cleanMarkdownSnippet(session.preview);
+          return (
+            <div
+              key={session.filePath}
+              class={`hs-session-card${isSelected ? " is-selected" : ""}`}
+            >
+              {isConfirming ? (
+                <div class="hs-del-confirm-bar">
+                  <span>Delete "{session.title || session.sessionId.slice(0, 8)}"?</span>
+                  <div class="hs-del-confirm-actions">
+                    <button
+                      type="button"
+                      class="hs-btn-ghost-sm"
+                      disabled={isDeleting}
+                      onClick={() => setConfirmDeletePath(null)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      class="hs-btn-danger-sm"
+                      disabled={isDeleting}
+                      onClick={() => void handleConfirmDelete(session.filePath)}
+                    >
+                      {isDeleting ? "Deleting…" : "Delete"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    class="hs-session-row"
+                    onClick={() => handleOpenPreview(session.filePath)}
+                  >
+                    <div class="hs-session-top">
+                      <div class="hs-session-brand">
+                        {renderBrandIcon && (
+                          <span class="hs-brand-icon">
+                            {renderBrandIcon(session.brand, 14)}
+                          </span>
+                        )}
+                        <span class="hs-session-title">
+                          {session.title || session.sessionId.slice(0, 8)}
+                        </span>
+                      </div>
+                      <div class="hs-session-right">
+                        <span class="hs-session-time">
+                          {formatRelativeTime(session.updatedAt)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {snippet && (
+                      <div class="hs-session-snippet">{snippet}</div>
+                    )}
+
+                    <div class="hs-session-meta">
+                      <span class="hs-meta-pill">{shortModel(session.model)}</span>
+                      <span>
+                        {session.messageCount}{" "}
+                        {session.messageCount === 1 ? "msg" : "msgs"}
+                      </span>
+                      {session.cwd && (
+                        <span class="hs-meta-cwd" title={session.cwd}>
+                          {compactCwd(session.cwd)}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+
+                  {onDeleteSession ? (
+                    <button
+                      type="button"
+                      class="hs-row-del-btn"
+                      title="Delete session file"
+                      aria-label={`Delete session ${session.title}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeletePath(session.filePath);
+                      }}
+                    >
+                      <TrashIcon size={16} />
+                    </button>
+                  ) : null}
+                </>
+              )}
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+
+  const footerActions = inPreview && selectedPath ? (
+    <div class={`hs-footer${isWide ? " is-wide" : ""}`}>
+      <div class="hs-footer-hint">
+        Fork clones safely; Resume opens original.
+      </div>
+      <div class="hs-footer-actions">
+        <button
+          type="button"
+          class="hs-btn hs-btn-secondary"
+          onClick={() => onPull(selectedPath, "adopt")}
+          title="Attach and continue the original .jsonl session directly"
+        >
+          Resume
+        </button>
+        <button
+          type="button"
+          class="hs-btn hs-btn-primary"
+          onClick={() => onPull(selectedPath, "fork")}
+          title="Clone into a safe independent copy on this board"
+        >
+          Fork
+        </button>
+      </div>
+    </div>
+  ) : null;
+
+  const previewPane = (
+    <div class="hs-preview-pane">
+      {!isWide || selectedPath ? (
+        <div class={`hs-preview-nav${isWide ? " is-wide" : ""}`}>
+          {!isWide ? (
+            <button
+              type="button"
+              class="hs-back-btn"
+              onClick={() => {
+                setConfirmDeletePath(null);
+                setSelectedPath(null);
+              }}
+            >
+              <BackIcon size={15} />
+              <span>Sessions</span>
+            </button>
+          ) : (
+            <span class="hs-preview-nav-label">Preview</span>
+          )}
+
+          {onDeleteSession && selectedPath ? (
+            confirmDeletePath === selectedPath ? (
+              <div class="hs-del-confirm-actions">
+                <button
+                  type="button"
+                  class="hs-btn-ghost-sm"
+                  disabled={deletingPath === selectedPath}
+                  onClick={() => setConfirmDeletePath(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  class="hs-btn-danger-sm"
+                  disabled={deletingPath === selectedPath}
+                  onClick={() => void handleConfirmDelete(selectedPath)}
+                >
+                  {deletingPath === selectedPath ? "Deleting…" : "Confirm Delete"}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                class="hs-btn-ghost-sm"
+                title="Delete archived .jsonl session"
+                onClick={() => setConfirmDeletePath(selectedPath)}
+              >
+                Delete
+              </button>
+            )
+          ) : null}
+        </div>
+      ) : null}
+
+      {previewLoading && preview?.meta.filePath !== selectedPath ? (
+        <div class="hs-preview-empty">Loading transcript…</div>
+      ) : preview && preview.meta.filePath === selectedPath ? (
+        <>
+          <div class="hs-preview-header">
+            <div class="hs-preview-title">
+              {renderBrandIcon && renderBrandIcon(preview.meta.brand, 15)}
+              <span>{preview.meta.title || preview.meta.sessionId}</span>
+            </div>
+            <div class="hs-preview-sub">
+              <span>{shortModel(preview.meta.model)}</span>
+              <span>·</span>
+              <span>{preview.meta.messageCount} messages</span>
+              <span>·</span>
+              <span>{formatBytes(preview.meta.fileSize)}</span>
+            </div>
+            {preview.meta.cwd && (
+              <div class="hs-preview-cwd" title={preview.meta.cwd}>
+                {preview.meta.cwd}
+              </div>
+            )}
+          </div>
+
+          <div class="hs-preview-scroll" onClick={handlePreviewClick}>
+            {preview.items.length === 0 ? (
+              <div class="hs-preview-empty">This session has no messages yet.</div>
+            ) : (
+              preview.items.map((item) => (
+                <PreviewItem
+                  key={item.id}
+                  item={item}
+                  cwd={preview.meta.cwd || workspaceCwd}
+                />
+              ))
+            )}
+            {preview.truncated && (
+              <div class="hs-preview-notice">
+                Showing most recent turns. Fork or Resume to load full history.
+              </div>
+            )}
+          </div>
+        </>
+      ) : (
+        <div class="hs-preview-empty">
+          {selectedMeta
+            ? "Preview unavailable for this session file."
+            : "Select a session to preview."}
+        </div>
+      )}
+
+      {isWide ? footerActions : null}
+    </div>
+  );
 
   return (
     <div
-      class={`hs-backdrop${open ? " is-open" : ""}`}
+      class={`hs-backdrop${open ? " is-open" : ""}${isWide ? " is-wide" : ""}`}
       aria-hidden={!open}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <aside
-        class={`hs-drawer${open ? " is-open" : ""}`}
+        class={`hs-drawer${open ? " is-open" : ""}${isWide ? " is-wide" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-label="Session History"
@@ -362,7 +638,7 @@ export function HistorySheet({
           </button>
         </div>
 
-        {!inPreview ? (
+        {showList ? (
           <div class="hs-toolbar">
             <div class="hs-search-wrap">
               <input
@@ -412,249 +688,12 @@ export function HistorySheet({
           </div>
         ) : null}
 
-        <div class="hs-body">
-          {!inPreview ? (
-            <div class="hs-list" role="listbox" aria-label="Archived pi sessions">
-              {loading && filteredSessions.length === 0 ? (
-                <div class="hs-empty">Loading local pi sessions…</div>
-              ) : filteredSessions.length === 0 ? (
-                <div class="hs-empty">
-                  {workspaceOnly && sessions.length > 0 ? (
-                    <>
-                      No sessions matched this workspace.{" "}
-                      <button
-                        type="button"
-                        class="hs-link-btn"
-                        onClick={() => setWorkspaceOnly(false)}
-                      >
-                        Show all ({sessions.length})
-                      </button>
-                    </>
-                  ) : (
-                    "No archived pi sessions found."
-                  )}
-                </div>
-              ) : (
-                filteredSessions.map((session) => {
-                  const isConfirming = confirmDeletePath === session.filePath;
-                  const isDeleting = deletingPath === session.filePath;
-                  const snippet = cleanMarkdownSnippet(session.preview);
-                  return (
-                    <div key={session.filePath} class="hs-session-card">
-                      {isConfirming ? (
-                        <div class="hs-del-confirm-bar">
-                          <span>Delete "{session.title || session.sessionId.slice(0, 8)}"?</span>
-                          <div class="hs-del-confirm-actions">
-                            <button
-                              type="button"
-                              class="hs-btn-ghost-sm"
-                              disabled={isDeleting}
-                              onClick={() => setConfirmDeletePath(null)}
-                            >
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              class="hs-btn-danger-sm"
-                              disabled={isDeleting}
-                              onClick={() => void handleConfirmDelete(session.filePath)}
-                            >
-                              {isDeleting ? "Deleting…" : "Delete"}
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            role="option"
-                            aria-selected={false}
-                            class="hs-session-row"
-                            onClick={() => handleOpenPreview(session.filePath)}
-                          >
-                            <div class="hs-session-top">
-                              <div class="hs-session-brand">
-                                {renderBrandIcon && (
-                                  <span class="hs-brand-icon">
-                                    {renderBrandIcon(session.brand, 14)}
-                                  </span>
-                                )}
-                                <span class="hs-session-title">
-                                  {session.title || session.sessionId.slice(0, 8)}
-                                </span>
-                              </div>
-                              <div class="hs-session-right">
-                                <span class="hs-session-time">
-                                  {formatRelativeTime(session.updatedAt)}
-                                </span>
-                              </div>
-                            </div>
-
-                            {snippet && (
-                              <div class="hs-session-snippet">{snippet}</div>
-                            )}
-
-                            <div class="hs-session-meta">
-                              <span class="hs-meta-pill">{shortModel(session.model)}</span>
-                              <span>
-                                {session.messageCount}{" "}
-                                {session.messageCount === 1 ? "msg" : "msgs"}
-                              </span>
-                              {session.cwd && (
-                                <span class="hs-meta-cwd" title={session.cwd}>
-                                  {compactCwd(session.cwd)}
-                                </span>
-                              )}
-                            </div>
-                          </button>
-
-                          {onDeleteSession ? (
-                            <button
-                              type="button"
-                              class="hs-row-del-btn"
-                              title="Delete session file"
-                              aria-label={`Delete session ${session.title}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConfirmDeletePath(session.filePath);
-                              }}
-                            >
-                              <TrashIcon size={16} />
-                            </button>
-                          ) : null}
-                        </>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          ) : (
-            <div class="hs-preview-pane">
-              <div class="hs-preview-nav">
-                <button
-                  type="button"
-                  class="hs-back-btn"
-                  onClick={() => {
-                    setConfirmDeletePath(null);
-                    setSelectedPath(null);
-                  }}
-                >
-                  <BackIcon size={15} />
-                  <span>Sessions</span>
-                </button>
-
-                {onDeleteSession && selectedPath ? (
-                  confirmDeletePath === selectedPath ? (
-                    <div class="hs-del-confirm-actions">
-                      <button
-                        type="button"
-                        class="hs-btn-ghost-sm"
-                        disabled={deletingPath === selectedPath}
-                        onClick={() => setConfirmDeletePath(null)}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        class="hs-btn-danger-sm"
-                        disabled={deletingPath === selectedPath}
-                        onClick={() => void handleConfirmDelete(selectedPath)}
-                      >
-                        {deletingPath === selectedPath ? "Deleting…" : "Confirm Delete"}
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      class="hs-btn-ghost-sm"
-                      title="Delete archived .jsonl session"
-                      onClick={() => setConfirmDeletePath(selectedPath)}
-                    >
-                      Delete
-                    </button>
-                  )
-                ) : null}
-              </div>
-
-              {previewLoading && preview?.meta.filePath !== selectedPath ? (
-                <div class="hs-preview-empty">Loading transcript…</div>
-              ) : preview && preview.meta.filePath === selectedPath ? (
-                <>
-                  <div class="hs-preview-header">
-                    <div class="hs-preview-title">
-                      {renderBrandIcon && renderBrandIcon(preview.meta.brand, 15)}
-                      <span>{preview.meta.title || preview.meta.sessionId}</span>
-                    </div>
-                    <div class="hs-preview-sub">
-                      <span>{shortModel(preview.meta.model)}</span>
-                      <span>·</span>
-                      <span>{preview.meta.messageCount} messages</span>
-                      <span>·</span>
-                      <span>{formatBytes(preview.meta.fileSize)}</span>
-                    </div>
-                    {preview.meta.cwd && (
-                      <div class="hs-preview-cwd" title={preview.meta.cwd}>
-                        {preview.meta.cwd}
-                      </div>
-                    )}
-                  </div>
-
-                  <div class="hs-preview-scroll" onClick={handlePreviewClick}>
-                    {preview.items.length === 0 ? (
-                      <div class="hs-preview-empty">This session has no messages yet.</div>
-                    ) : (
-                      preview.items.map((item) => (
-                        <PreviewItem
-                          key={item.id}
-                          item={item}
-                          cwd={preview.meta.cwd || workspaceCwd}
-                        />
-                      ))
-                    )}
-                    {preview.truncated && (
-                      <div class="hs-preview-notice">
-                        Showing most recent turns. Fork or Resume to load full history.
-                      </div>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <div class="hs-preview-empty">
-                  {selectedMeta
-                    ? "Preview unavailable for this session file."
-                    : "Select a session to preview."}
-                </div>
-              )}
-            </div>
-          )}
+        <div class={`hs-body${isWide ? " is-wide" : ""}`}>
+          {showList ? listPane : null}
+          {showPreview ? previewPane : null}
         </div>
 
-        {inPreview && selectedPath ? (
-          <div class="hs-footer">
-            <div class="hs-footer-hint">
-              Fork clones safely; Resume opens original.
-            </div>
-            <div class="hs-footer-actions">
-              <button
-                type="button"
-                class="hs-btn hs-btn-secondary"
-                onClick={() => onPull(selectedPath, "adopt")}
-                title="Attach and continue the original .jsonl session directly"
-              >
-                Resume
-              </button>
-              <button
-                type="button"
-                class="hs-btn hs-btn-primary"
-                onClick={() => onPull(selectedPath, "fork")}
-                title="Clone into a safe independent copy on this board"
-              >
-                Fork
-              </button>
-            </div>
-          </div>
-        ) : null}
+        {!isWide ? footerActions : null}
       </aside>
     </div>
   );

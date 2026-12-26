@@ -228,6 +228,129 @@ button:focus-visible,
   gap: 10px;
 }
 
+.overview-content.is-dual-wide {
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+}
+
+.overview-dual-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+.overview-domain-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.overview-domain-col.is-direct {
+  padding-left: 18px;
+  border-left: 1px solid var(--border-secondary);
+}
+
+.overview-content.is-single-wide {
+  width: 100%;
+  max-width: 980px;
+  margin: 0 auto;
+  gap: 14px;
+}
+
+.overview-single-graph {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.ov-domain-folded-pill {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  border: 1px dashed var(--border-primary);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+  transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+
+.ov-domain-folded-pill:hover {
+  border-style: solid;
+  border-color: var(--border-primary);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+
+/* Widescreen Master-Detail Split (>= 920px) */
+
+.pi-workspace-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 316px minmax(0, 1fr);
+  overflow: hidden;
+  animation: pi-view-enter var(--dur-view) var(--ease-spring) both;
+}
+
+.pi-master-rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  border-right: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+}
+
+.pi-rail-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.pi-rail-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pi-rail-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.pi-rail-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 10px 10px 14px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-primary) transparent;
+}
+
+.pi-detail-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
 /* Board Switcher Popover */
 
 .board-switcher {

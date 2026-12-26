@@ -22,6 +22,11 @@ import type { AgentNodeSummary, BeamPulse, PeerEdge } from "../types";
 
 export interface RelationshipGraphProps {
   onSelectNode: (nodeId: string) => void;
+  domain?: "all" | "agy" | "direct";
+  selectedNodeId?: string | null;
+  compact?: boolean;
+  foldedDomains?: { agy?: boolean; direct?: boolean };
+  onToggleDomainFold?: (domain: "agy" | "direct") => void;
 }
 
 const MAX_COLLAPSED_SLOTS = 4;
@@ -304,6 +309,8 @@ function computeGraphLayout(
   hasPeerEdges: boolean,
   agyReceivingBeam: boolean,
   deckExpanded: boolean,
+  domain: "all" | "agy" | "direct",
+  foldedDomains?: { agy?: boolean; direct?: boolean },
 ): GraphLayout {
   const width = Math.max(260, Math.round(canvasWidth));
   const rightMargin = hasPeerEdges ? 18 : 4;
@@ -328,8 +335,12 @@ function computeGraphLayout(
     }
   }
 
-  const hasAgyRoot = agyCandidates.length > 0 || agyReceivingBeam;
-  const hasDirectRoot = directCandidates.length > 0;
+  const hasAgyRoot =
+    domain !== "direct" &&
+    (agyCandidates.length > 0 || agyReceivingBeam || (domain === "agy"));
+  const hasDirectRoot =
+    domain !== "agy" &&
+    (directCandidates.length > 0 || (domain === "direct"));
 
   const cards: PositionedCard[] = [];
   const decks: DeckSlot[] = [];
@@ -341,12 +352,12 @@ function computeGraphLayout(
   let cursorY = TOP_PAD;
   let hasOverflow = false;
 
-  if (hasAgyRoot || !hasDirectRoot) {
+  if (hasAgyRoot || (domain === "all" && !hasDirectRoot)) {
     const res = layoutSubtreeLR(
       "agy",
       cursorY,
       cardW,
-      agyCandidates,
+      foldedDomains?.agy ? [] : agyCandidates,
       childrenByParent,
       deckExpanded,
       posById,
@@ -365,7 +376,7 @@ function computeGraphLayout(
       "direct",
       cursorY,
       cardW,
-      directCandidates,
+      foldedDomains?.direct ? [] : directCandidates,
       childrenByParent,
       deckExpanded,
       posById,
@@ -393,18 +404,40 @@ function computeGraphLayout(
 
 export function RelationshipGraph({
   onSelectNode,
+  domain = "all",
+  selectedNodeId = null,
+  compact = false,
+  foldedDomains,
+  onToggleDomainFold,
 }: RelationshipGraphProps): JSX.Element {
   const canvasRef = useRef<HTMLDivElement>(null);
-  const [canvasWidth, setCanvasWidth] = useState(380);
+  const [canvasWidth, setCanvasWidth] = useState(compact ? 290 : 380);
   const [deckExpanded, setDeckExpanded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   const nodes = getAllNodes();
   const edges = peerEdges.value;
   const pulses = beamPulses.value;
-  const collapsed = graphCollapsed.value;
+  const collapsed = compact ? false : graphCollapsed.value;
   const hovered = hoveredNodeId.value;
-  const activeCount = nodes.filter((n) => isActiveStatus(n.status)).length;
+  const domainNodes =
+    domain === "all"
+      ? nodes
+      : (() => {
+          const map = new Map<string, AgentNodeSummary>();
+          for (const n of nodes) map.set(n.nodeId, n);
+          return nodes.filter((n) => {
+            let cur: AgentNodeSummary | undefined = n;
+            let guard = 0;
+            while (cur && cur.parent.kind === "node" && guard < 8) {
+              cur = map.get(cur.parent.id);
+              guard += 1;
+            }
+            const isDirect = cur ? cur.parent.kind === "direct" : n.parent.kind === "direct";
+            return domain === "direct" ? isDirect : !isDirect;
+          });
+        })();
+  const activeCount = domainNodes.filter((n) => isActiveStatus(n.status)).length;
 
   useEffect(() => {
     if (collapsed || activeCount === 0) return;
@@ -429,7 +462,7 @@ export function RelationshipGraph({
     const observer = new ResizeObserver(update);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [collapsed]);
+  }, [collapsed, domain]);
 
   const agyActiveNode = nodes.find(
     (n) => n.parent.kind !== "direct" && isActiveStatus(n.status),
@@ -444,9 +477,9 @@ export function RelationshipGraph({
     ? brandColorVar(directActiveNode.brand)
     : "#4D9ABF";
 
-  const agyReceivingBeam = pulses.some(
-    (p) => p.kind === "beam_agy" || p.toTarget === "agy",
-  );
+  const agyReceivingBeam =
+    domain !== "direct" &&
+    pulses.some((p) => p.kind === "beam_agy" || p.toTarget === "agy");
   const hasVisiblePeer = edges.some((e) => e.kind !== "beam_agy");
   const layout = computeGraphLayout(
     canvasWidth,
@@ -454,6 +487,8 @@ export function RelationshipGraph({
     hasVisiblePeer,
     agyReceivingBeam,
     deckExpanded,
+    domain,
+    foldedDomains,
   );
 
   useEffect(() => {
@@ -595,48 +630,78 @@ export function RelationshipGraph({
     isAgy: boolean,
     isActive: boolean,
     emitColor: string,
-  ) => (
-    <div
-      class={`rel-hub-anchor${isAgy ? " is-agy" : " is-direct"}`}
-      style={
-        {
-          left: `${HUB_X}px`,
-          top: `${hub.badgeY}px`,
-          width: `${HUB_ZONE_W}px`,
-          "--hub-emit-color": emitColor,
-        } as JSX.CSSProperties
-      }
-      title={isAgy ? "AGY Primary Orchestrator" : "Pi standalone sessions"}
-    >
-      <div
-        class={`rel-hub-badge${isActive ? " is-emitting" : ""}${isAgy && agyReceivingBeam ? " is-receiving-beam" : ""}`}
-      >
-        {isActive ? (
+  ) => {
+    const hubDomain: "agy" | "direct" = isAgy ? "agy" : "direct";
+    const isFolded = Boolean(foldedDomains?.[hubDomain]);
+    const badgeClasses = `rel-hub-badge${isActive ? " is-emitting" : ""}${isAgy && agyReceivingBeam ? " is-receiving-beam" : ""}${isFolded ? " is-folded" : ""}${onToggleDomainFold ? " is-interactive" : ""}`;
+    const inner = (
+      <>
+        {isActive && !isFolded ? (
           <>
             <span class="rel-hub-sonar is-ring-1" aria-hidden="true" />
             <span class="rel-hub-sonar is-ring-2" aria-hidden="true" />
           </>
         ) : null}
-        {isAgy ? <AntigravityHubIcon size={19} /> : <DirectHubIcon size={19} />}
+        {isAgy ? <AntigravityHubIcon size={20} /> : <DirectHubIcon size={20} />}
+      </>
+    );
+
+    return (
+      <div
+        class={`rel-hub-anchor${isAgy ? " is-agy" : " is-direct"}${isFolded ? " is-folded" : ""}`}
+        style={
+          {
+            left: `${HUB_X}px`,
+            top: `${hub.badgeY}px`,
+            width: `${HUB_ZONE_W}px`,
+            "--hub-emit-color": emitColor,
+          } as JSX.CSSProperties
+        }
+        title={
+          onToggleDomainFold
+            ? `${isAgy ? "AGY" : "Pi"} — click to ${isFolded ? "expand" : "collapse"}`
+            : isAgy
+              ? "AGY Primary Orchestrator"
+              : "Pi standalone sessions"
+        }
+      >
+        {onToggleDomainFold ? (
+          <button
+            type="button"
+            class={badgeClasses}
+            aria-pressed={isFolded}
+            aria-label={`${isFolded ? "Expand" : "Collapse"} ${label} branch`}
+            onClick={() => onToggleDomainFold(hubDomain)}
+          >
+            {inner}
+          </button>
+        ) : (
+          <div class={badgeClasses}>{inner}</div>
+        )}
+        <span class="rel-hub-caption">{label}</span>
       </div>
-      <span class="rel-hub-caption">{label}</span>
-    </div>
-  );
+    );
+  };
 
   return (
-    <section class="rel-graph" aria-label="Agent relationship topology">
-      <button
-        type="button"
-        class="rel-graph-collapse-btn"
-        aria-expanded={true}
-        title="Collapse topology"
-        aria-label="Collapse topology"
-        onClick={() => {
-          graphCollapsed.value = true;
-        }}
-      >
-        <CollapseIcon size={14} />
-      </button>
+    <section
+      class={`rel-graph${compact ? " is-compact" : ""}${domain !== "all" ? ` is-domain-${domain}` : ""}`}
+      aria-label="Agent relationship topology"
+    >
+      {!compact && domain === "all" ? (
+        <button
+          type="button"
+          class="rel-graph-collapse-btn"
+          aria-expanded={true}
+          title="Collapse topology"
+          aria-label="Collapse topology"
+          onClick={() => {
+            graphCollapsed.value = true;
+          }}
+        >
+          <CollapseIcon size={14} />
+        </button>
+      ) : null}
 
       <div
         class="rel-graph-canvas"
@@ -819,11 +884,12 @@ export function RelationshipGraph({
             tailText = `${Math.round(node.contextPct)}% ctx`;
           }
 
+          const isSelected = selectedNodeId === node.nodeId;
           return (
             <button
               key={node.nodeId}
               type="button"
-              class={`rel-card${pos.isChild ? " is-child" : ""}${active ? " is-active" : ""}${isHi ? " is-hovered" : ""}${isError ? " is-error" : ""}${isAborted ? " is-aborted" : ""}`}
+              class={`rel-card${pos.isChild ? " is-child" : ""}${active ? " is-active" : ""}${isHi ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}${isError ? " is-error" : ""}${isAborted ? " is-aborted" : ""}`}
               style={
                 {
                   left: `${pos.x}px`,
@@ -844,30 +910,36 @@ export function RelationshipGraph({
                 }
               }}
             >
-              <div class="rel-card-top">
-                <BrandIcon brand={node.brand} size={14} />
-                <span class="rel-card-handle">@{node.handle}</span>
-                <span
-                  class={`rel-card-mode${node.mode === "write" ? " is-write" : ""}`}
-                >
-                  {modeLabel}
-                </span>
-                <span class="rel-card-spacer" />
-                <span class="rel-card-time">{timeLabel}</span>
-                <StatusLed
-                  status={node.status}
-                  activityKind={node.activity.kind}
-                  size="sm"
-                />
-              </div>
-              <div class="rel-card-meta">
-                <span class="rel-card-model">{modelLabel}</span>
-                {thinkingLabel ? (
-                  <span class="rel-card-sep">· {thinkingLabel}</span>
-                ) : null}
-                {tailText ? (
-                  <span class={`rel-card-tail${tailClass}`}>· {tailText}</span>
-                ) : null}
+              <BrandIcon
+                brand={node.brand}
+                size={pos.isChild ? 18 : 20}
+                className="rel-card-icon"
+              />
+              <div class="rel-card-body">
+                <div class="rel-card-top">
+                  <span class="rel-card-handle">@{node.handle}</span>
+                  <span
+                    class={`rel-card-mode${node.mode === "write" ? " is-write" : ""}`}
+                  >
+                    {modeLabel}
+                  </span>
+                  <span class="rel-card-spacer" />
+                  <span class="rel-card-time">{timeLabel}</span>
+                  <StatusLed
+                    status={node.status}
+                    activityKind={node.activity.kind}
+                    size="sm"
+                  />
+                </div>
+                <div class="rel-card-meta">
+                  <span class="rel-card-model">{modelLabel}</span>
+                  {thinkingLabel ? (
+                    <span class="rel-card-sep">· {thinkingLabel}</span>
+                  ) : null}
+                  {tailText ? (
+                    <span class={`rel-card-tail${tailClass}`}>· {tailText}</span>
+                  ) : null}
+                </div>
               </div>
             </button>
           );

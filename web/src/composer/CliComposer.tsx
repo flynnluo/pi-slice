@@ -2242,7 +2242,8 @@ export function CliComposer({
 
   return (
     <div class="cli-composer-wrap">
-      <CommandPalette
+      <div class="cli-composer-inner">
+        <CommandPalette
         open={palette.open}
         mode={palette.mode}
         items={palette.items}
@@ -2415,7 +2416,7 @@ export function CliComposer({
                 <span>
                   {draftModel ? shortModelName(draftModel) : "Default"}
                   {draftThinking ? ` · ${draftThinking}` : ""}
-                  {draftMode ? ` · ${draftMode === "readonly" ? "RO" : "WRITE"}` : ""}
+                  {draftMode ? ` · ${draftMode === "readonly" ? "Read Only" : "Write"}` : ""}
                 </span>
               </button>
               <button
@@ -2467,6 +2468,7 @@ export function CliComposer({
         >
           {showStopButton ? <StopIcon size={14} /> : <SendArrowIcon size={16} />}
         </button>
+      </div>
       </div>
     </div>
   );
