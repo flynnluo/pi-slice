@@ -172,7 +172,7 @@ function InlineStepsApp() {
     let disposed = false;
     let cursor = 0;
 
-    const app = new App({ name: "Pi Slice Inline", version: "0.1.3" }, {});
+    const app = new App({ name: "Pi Slice Inline", version: "0.1.4" }, {});
     appRef.current = app;
 
     const applyHostCtx = (ctx: ReturnType<App["getHostContext"]>) => {

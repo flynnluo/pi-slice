@@ -45,27 +45,70 @@ export interface OverviewViewProps {
   onOpenFile: (filePath: string, cwd?: string) => void;
 }
 
-export function ActiveSummaryPill(): JSX.Element | null {
-  const countsSig = useComputed(() => {
-    const all = getAllNodes();
-    const active = all.filter((n) => isActiveStatus(n.status)).length;
-    return { total: all.length, active };
-  });
-  const { total, active } = countsSig.value;
+import type { NodeStatus } from "../types";
+
+export interface BoardStatusItem {
+  status: NodeStatus;
+  activityKind?: string | null;
+}
+
+export function BoardStatusCapsule({
+  items,
+  compact = false,
+}: {
+  items: readonly BoardStatusItem[];
+  compact?: boolean;
+}): JSX.Element | null {
+  const total = items.length;
   if (total === 0) return null;
 
+  const activeItems = items.filter((n) => isActiveStatus(n.status));
+  const streamingCount = activeItems.filter(
+    (n) => n.status === "running" && n.activityKind === "streaming",
+  ).length;
+  const errCount = items.filter((n) => n.status === "error").length;
+  const idleCount = items.filter((n) => n.status === "idle").length;
+
+  let tone = "is-sleeping";
+  let ledTone = "is-hibernated";
+  let label = `${total} ${total === 1 ? "agent" : "agents"}`;
+
+  if (streamingCount > 0) {
+    tone = "is-streaming";
+    ledTone = "is-streaming";
+    label =
+      streamingCount === activeItems.length
+        ? `${streamingCount} streaming`
+        : `${activeItems.length} active`;
+  } else if (activeItems.length > 0) {
+    tone = "is-active";
+    ledTone = "is-thinking";
+    label = `${activeItems.length} active`;
+  } else if (errCount > 0) {
+    tone = "is-error";
+    ledTone = "is-error";
+    label = compact
+      ? `${errCount} err`
+      : `${total} ${total === 1 ? "agent" : "agents"} · ${errCount} err`;
+  } else if (idleCount > 0) {
+    tone = "is-ready";
+    ledTone = "is-idle";
+    label = `${total} ${total === 1 ? "agent" : "agents"}`;
+  }
+
   return (
-    <span class={`ov-count-pill${active > 0 ? " is-live" : ""}`}>
-      {active > 0 ? (
-        <>
-          <span class="pi-led pi-led-sm is-thinking" />
-          <span>{active} active</span>
-        </>
-      ) : (
-        <span>{total} {total === 1 ? "agent" : "agents"}</span>
-      )}
+    <span class={`ov-count-pill ${tone}`}>
+      <span class={`pi-led pi-led-sm ${ledTone}`} />
+      <span>{label}</span>
     </span>
   );
+}
+
+export function ActiveSummaryPill(): JSX.Element | null {
+  const itemsSig = useComputed<BoardStatusItem[]>(() =>
+    getAllNodes().map((n) => ({ status: n.status, activityKind: n.activity.kind })),
+  );
+  return <BoardStatusCapsule items={itemsSig.value} />;
 }
 
 /** Isolated header action button so settled count updates never re-render OverviewView's card stack. */
@@ -232,14 +275,26 @@ export function OverviewView({
           </div>
         ) : isWide && hasBothGroups ? (
           <div class="overview-content is-dual-wide">
-            <div class="overview-dual-columns">
-              <div class="overview-domain-col is-agy">
+            <div class="overview-dual-bands">
+              <div class="overview-band-topo is-agy">
                 <RelationshipGraph
                   domain="agy"
                   onSelectNode={onSelectNode}
                   foldedDomains={foldedDomains}
                   onToggleDomainFold={toggleDomainFold}
                 />
+              </div>
+
+              <div class="overview-band-topo is-direct">
+                <RelationshipGraph
+                  domain="direct"
+                  onSelectNode={onSelectNode}
+                  foldedDomains={foldedDomains}
+                  onToggleDomainFold={toggleDomainFold}
+                />
+              </div>
+
+              <div class="overview-band-cards is-agy">
                 {foldedDomains.agy ? (
                   <button
                     type="button"
@@ -255,13 +310,7 @@ export function OverviewView({
                 )}
               </div>
 
-              <div class="overview-domain-col is-direct">
-                <RelationshipGraph
-                  domain="direct"
-                  onSelectNode={onSelectNode}
-                  foldedDomains={foldedDomains}
-                  onToggleDomainFold={toggleDomainFold}
-                />
+              <div class="overview-band-cards is-direct">
                 {foldedDomains.direct ? (
                   <button
                     type="button"

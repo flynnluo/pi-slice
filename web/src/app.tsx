@@ -107,6 +107,14 @@ function attachBoardId(
     case "focus_panel":
     case "reload_catalog":
     case "set_scoped_models":
+    case "auth_list_providers":
+    case "auth_start_oauth":
+    case "auth_submit_input":
+    case "auth_cancel":
+    case "auth_save_api_key":
+    case "auth_logout":
+    case "get_settings":
+    case "update_settings":
       return req;
     default:
       if (req.boardId) return req;
@@ -898,6 +906,8 @@ function App() {
       onBeamToAgy={handleBeamNodesToAgy}
       onSendToAgy={handleSendToAgy}
       onOpenHistory={handleOpenHistory}
+      onOpenGlobal={openGlobalView}
+      onOpenExternal={handleOpenExternal}
       onSelectNode={focusNodeAndLoad}
       onBackToOverview={backToOverview}
       onNotify={(level, msg) => showToast(level, msg)}

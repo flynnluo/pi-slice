@@ -23,6 +23,7 @@ check:
 	  console.log("Version sync OK:", cargo); \
 	'
 	@if [ -f src/peer/peer_bridge.mjs ]; then node --check src/peer/peer_bridge.mjs; fi
+	@if [ -f src/auth/auth_bridge.mjs ]; then node --check src/auth/auth_bridge.mjs; fi
 	npm run typecheck
 	$(MAKE) web
 	cargo test --all-targets

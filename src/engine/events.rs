@@ -10,6 +10,7 @@ use crate::domain::{
 use crate::util;
 
 const ACTIVITY_THROTTLE: Duration = Duration::from_millis(200);
+const TELEMETRY_THROTTLE: Duration = Duration::from_millis(350);
 const MAX_PREVIEW_CHARS: usize = 240;
 
 /// Pure per-node state machine translating `pi --mode rpc` stdout JSON events into
@@ -21,6 +22,7 @@ pub struct PiEventReducer {
     turn_started_at: Option<i64>,
     stream_started_at: Option<Instant>,
     stream_output_chars: usize,
+    turn_base_tokens: u64,
     active_assistant_item_id: Option<String>,
     active_text_block_idx: Option<usize>,
     active_thinking_block_idx: Option<usize>,
@@ -33,6 +35,7 @@ pub struct PiEventReducer {
     has_turn_error: bool,
     latest_assistant_text: String,
     last_activity_emit: Option<(String, Instant)>,
+    last_telemetry_emit: Option<Instant>,
 }
 
 impl PiEventReducer {
@@ -57,6 +60,7 @@ impl PiEventReducer {
             turn_started_at: None,
             stream_started_at: None,
             stream_output_chars: 0,
+            turn_base_tokens: 0,
             active_assistant_item_id: None,
             active_text_block_idx: None,
             active_thinking_block_idx: None,
@@ -69,6 +73,7 @@ impl PiEventReducer {
             has_turn_error: false,
             latest_assistant_text,
             last_activity_emit: None,
+            last_telemetry_emit: None,
         }
     }
 
@@ -109,6 +114,7 @@ impl PiEventReducer {
         self.turn_started_at = None;
         self.stream_started_at = None;
         self.stream_output_chars = 0;
+        self.turn_base_tokens = 0;
         self.active_assistant_item_id = None;
         self.active_text_block_idx = None;
         self.active_thinking_block_idx = None;
@@ -121,6 +127,7 @@ impl PiEventReducer {
         self.has_turn_error = false;
         self.latest_assistant_text.clear();
         self.last_activity_emit = None;
+        self.last_telemetry_emit = None;
     }
 
     /// Immediately appends a user prompt item (with optional image attachments) for responsive UI.
@@ -428,8 +435,9 @@ impl PiEventReducer {
             .and_then(Value::as_u64)
             .or_else(|| stats.get("totalTokens").and_then(Value::as_u64))
         {
-            if total > node.token_total {
+            if total > 0 && total != node.token_total {
                 node.token_total = total;
+                self.turn_base_tokens = total;
                 changed = true;
             }
         }
@@ -499,6 +507,7 @@ impl PiEventReducer {
         // Reset per-turn throughput window so stale tok/s from an earlier turn never lingers.
         self.stream_started_at = None;
         self.stream_output_chars = 0;
+        self.turn_base_tokens = node.token_total;
         node.decode_tps = None;
         self.turn_started_at = Some(now);
 
@@ -509,7 +518,9 @@ impl PiEventReducer {
         };
         node.activity = LiveActivity::new("thinking", label, now);
         node.updated_at = now;
-        self.last_activity_emit = Some(("thinking".to_string(), Instant::now()));
+        let now_inst = Instant::now();
+        self.last_activity_emit = Some(("thinking".to_string(), now_inst));
+        self.last_telemetry_emit = None;
         vec![self.make_node_upsert(node)]
     }
 
@@ -954,7 +965,8 @@ impl PiEventReducer {
             .map(str::to_string);
 
         if let Some(ref u) = usage {
-            node.token_total = node.token_total.saturating_add(u.total);
+            node.token_total = self.turn_base_tokens.saturating_add(u.total);
+            self.turn_base_tokens = node.token_total;
             if u.output > 0 {
                 if let Some(started) = self.stream_started_at {
                     let secs = started.elapsed().as_secs_f32();
@@ -1814,6 +1826,12 @@ impl PiEventReducer {
         let now = Instant::now();
         let started = *self.stream_started_at.get_or_insert(now);
         self.stream_output_chars = self.stream_output_chars.saturating_add(chars);
+        let est_total = self
+            .turn_base_tokens
+            .saturating_add((self.stream_output_chars / 4) as u64);
+        if est_total > node.token_total {
+            node.token_total = est_total;
+        }
         let secs = started.elapsed().as_secs_f32();
         if secs >= 0.15 {
             let est_tokens = (self.stream_output_chars as f32) / 4.0;
@@ -1835,8 +1853,13 @@ impl PiEventReducer {
         node.updated_at = now_ms;
 
         let now_inst = Instant::now();
+        let telemetry_due = matches!(kind, "streaming" | "thinking")
+            && self
+                .last_telemetry_emit
+                .map_or(true, |t| now_inst.duration_since(t) >= TELEMETRY_THROTTLE);
         let should_emit = force
             || kind_changed
+            || telemetry_due
             || match &self.last_activity_emit {
                 None => true,
                 Some((prev_kind, prev_inst)) => {
@@ -1847,6 +1870,7 @@ impl PiEventReducer {
 
         if should_emit {
             self.last_activity_emit = Some((kind.to_string(), now_inst));
+            self.last_telemetry_emit = Some(now_inst);
             Some(self.make_node_upsert(node))
         } else {
             None
@@ -2491,5 +2515,65 @@ mod tests {
         reducer.apply_rpc_event(&json!({"type": "agent_settled", "aborted": false}), &mut node);
         assert_eq!(reducer.latest_assistant_text(), "Turn 2 answer");
         assert_eq!(node.conclusion_preview.as_deref(), Some("Turn 2 answer"));
+    }
+
+    #[test]
+    fn reducer_emits_telemetry_on_unchanged_summary_after_throttle() {
+        let mut node = sample_node();
+        let mut reducer = PiEventReducer::new("board-1", "node-1");
+
+        reducer.apply_rpc_event(&json!({"type": "agent_start"}), &mut node);
+        let first = reducer.update_activity(&mut node, "streaming", "Responding…", util::now_ms(), true);
+        assert!(first.is_some());
+
+        // Immediately after, unchanged summary must be throttled.
+        let immediate = reducer.update_activity(&mut node, "streaming", "Responding…", util::now_ms(), false);
+        assert!(immediate.is_none());
+
+        // Simulate elapsed time >= TELEMETRY_THROTTLE.
+        reducer.last_telemetry_emit = Some(Instant::now() - Duration::from_millis(400));
+        let due = reducer.update_activity(&mut node, "streaming", "Responding…", util::now_ms(), false);
+        assert!(matches!(due, Some(BoardEvent::NodeUpsert { .. })));
+    }
+
+    #[test]
+    fn reducer_reconciles_live_estimated_tokens_without_double_counting() {
+        let mut node = sample_node();
+        node.token_total = 100;
+        let mut reducer = PiEventReducer::new("board-1", "node-1");
+
+        reducer.apply_rpc_event(&json!({"type": "agent_start"}), &mut node);
+        reducer.apply_rpc_event(
+            &json!({"type": "message_start", "message": {"role": "assistant"}}),
+            &mut node,
+        );
+        // 40 chars -> +10 estimated tokens -> 110 live
+        reducer.apply_rpc_event(
+            &json!({
+                "type": "message_update",
+                "assistantMessageEvent": {"type": "text_delta", "delta": "1234567890123456789012345678901234567890"}
+            }),
+            &mut node,
+        );
+        assert_eq!(node.token_total, 110);
+
+        // message_end reports exact total usage=50 for this turn -> base(100) + 50 = 150 (NOT 110 + 50).
+        reducer.apply_rpc_event(
+            &json!({
+                "type": "message_end",
+                "message": {
+                    "role": "assistant",
+                    "usage": {"input": 30, "output": 20, "totalTokens": 50}
+                }
+            }),
+            &mut node,
+        );
+        assert_eq!(node.token_total, 150);
+
+        // Authoritative session stats can also reconcile downward if heuristic overestimated.
+        let evs = reducer.apply_session_stats(&json!({"tokens": {"total": 142}, "contextUsage": {"percent": 14.5}}), &mut node);
+        assert_eq!(node.token_total, 142);
+        assert_eq!(node.context_pct, Some(14.5));
+        assert_eq!(evs.len(), 1);
     }
 }

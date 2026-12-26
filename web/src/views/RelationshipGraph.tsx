@@ -12,6 +12,7 @@ import {
 } from "../icons";
 import {
   beamPulses,
+  clockNow,
   getAllNodes,
   graphCollapsed,
   hoveredNodeId,
@@ -471,7 +472,7 @@ export function RelationshipGraph({
   const canvasRef = useRef<HTMLDivElement>(null);
   const [canvasWidth, setCanvasWidth] = useState(compact ? 290 : 380);
   const [deckExpanded, setDeckExpanded] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
+  const now = clockNow.value;
   const [brandTick, setBrandTick] = useState(0);
   const [agyImpulseSeq, setAgyImpulseSeq] = useState(0);
   const [directImpulseSeq, setDirectImpulseSeq] = useState(0);
@@ -501,12 +502,7 @@ export function RelationshipGraph({
           });
         })();
   const activeCount = domainNodes.filter((n) => isActiveStatus(n.status)).length;
-
-  useEffect(() => {
-    if (collapsed || activeCount === 0) return;
-    const t = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, [collapsed, activeCount]);
+  void activeCount;
 
   useEffect(() => {
     if (collapsed) return;
@@ -1001,7 +997,20 @@ export function RelationshipGraph({
           let tailText: string | null = null;
           let tailClass = "";
           if (active) {
-            tailText = compactLivePhase(node);
+            const hasTps = node.decodeTps != null && node.decodeTps > 0;
+            const hasCtx = node.contextPct != null && Number.isFinite(node.contextPct);
+            if (node.activity.kind === "streaming" && hasTps) {
+              tailText =
+                pos.width >= 260
+                  ? `${compactLivePhase(node)} · ${Math.round(node.decodeTps!)} tok/s`
+                  : `${Math.round(node.decodeTps!)} tok/s`;
+            } else {
+              const phase = compactLivePhase(node);
+              tailText =
+                hasCtx && pos.width >= 260
+                  ? `${phase} · ${Math.round(node.contextPct!)}% ctx`
+                  : phase;
+            }
             tailClass = " is-live";
           } else if (isError) {
             tailText = "Error";

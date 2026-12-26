@@ -172,7 +172,7 @@ export async function connectApp(
     };
   }
 
-  const app = new App({ name: "Pi Slice", version: "0.1.3" }, {});
+  const app = new App({ name: "Pi Slice", version: "0.1.4" }, {});
   appInstance = app;
 
   // Register notification handlers BEFORE connect() so initial host events are never missed.

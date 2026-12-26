@@ -6,8 +6,7 @@
 .cli-composer-wrap {
   position: relative;
   flex: 0 0 auto;
-  padding: 8px 12px 10px;
-  border-top: 1px solid var(--border-secondary);
+  padding: 6px 12px 10px;
   background: var(--bg-primary);
   font-family: var(--font-ui);
 }
@@ -655,6 +654,153 @@
   color: var(--led-green);
   font-size: 11px;
   font-weight: 500;
+}
+
+/* ---------- Inline /login, /logout, /settings Overlays ---------- */
+
+.cli-auth-card,
+.cli-settings-card {
+  max-height: 360px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cli-auth-list-wrap,
+.cli-auth-form,
+.cli-auth-oauth-body,
+.cli-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cli-auth-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.cli-auth-input:focus {
+  border-color: var(--ring-primary);
+  background: var(--bg-primary);
+}
+
+.cli-auth-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.cli-auth-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg-secondary);
+}
+
+.cli-auth-row-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.cli-auth-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cli-auth-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.cli-auth-badge.is-ok {
+  background: color-mix(in srgb, var(--led-green) 14%, transparent);
+  color: var(--led-green);
+}
+
+.cli-auth-badge.is-env {
+  background: color-mix(in srgb, var(--accent-solid) 14%, transparent);
+  color: var(--text-info);
+}
+
+.cli-auth-row-actions,
+.cli-auth-form-actions,
+.cli-auth-options,
+.cli-settings-quick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cli-auth-form-actions {
+  justify-content: flex-end;
+}
+
+.cli-mini-btn.is-primary {
+  border-color: color-mix(in srgb, var(--accent-solid) 45%, transparent);
+  background: color-mix(in srgb, var(--accent-solid) 16%, transparent);
+  color: var(--text-info);
+}
+
+.cli-mini-btn.is-danger {
+  border-color: color-mix(in srgb, var(--led-red) 45%, transparent);
+  background: color-mix(in srgb, var(--led-red) 14%, transparent);
+  color: var(--led-red);
+}
+
+.cli-auth-empty,
+.cli-auth-hint,
+.cli-auth-msg {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.cli-auth-msg.is-err {
+  color: var(--led-red);
+}
+
+.cli-auth-device-code {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  font-family: var(--font-code);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.cli-settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 /* ---------- Reduced Motion ---------- */

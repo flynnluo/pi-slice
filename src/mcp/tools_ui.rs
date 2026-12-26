@@ -1170,6 +1170,121 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             }
         }
 
+        UiDispatchRequest::AuthListProviders => match runtime.auth.list_providers().await {
+            Ok(providers) => UiDispatchResponse {
+                ok: true,
+                auth_providers: Some(providers),
+                ..Default::default()
+            },
+            Err(e) => UiDispatchResponse::err(e),
+        },
+
+        UiDispatchRequest::AuthStartOauth { provider_id } => {
+            match runtime
+                .auth
+                .start_oauth(
+                    &provider_id,
+                    Arc::clone(&runtime.event_hub),
+                    runtime.catalog.clone(),
+                )
+                .await
+            {
+                Ok(state) => UiDispatchResponse {
+                    ok: true,
+                    auth_state: Some(state),
+                    ..Default::default()
+                },
+                Err(e) => UiDispatchResponse::err(e),
+            }
+        }
+
+        UiDispatchRequest::AuthSubmitInput { session_id, value } => {
+            match runtime.auth.submit_input(&session_id, &value).await {
+                Ok(()) => UiDispatchResponse::ok(),
+                Err(e) => UiDispatchResponse::err(e),
+            }
+        }
+
+        UiDispatchRequest::AuthCancel { session_id } => {
+            match runtime.auth.cancel_oauth(&session_id).await {
+                Ok(state) => {
+                    runtime.event_hub.publish(BoardEvent::AuthState {
+                        state: state.clone(),
+                    });
+                    UiDispatchResponse {
+                        ok: true,
+                        message: state.message.clone(),
+                        auth_state: Some(state),
+                        ..Default::default()
+                    }
+                }
+                Err(e) => UiDispatchResponse::err(e),
+            }
+        }
+
+        UiDispatchRequest::AuthSaveApiKey {
+            provider_id,
+            api_key,
+        } => match runtime.auth.save_api_key(&provider_id, &api_key).await {
+            Ok(msg) => {
+                runtime.spawn_catalog_refresh();
+                UiDispatchResponse::ok_message(msg)
+            }
+            Err(e) => UiDispatchResponse::err(e),
+        },
+
+        UiDispatchRequest::AuthLogout { provider_id } => {
+            match runtime.auth.logout(&provider_id).await {
+                Ok(msg) => {
+                    runtime.spawn_catalog_refresh();
+                    UiDispatchResponse::ok_message(msg)
+                }
+                Err(e) => UiDispatchResponse::err(e),
+            }
+        }
+
+        UiDispatchRequest::GetSettings => {
+            let info = runtime.catalog.get_settings_info().await;
+            UiDispatchResponse {
+                ok: true,
+                settings: Some(info),
+                ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::UpdateSettings {
+            default_model,
+            default_thinking,
+            clear_default_model,
+            clear_default_thinking,
+        } => match runtime
+            .catalog
+            .update_settings(
+                default_model,
+                default_thinking,
+                clear_default_model,
+                clear_default_thinking,
+            )
+            .await
+        {
+            Ok((info, snap)) => {
+                runtime.event_hub.publish(BoardEvent::CatalogUpdated {
+                    models: snap.models.clone(),
+                });
+                UiDispatchResponse {
+                    ok: true,
+                    message: Some("Saved settings to settings.json".to_string()),
+                    settings: Some(info),
+                    models: Some(snap.models),
+                    scoped_models: Some(snap.scoped_models),
+                    default_model: snap.default_model,
+                    default_thinking: snap.default_thinking,
+                    ..Default::default()
+                }
+            }
+            Err(e) => UiDispatchResponse::err(e),
+        },
+
         UiDispatchRequest::MoveNode {
             board_id,
             node_id,

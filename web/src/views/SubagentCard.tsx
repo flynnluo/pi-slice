@@ -15,6 +15,7 @@ import {
   brandColorVar,
 } from "../icons";
 import {
+  clockNow,
   hoveredNodeId,
   isActiveStatus,
   recentlyBeamedIds,
@@ -56,6 +57,12 @@ function formatRelativeAge(updatedAt: number, now: number): string {
   const hr = Math.floor(min / 60);
   if (hr < 24) return `${hr}h ago`;
   return `${Math.floor(hr / 24)}d ago`;
+}
+
+function formatTokensCompact(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
 }
 
 function shortBranchLabel(branch: string): string {
@@ -149,16 +156,7 @@ export function SubagentCard({
   const justBeamed = justBeamedSig.value;
 
   const active = node !== null && isActiveStatus(node.status);
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const timer = setInterval(() => {
-      setNow(Date.now());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [active]);
+  const now = clockNow.value;
 
   if (!node) return null;
 
@@ -403,16 +401,40 @@ export function SubagentCard({
 
         <span class="card-meta-spacer" />
 
-        {active && node.decodeTps && node.decodeTps > 0 ? (
-          <span class="card-meta-metric">{Math.round(node.decodeTps)} tok/s</span>
-        ) : node.contextPct !== null && node.contextPct !== undefined ? (
-          <span
-            class={`card-meta-metric${node.contextPct >= 80 ? " is-warn" : ""}`}
-            title="Context window usage"
-          >
-            {Math.round(node.contextPct)}% ctx
-          </span>
-        ) : null}
+        {(() => {
+          if (active) {
+            const parts: string[] = [];
+            if (node.decodeTps && node.decodeTps > 0) {
+              parts.push(`${Math.round(node.decodeTps)} tok/s`);
+            }
+            if (node.contextPct !== null && node.contextPct !== undefined) {
+              parts.push(`${Math.round(node.contextPct)}% ctx`);
+            } else if (node.tokenTotal > 0 && parts.length === 0) {
+              parts.push(`${formatTokensCompact(node.tokenTotal)} tok`);
+            }
+            if (parts.length > 0) {
+              return (
+                <span
+                  class={`card-meta-metric${node.contextPct !== null && node.contextPct !== undefined && node.contextPct >= 80 ? " is-warn" : ""}`}
+                >
+                  {parts.join(" · ")}
+                </span>
+              );
+            }
+            return null;
+          }
+          if (node.contextPct !== null && node.contextPct !== undefined) {
+            return (
+              <span
+                class={`card-meta-metric${node.contextPct >= 80 ? " is-warn" : ""}`}
+                title="Context window usage"
+              >
+                {Math.round(node.contextPct)}% ctx
+              </span>
+            );
+          }
+          return null;
+        })()}
       </div>
 
       {/* Row 3: Live Activity or Clean 2-Line Summary */}

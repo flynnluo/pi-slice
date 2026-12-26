@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
+use crate::auth::AuthManager;
 use crate::board::{archive, worktree, BoardManager};
 use crate::catalog::ModelCatalog;
 use crate::domain::{
@@ -197,6 +198,7 @@ pub struct PreparedNode {
 pub struct AppRuntime {
     pub board: Arc<BoardManager>,
     pub catalog: ModelCatalog,
+    pub auth: Arc<AuthManager>,
     pub event_hub: Arc<EventHub>,
     pub pool: Arc<PiProcessPool>,
     pub peer_bridge: Option<Arc<PeerBridgeServer>>,
@@ -219,7 +221,8 @@ impl AppRuntime {
         sessions_dir: PathBuf,
     ) -> Result<Arc<Self>, String> {
         let board = Arc::new(BoardManager::open(data_dir.clone())?);
-        let catalog = ModelCatalog::open(data_dir);
+        let catalog = ModelCatalog::open(data_dir.clone());
+        let auth = Arc::new(AuthManager::new(data_dir));
         let event_hub = Arc::new(EventHub::new());
         let git_snapshots: Arc<StdMutex<HashMap<String, BTreeMap<String, String>>>> =
             Arc::new(StdMutex::new(HashMap::new()));
@@ -251,6 +254,7 @@ impl AppRuntime {
         let runtime = Arc::new(Self {
             board,
             catalog,
+            auth,
             event_hub,
             pool,
             peer_bridge,

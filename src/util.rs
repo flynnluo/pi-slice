@@ -553,7 +553,7 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
     shortened
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub fn home_dir() -> Option<PathBuf> {
     env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)

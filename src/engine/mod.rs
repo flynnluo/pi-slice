@@ -1365,8 +1365,9 @@ impl PiProcessPool {
                             .and_then(Value::as_str)
                             .unwrap_or("");
                         let is_settled_event = event_type == "agent_settled";
+                        let is_turn_end_event = event_type == "turn_end";
 
-                        let (events, settled_info, changed_node) = {
+                        let (events, settled_info, turn_end_runner, changed_node) = {
                             let mut slot_guard = slot_arc.lock().await;
                             let slot = &mut *slot_guard;
                             if slot.runner_gen != runner_gen {
@@ -1391,11 +1392,53 @@ impl PiProcessPool {
                             } else {
                                 None
                             };
-                            (evs, settled, changed)
+                            let turn_end = if is_turn_end_event && !is_settled_event {
+                                slot.runner.clone().filter(|r| r.is_alive())
+                            } else {
+                                None
+                            };
+                            (evs, settled, turn_end, changed)
                         };
 
                         if !events.is_empty() {
                             pool.event_hub.publish_all(events);
+                        }
+
+                        if let Some(runner) = turn_end_runner {
+                            let pool_bg = Arc::clone(&pool);
+                            let slot_bg = Arc::clone(&slot_arc);
+                            tokio::spawn(async move {
+                                if let Ok(Ok(stats)) = tokio::time::timeout(
+                                    Duration::from_millis(800),
+                                    runner.get_session_stats(),
+                                )
+                                .await
+                                {
+                                    let (stat_evs, updated_node) = {
+                                        let mut slot_guard = slot_bg.lock().await;
+                                        let slot = &mut *slot_guard;
+                                        if slot.runner_gen == runner_gen {
+                                            let evs = slot
+                                                .reducer
+                                                .apply_session_stats(&stats, &mut slot.summary);
+                                            let node_opt = if evs.is_empty() {
+                                                None
+                                            } else {
+                                                Some(slot.summary.clone())
+                                            };
+                                            (evs, node_opt)
+                                        } else {
+                                            (Vec::new(), None)
+                                        }
+                                    };
+                                    if !stat_evs.is_empty() {
+                                        pool_bg.event_hub.publish_all(stat_evs);
+                                    }
+                                    if let Some(node) = updated_node {
+                                        pool_bg.hooks.on_node_changed(node).await;
+                                    }
+                                }
+                            });
                         }
 
                         if let Some((mut settled_node, final_text, maybe_runner)) = settled_info {

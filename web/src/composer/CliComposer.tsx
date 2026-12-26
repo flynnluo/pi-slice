@@ -1,13 +1,16 @@
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { CloseIcon, SendArrowIcon, StopIcon } from "../icons";
+import { authState, defaultModel as defaultModelSignal, defaultThinking as defaultThinkingSignal } from "../store/board";
 import type {
   AgentNodeSummary,
   AgentRole,
+  AuthProviderInfo,
   BoardListEntry,
   ExecMode,
   ModelCatalogEntry,
   NodeStatus,
+  PiSettingsInfo,
   PiSlashCommandEntry,
   ProviderBrand,
   SessionStatsInfo,
@@ -45,6 +48,8 @@ export interface CliComposerProps {
   onBeamToAgy: (nodeIds: string[]) => Promise<void>;
   onSendToAgy: (nodeIds: string[], shortMessage: string) => Promise<void>;
   onOpenHistory: () => void;
+  onOpenGlobal?: () => void;
+  onOpenExternal?: (url: string) => void;
   onSelectNode: (nodeId: string) => void;
   onBackToOverview?: () => void;
   onNotify?: (level: "info" | "warning" | "error", msg: string) => void;
@@ -604,6 +609,8 @@ export function CliComposer({
   onBeamToAgy,
   onSendToAgy,
   onOpenHistory,
+  onOpenGlobal,
+  onOpenExternal,
   onSelectNode,
   onBackToOverview,
   onNotify,
@@ -620,8 +627,26 @@ export function CliComposer({
   );
   const [isMultiline, setIsMultiline] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [hotkeysOpen, setHotkeysOpen] = useState(false);
 
-  // Interactive overlay modes triggered by /scoped-models, /tree, /session, /diff
+  // Interactive overlay modes triggered by /login, /logout, /settings, /scoped-models, /tree, /session, /diff
+  const [authOverlay, setAuthOverlay] = useState<"login" | "logout" | null>(null);
+  const [authProviders, setAuthProviders] = useState<AuthProviderInfo[]>([]);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authFilter, setAuthFilter] = useState("");
+  const [authApiKeyTarget, setAuthApiKeyTarget] = useState<AuthProviderInfo | null>(null);
+  const [authApiKeyValue, setAuthApiKeyValue] = useState("");
+  const [authOauthInput, setAuthOauthInput] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const openedAuthUrlRef = useRef<string>("");
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsLoading, setSettingsLoading] = useState(false);
+  const [settingsInfo, setSettingsInfo] = useState<PiSettingsInfo | null>(null);
+  const [settingsModelDraft, setSettingsModelDraft] = useState<string>("");
+  const [settingsThinkingDraft, setSettingsThinkingDraft] = useState<string>("");
+  const [settingsSaving, setSettingsSaving] = useState(false);
+
   const [scopedModalOpen, setScopedModalOpen] = useState(false);
   const [scopedDraft, setScopedDraft] = useState<Set<string>>(() => new Set());
   const [scopedSaved, setScopedSaved] = useState(false);
@@ -644,6 +669,117 @@ export function CliComposer({
   const historyIdxRef = useRef<number>(-1);
   const historyDraftRef = useRef<string>("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const liveAuthState = authState.value;
+
+  const closeAllOverlays = useCallback(() => {
+    setHelpOpen(false);
+    setHotkeysOpen(false);
+    setAuthOverlay(null);
+    setAuthApiKeyTarget(null);
+    setAuthApiKeyValue("");
+    setAuthOauthInput("");
+    setSettingsOpen(false);
+    setScopedModalOpen(false);
+    setTreeEntries(null);
+    setStatsCard(null);
+    setDiffCard(null);
+  }, []);
+
+  // Auto-open browser URL once per OAuth session + handle completion toast
+  useEffect(() => {
+    if (!liveAuthState) return;
+    if (liveAuthState.authUrl) {
+      const key = `${liveAuthState.sessionId}:${liveAuthState.authUrl}`;
+      if (openedAuthUrlRef.current !== key) {
+        openedAuthUrlRef.current = key;
+        onOpenExternal?.(liveAuthState.authUrl);
+      }
+    }
+    if (authOverlay === "login" && liveAuthState.phase === "completed") {
+      onNotify?.("info", liveAuthState.message || `Signed in to ${liveAuthState.providerName}.`);
+      setAuthOverlay(null);
+      setAuthApiKeyTarget(null);
+      setAuthOauthInput("");
+    }
+  }, [liveAuthState, authOverlay, onOpenExternal, onNotify]);
+
+  const openAuthOverlay = useCallback(
+    async (mode: "login" | "logout", filterArg?: string) => {
+      closeAllOverlays();
+      setAuthOverlay(mode);
+      setAuthFilter(filterArg?.trim() ?? "");
+      setAuthLoading(true);
+      try {
+        const res = await onDispatch({ action: "auth_list_providers" });
+        if (!res.ok) {
+          onNotify?.("error", res.error || "Failed to read provider auth status");
+          setAuthProviders([]);
+          return;
+        }
+        const list = res.authProviders ?? [];
+        setAuthProviders(list);
+
+        if (filterArg && filterArg.trim().length > 0) {
+          const q = filterArg.trim().toLowerCase();
+          const matches = list.filter(
+            (p) =>
+              p.id.toLowerCase() === q ||
+              p.name.toLowerCase() === q ||
+              p.id.toLowerCase().includes(q) ||
+              p.name.toLowerCase().includes(q),
+          );
+          if (mode === "login" && matches.length === 1) {
+            const p = matches[0];
+            if (p.hasOauth && !p.hasApiKey) {
+              const startRes = await onDispatch({ action: "auth_start_oauth", providerId: p.id });
+              if (!startRes.ok) {
+                onNotify?.("error", startRes.error || "Failed to start OAuth sign-in");
+              }
+            } else if (!p.hasOauth && p.hasApiKey) {
+              setAuthApiKeyTarget(p);
+            }
+          } else if (mode === "logout") {
+            const storedMatches = matches.filter((p) => p.stored);
+            if (storedMatches.length === 1) {
+              const p = storedMatches[0];
+              setAuthBusy(true);
+              const outRes = await onDispatch({ action: "auth_logout", providerId: p.id });
+              setAuthBusy(false);
+              if (outRes.ok) {
+                onNotify?.("info", outRes.message || `Logged out of ${p.name}`);
+                setAuthOverlay(null);
+              } else {
+                onNotify?.("error", outRes.error || "Logout failed");
+              }
+            }
+          }
+        }
+      } finally {
+        setAuthLoading(false);
+      }
+    },
+    [closeAllOverlays, onDispatch, onNotify],
+  );
+
+  const openSettingsOverlay = useCallback(async () => {
+    closeAllOverlays();
+    setSettingsOpen(true);
+    setSettingsLoading(true);
+    try {
+      const res = await onDispatch({ action: "get_settings" });
+      if (!res.ok) {
+        onNotify?.("error", res.error || "Failed to read settings.json");
+        return;
+      }
+      const info = res.settings ?? null;
+      setSettingsInfo(info);
+      setSettingsModelDraft(info?.canonicalDefaultModel ?? "");
+      setSettingsThinkingDraft(info?.defaultThinkingLevel ?? "");
+    } finally {
+      setSettingsLoading(false);
+    }
+  }, [closeAllOverlays, onDispatch, onNotify]);
 
   // Handle prefill from Overview empty-state chips
   useEffect(() => {
@@ -1070,6 +1206,67 @@ export function CliComposer({
               pushHistory(trimmed);
               setText("");
               setHelpOpen((prev) => !prev);
+              return;
+            }
+
+            case "/hotkeys":
+            case "/keys": {
+              pushHistory(trimmed);
+              setText("");
+              const next = !hotkeysOpen;
+              closeAllOverlays();
+              setHotkeysOpen(next);
+              return;
+            }
+
+            case "/global":
+            case "/boards": {
+              pushHistory(trimmed);
+              setText("");
+              closeAllOverlays();
+              onOpenGlobal?.();
+              return;
+            }
+
+            case "/login": {
+              pushHistory(trimmed);
+              setText("");
+              void openAuthOverlay("login", rest || undefined);
+              return;
+            }
+
+            case "/logout": {
+              pushHistory(trimmed);
+              setText("");
+              void openAuthOverlay("logout", rest || undefined);
+              return;
+            }
+
+            case "/settings": {
+              pushHistory(trimmed);
+              setText("");
+              void openSettingsOverlay();
+              return;
+            }
+
+            case "/clone": {
+              if (!activeNode) {
+                onNotify?.("warning", "Open a session to clone it");
+                return;
+              }
+              pushHistory(trimmed);
+              const res = await onDispatch({
+                action: "fork_node",
+                nodeId: activeNode.nodeId,
+                targetBoardId: currentBoardId || undefined,
+              });
+              if (!res.ok) {
+                onNotify?.("error", res.error || "Failed to clone session");
+                return;
+              }
+              setText("");
+              onNotify?.("info", res.message || `Cloned @${activeNode.handle}`);
+              if (res.node) onSelectNode(res.node.nodeId);
               return;
             }
 
@@ -1881,11 +2078,17 @@ export function CliComposer({
       draftMode,
       applyModelSelection,
       openScopedEditor,
+      closeAllOverlays,
+      openAuthOverlay,
+      openSettingsOverlay,
+      hotkeysOpen,
+      currentBoardId,
       resolveContextNodeIds,
       onDispatch,
       onBeamToAgy,
       onSendToAgy,
       onOpenHistory,
+      onOpenGlobal,
       onSelectNode,
       onNotify,
     ],
@@ -2121,6 +2324,23 @@ export function CliComposer({
         setHelpOpen(false);
         return;
       }
+      if (hotkeysOpen) {
+        e.preventDefault();
+        setHotkeysOpen(false);
+        return;
+      }
+      if (authOverlay) {
+        e.preventDefault();
+        setAuthOverlay(null);
+        setAuthApiKeyTarget(null);
+        setAuthApiKeyValue("");
+        return;
+      }
+      if (settingsOpen) {
+        e.preventDefault();
+        setSettingsOpen(false);
+        return;
+      }
       if (statsCard) {
         e.preventDefault();
         setStatsCard(null);
@@ -2327,6 +2547,466 @@ export function CliComposer({
           </div>
           <div class="cli-diff-scroll">
             <DiffView unified={diffCard.diff} />
+          </div>
+        </div>
+      )}
+
+      {/* Inline /login & /logout auth card */}
+      {authOverlay && (() => {
+        const oauthActive =
+          authOverlay === "login" &&
+          liveAuthState &&
+          (liveAuthState.phase === "starting" ||
+            liveAuthState.phase === "waiting" ||
+            liveAuthState.phase === "awaiting_input" ||
+            liveAuthState.phase === "error");
+        const q = authFilter.trim().toLowerCase();
+        const visibleProviders = authProviders.filter((p) => {
+          if (authOverlay === "logout" && !p.stored) return false;
+          if (!q) return true;
+          return p.id.toLowerCase().includes(q) || p.name.toLowerCase().includes(q);
+        });
+
+        return (
+          <div class="cli-overlay-card cli-auth-card" role="dialog" aria-label={authOverlay === "login" ? "Provider Sign-in" : "Provider Logout"}>
+            <div class="cli-help-header">
+              <span class="cli-help-title">
+                {authOverlay === "login"
+                  ? authApiKeyTarget
+                    ? `API Key · ${authApiKeyTarget.name}`
+                    : oauthActive
+                      ? `Sign in · ${liveAuthState.providerName}`
+                      : "Sign in to a Provider"
+                  : "Stored Provider Credentials"}
+              </span>
+              <button
+                type="button"
+                class="cli-help-close"
+                onClick={() => {
+                  setAuthOverlay(null);
+                  setAuthApiKeyTarget(null);
+                  setAuthApiKeyValue("");
+                  setAuthOauthInput("");
+                }}
+                aria-label="Close auth panel"
+              >
+                <CloseIcon size={16} />
+              </button>
+            </div>
+
+            {authOverlay === "login" && authApiKeyTarget ? (
+              <form
+                class="cli-auth-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const key = authApiKeyValue.trim();
+                  if (!key || authBusy) return;
+                  setAuthBusy(true);
+                  void onDispatch({
+                    action: "auth_save_api_key",
+                    providerId: authApiKeyTarget.id,
+                    apiKey: key,
+                  }).then((res) => {
+                    setAuthBusy(false);
+                    setAuthApiKeyValue("");
+                    if (!res.ok) {
+                      onNotify?.("error", res.error || "Failed to save API key");
+                      return;
+                    }
+                    onNotify?.("info", res.message || `Saved API key for ${authApiKeyTarget.name}.`);
+                    setAuthApiKeyTarget(null);
+                    setAuthOverlay(null);
+                  });
+                }}
+              >
+                <input
+                  type="password"
+                  class="cli-auth-input"
+                  placeholder={`Paste ${authApiKeyTarget.name} API key…`}
+                  value={authApiKeyValue}
+                  autoFocus
+                  onInput={(e) => setAuthApiKeyValue((e.target as HTMLInputElement).value)}
+                />
+                <div class="cli-auth-form-actions">
+                  <button
+                    type="button"
+                    class="cli-mini-btn"
+                    onClick={() => {
+                      setAuthApiKeyTarget(null);
+                      setAuthApiKeyValue("");
+                    }}
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="submit"
+                    class="cli-mini-btn is-primary"
+                    disabled={authBusy || !authApiKeyValue.trim()}
+                  >
+                    {authBusy ? "Saving…" : "Save key"}
+                  </button>
+                </div>
+              </form>
+            ) : oauthActive && liveAuthState ? (
+              <div class="cli-auth-oauth-body">
+                {liveAuthState.message ? (
+                  <p class={`cli-auth-msg${liveAuthState.phase === "error" ? " is-err" : ""}`}>
+                    {liveAuthState.message}
+                  </p>
+                ) : null}
+
+                {liveAuthState.deviceCode ? (
+                  <div class="cli-auth-device-code">
+                    <code>{liveAuthState.deviceCode.userCode}</code>
+                    <button
+                      type="button"
+                      class="cli-mini-btn"
+                      onClick={() => {
+                        void copyText(liveAuthState.deviceCode!.userCode).then((ok) =>
+                          onNotify?.("info", ok ? "Copied device code" : liveAuthState.deviceCode!.userCode),
+                        );
+                      }}
+                    >
+                      Copy code
+                    </button>
+                  </div>
+                ) : null}
+
+                {liveAuthState.authUrl ? (
+                  <div class="cli-auth-form-actions">
+                    <button
+                      type="button"
+                      class="cli-mini-btn is-primary"
+                      onClick={() => onOpenExternal?.(liveAuthState.authUrl!)}
+                    >
+                      Open Browser ↗
+                    </button>
+                  </div>
+                ) : null}
+
+                {liveAuthState.prompt ? (
+                  liveAuthState.prompt.kind === "select" ? (
+                    <div class="cli-auth-options">
+                      {liveAuthState.prompt.options.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          class="cli-mini-btn"
+                          onClick={() => {
+                            void onDispatch({
+                              action: "auth_submit_input",
+                              sessionId: liveAuthState.sessionId,
+                              value: opt.id,
+                            });
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <form
+                      class="cli-auth-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const val = authOauthInput.trim();
+                        if (!val) return;
+                        void onDispatch({
+                          action: "auth_submit_input",
+                          sessionId: liveAuthState.sessionId,
+                          value: val,
+                        }).then(() => setAuthOauthInput(""));
+                      }}
+                    >
+                      <span class="cli-auth-hint">{liveAuthState.prompt.message}</span>
+                      <input
+                        type="text"
+                        class="cli-auth-input"
+                        placeholder={liveAuthState.prompt.placeholder || "Paste code or URL…"}
+                        value={authOauthInput}
+                        autoFocus
+                        onInput={(e) => setAuthOauthInput((e.target as HTMLInputElement).value)}
+                      />
+                      <div class="cli-auth-form-actions">
+                        <button type="submit" class="cli-mini-btn is-primary">
+                          Submit
+                        </button>
+                      </div>
+                    </form>
+                  )
+                ) : null}
+
+                <div class="cli-auth-form-actions">
+                  <button
+                    type="button"
+                    class="cli-mini-btn"
+                    onClick={() => {
+                      void onDispatch({
+                        action: "auth_cancel",
+                        sessionId: liveAuthState.sessionId,
+                      });
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div class="cli-auth-list-wrap">
+                <input
+                  type="text"
+                  class="cli-auth-input"
+                  placeholder="Filter providers…"
+                  value={authFilter}
+                  autoFocus
+                  onInput={(e) => setAuthFilter((e.target as HTMLInputElement).value)}
+                />
+                {authLoading ? (
+                  <div class="cli-auth-empty">Reading local pi credentials…</div>
+                ) : visibleProviders.length === 0 ? (
+                  <div class="cli-auth-empty">
+                    {authOverlay === "logout"
+                      ? "No stored credentials saved via /login. Environment variables and models.json remain unchanged."
+                      : "No matching providers."}
+                  </div>
+                ) : (
+                  <div class="cli-auth-list">
+                    {visibleProviders.map((p) => (
+                      <div key={p.id} class="cli-auth-row">
+                        <div class="cli-auth-row-left">
+                          {renderBrandIcon ? renderBrandIcon(p.brand, 15) : null}
+                          <span class="cli-auth-name">{p.name}</span>
+                          {p.stored ? (
+                            <span class="cli-auth-badge is-ok">
+                              {p.storedType === "oauth" ? "OAuth" : "API Key"}
+                            </span>
+                          ) : p.configured ? (
+                            <span class="cli-auth-badge is-env">
+                              {p.configuredType === "oauth" ? "OAuth" : "Env"}
+                            </span>
+                          ) : (
+                            <span class="cli-auth-badge">Not signed in</span>
+                          )}
+                        </div>
+                        <div class="cli-auth-row-actions">
+                          {authOverlay === "login" ? (
+                            <>
+                              {p.hasOauth ? (
+                                <button
+                                  type="button"
+                                  class="cli-mini-btn is-primary"
+                                  onClick={() => {
+                                    openedAuthUrlRef.current = "";
+                                    void onDispatch({
+                                      action: "auth_start_oauth",
+                                      providerId: p.id,
+                                    }).then((res) => {
+                                      if (!res.ok) {
+                                        onNotify?.("error", res.error || "Failed to start OAuth sign-in");
+                                      }
+                                    });
+                                  }}
+                                >
+                                  Account
+                                </button>
+                              ) : null}
+                              {p.hasApiKey ? (
+                                <button
+                                  type="button"
+                                  class="cli-mini-btn"
+                                  onClick={() => {
+                                    setAuthApiKeyValue("");
+                                    setAuthApiKeyTarget(p);
+                                  }}
+                                >
+                                  API Key
+                                </button>
+                              ) : null}
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              class="cli-mini-btn is-danger"
+                              disabled={authBusy}
+                              onClick={() => {
+                                setAuthBusy(true);
+                                void onDispatch({
+                                  action: "auth_logout",
+                                  providerId: p.id,
+                                }).then((res) => {
+                                  setAuthBusy(false);
+                                  if (!res.ok) {
+                                    onNotify?.("error", res.error || "Logout failed");
+                                    return;
+                                  }
+                                  onNotify?.("info", res.message || `Logged out of ${p.name}`);
+                                  setAuthProviders((prev) =>
+                                    prev.map((item) =>
+                                      item.id === p.id
+                                        ? { ...item, stored: false, storedType: null }
+                                        : item,
+                                    ),
+                                  );
+                                });
+                              }}
+                            >
+                              Log out
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Inline /settings card */}
+      {settingsOpen && (
+        <div class="cli-overlay-card cli-settings-card" role="dialog" aria-label="Pi Settings">
+          <div class="cli-help-header">
+            <span class="cli-help-title">Pi Default Settings</span>
+            <button
+              type="button"
+              class="cli-help-close"
+              onClick={() => setSettingsOpen(false)}
+              aria-label="Close settings"
+            >
+              <CloseIcon size={16} />
+            </button>
+          </div>
+          {settingsLoading ? (
+            <div class="cli-auth-empty">Loading settings.json…</div>
+          ) : (
+            <div class="cli-settings-body">
+              <label class="cli-settings-field">
+                <span class="cli-stats-k">Default model</span>
+                <select
+                  class="cli-auth-input"
+                  value={settingsModelDraft}
+                  onChange={(e) => setSettingsModelDraft((e.target as HTMLSelectElement).value)}
+                >
+                  <option value="">(Auto)</option>
+                  {models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label} ({m.provider})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label class="cli-settings-field">
+                <span class="cli-stats-k">Default thinking</span>
+                <select
+                  class="cli-auth-input"
+                  value={settingsThinkingDraft}
+                  onChange={(e) => setSettingsThinkingDraft((e.target as HTMLSelectElement).value)}
+                >
+                  <option value="">(Auto)</option>
+                  {THINKING_LEVELS.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div class="cli-settings-quick">
+                <button
+                  type="button"
+                  class="cli-mini-btn"
+                  onClick={() => {
+                    setSettingsOpen(false);
+                    openScopedEditor();
+                  }}
+                >
+                  Edit Scoped Models ({settingsInfo?.scopedCount ?? scopedModels.length})
+                </button>
+                <button
+                  type="button"
+                  class="cli-mini-btn"
+                  onClick={() => {
+                    void onDispatch({ action: "reload_catalog", workspaceCwd }).then((res) => {
+                      if (res.ok) onNotify?.("info", res.message || "Reloaded catalog");
+                      else onNotify?.("error", res.error || "Reload failed");
+                    });
+                  }}
+                >
+                  Reload Catalog
+                </button>
+              </div>
+
+              <div class="cli-auth-form-actions">
+                <button
+                  type="button"
+                  class="cli-mini-btn"
+                  onClick={() => setSettingsOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  class="cli-mini-btn is-primary"
+                  disabled={settingsSaving}
+                  onClick={() => {
+                    setSettingsSaving(true);
+                    void onDispatch({
+                      action: "update_settings",
+                      defaultModel: settingsModelDraft || undefined,
+                      clearDefaultModel: settingsModelDraft === "",
+                      defaultThinking: (settingsThinkingDraft || undefined) as ThinkingEffort | undefined,
+                      clearDefaultThinking: settingsThinkingDraft === "",
+                    }).then((res) => {
+                      setSettingsSaving(false);
+                      if (!res.ok) {
+                        onNotify?.("error", res.error || "Failed to save settings");
+                        return;
+                      }
+                      if (res.defaultModel !== undefined) {
+                        defaultModelSignal.value = res.defaultModel;
+                      }
+                      if (res.defaultThinking !== undefined) {
+                        defaultThinkingSignal.value = res.defaultThinking;
+                      }
+                      onNotify?.("info", res.message || "Saved settings.json");
+                      setSettingsOpen(false);
+                    });
+                  }}
+                >
+                  {settingsSaving ? "Saving…" : "Save"}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Inline /hotkeys card */}
+      {hotkeysOpen && (
+        <div class="cli-overlay-card" role="dialog" aria-label="Keyboard shortcuts">
+          <div class="cli-help-header">
+            <span class="cli-help-title">Keyboard Shortcuts</span>
+            <button
+              type="button"
+              class="cli-help-close"
+              onClick={() => setHotkeysOpen(false)}
+              aria-label="Close shortcuts"
+            >
+              <CloseIcon size={16} />
+            </button>
+          </div>
+          <div class="cli-help-grid">
+            <div><code>⌘K</code> Session History</div>
+            <div><code>Ctrl+P</code> Cycle scoped model</div>
+            <div><code>Shift+Tab</code> Cycle thinking effort</div>
+            <div><code>⌘[</code> / <code>⌘]</code> Switch sibling</div>
+            <div><code>Enter</code> Send / Steer</div>
+            <div><code>⇧Enter</code> New line</div>
+            <div><code>⌥+Drag</code> Fork node in Global</div>
+            <div><code>Esc</code> Close overlay / Back</div>
           </div>
         </div>
       )}

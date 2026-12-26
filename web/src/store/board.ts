@@ -7,6 +7,7 @@ import {
 import { callUiBootstrap, callUiEvents } from "../bridge";
 import type {
   AgentNodeSummary,
+  AuthLoginState,
   BeamPulse,
   BoardEvent,
   BoardListEntry,
@@ -69,6 +70,7 @@ export const peerEdges = signal<PeerEdge[]>([]);
 export const beamPulses = signal<BeamPulse[]>([]);
 export const recentlyBeamedIds = signal<Record<string, boolean>>({});
 export const modelsCatalog = signal<ModelCatalogEntry[]>([]);
+export const authState = signal<AuthLoginState | null>(null);
 export const scopedModels = signal<string[]>([]);
 export const piCommands = signal<PiSlashCommandEntry[]>([]);
 export const defaultModel = signal<string | null>(null);
@@ -80,6 +82,7 @@ export const historyOpen = signal<boolean>(false);
 export const graphCollapsed = signal<boolean>(false);
 export const isGlobalSurface = signal<boolean>(false);
 export const toastMessage = signal<ToastMessage | null>(null);
+export const clockNow = signal<number>(Date.now());
 export const eventCursor = signal<number>(0);
 export const connectionState = signal<ConnectionState>("connecting");
 export const pendingFocusEvent = signal<{
@@ -100,9 +103,45 @@ const beamConfirmTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 let toastSeq = 0;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let clockTimer: ReturnType<typeof setTimeout> | null = null;
+let clockRunning = false;
 let localPulseSeq = 0;
 let eventLoopGen = 0;
 let eventLoopActive = false;
+
+function scheduleClockTick(): void {
+  if (!clockRunning) return;
+  if (clockTimer !== null) {
+    clearTimeout(clockTimer);
+    clockTimer = null;
+  }
+  const hasActive = peekAllNodes().some((n) => isActiveStatus(n.status));
+  const intervalMs = hasActive ? 1000 : 30_000;
+  clockTimer = setTimeout(() => {
+    clockTimer = null;
+    if (!clockRunning) return;
+    clockNow.value = Date.now();
+    scheduleClockTick();
+  }, intervalMs);
+}
+
+function startClock(): void {
+  if (clockRunning) {
+    scheduleClockTick();
+    return;
+  }
+  clockRunning = true;
+  clockNow.value = Date.now();
+  scheduleClockTick();
+}
+
+function stopClock(): void {
+  clockRunning = false;
+  if (clockTimer !== null) {
+    clearTimeout(clockTimer);
+    clockTimer = null;
+  }
+}
 
 // ============================================================================
 // Status Helpers
@@ -374,6 +413,9 @@ export function upsertNodeSummary(node: AgentNodeSummary): void {
   if (!order.includes(node.nodeId)) {
     nodeOrder.value = [node.nodeId, ...order];
   }
+  if (clockRunning && isActiveStatus(node.status)) {
+    scheduleClockTick();
+  }
 }
 
 export function removeNodeSummary(nodeId: string): void {
@@ -466,6 +508,9 @@ export function applyBoardSnapshot(
       activeView.value = "overview";
     }
   });
+  if (clockRunning) {
+    scheduleClockTick();
+  }
 }
 
 export function hydrateBootstrap(res: UiBootstrapResponse): void {
@@ -592,6 +637,10 @@ function applySingleBoardEvent(event: BoardEvent): void {
       modelsCatalog.value = event.models;
       return;
     }
+    case "auth_state": {
+      authState.value = event.state;
+      return;
+    }
     case "boards_updated": {
       boardsList.value = event.boards;
       if (event.activeBoardId && event.activeBoardId !== currentBoardId) {
@@ -666,6 +715,7 @@ function sleep(ms: number): Promise<void> {
 export function startEventLoop(options: EventLoopOptions = {}): void {
   const gen = ++eventLoopGen;
   eventLoopActive = true;
+  startClock();
   const waitMs = options.waitMs ?? DEFAULT_WAIT_MS;
 
   void (async () => {
@@ -725,4 +775,5 @@ export function startEventLoop(options: EventLoopOptions = {}): void {
 export function stopEventLoop(): void {
   eventLoopActive = false;
   eventLoopGen += 1;
+  stopClock();
 }

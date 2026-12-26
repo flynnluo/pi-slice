@@ -674,6 +674,9 @@ pub enum BoardEvent {
     CatalogUpdated {
         models: Vec<ModelCatalogEntry>,
     },
+    AuthState {
+        state: AuthLoginState,
+    },
     BoardsUpdated {
         boards: Vec<BoardListEntry>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -990,6 +993,35 @@ pub enum UiDispatchRequest {
     SetScopedModels {
         models: Vec<String>,
     },
+    AuthListProviders,
+    AuthStartOauth {
+        provider_id: String,
+    },
+    AuthSubmitInput {
+        session_id: String,
+        value: String,
+    },
+    AuthCancel {
+        session_id: String,
+    },
+    AuthSaveApiKey {
+        provider_id: String,
+        api_key: String,
+    },
+    AuthLogout {
+        provider_id: String,
+    },
+    GetSettings,
+    UpdateSettings {
+        #[serde(default)]
+        default_model: Option<String>,
+        #[serde(default)]
+        default_thinking: Option<ThinkingEffort>,
+        #[serde(default)]
+        clear_default_model: bool,
+        #[serde(default)]
+        clear_default_thinking: bool,
+    },
     MoveNode {
         #[serde(default)]
         board_id: Option<String>,
@@ -1004,6 +1036,88 @@ pub enum UiDispatchRequest {
         #[serde(default)]
         handle: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthSelectOption {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthProviderInfo {
+    pub id: String,
+    pub name: String,
+    pub brand: ProviderBrand,
+    pub has_oauth: bool,
+    pub has_api_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_label: Option<String>,
+    pub configured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_source: Option<String>,
+    pub stored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthPromptInfo {
+    pub kind: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub options: Vec<AuthSelectOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthDeviceCodeInfo {
+    pub user_code: String,
+    pub verification_uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthLoginState {
+    pub session_id: String,
+    pub provider_id: String,
+    pub provider_name: String,
+    /// "starting" | "waiting" | "awaiting_input" | "completed" | "cancelled" | "error"
+    pub phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_code: Option<AuthDeviceCodeInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<AuthPromptInfo>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiSettingsInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_thinking_level: Option<ThinkingEffort>,
+    pub scoped_count: usize,
+    pub settings_path: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1038,6 +1152,16 @@ pub struct UiDispatchResponse {
     pub scoped_models: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pi_commands: Option<Vec<PiSlashCommandEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_providers: Option<Vec<AuthProviderInfo>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_state: Option<AuthLoginState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<PiSettingsInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_thinking: Option<ThinkingEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_cursor: Option<u64>,
 }

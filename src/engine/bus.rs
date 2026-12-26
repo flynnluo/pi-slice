@@ -482,6 +482,7 @@ fn event_matches_board(event: &BoardEvent, filter_board_id: Option<&str>) -> boo
         | BoardEvent::PeerEdgeUpsert { board_id, .. } => board_id == target,
         BoardEvent::BeamPulse { pulse } => pulse.board_id == target,
         BoardEvent::CatalogUpdated { .. }
+        | BoardEvent::AuthState { .. }
         | BoardEvent::BoardsUpdated { .. }
         | BoardEvent::FocusNode { .. } => true,
         BoardEvent::Notice { board_id, .. } => {

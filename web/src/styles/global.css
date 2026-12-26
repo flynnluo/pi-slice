@@ -19,7 +19,6 @@
   height: 36px;
   min-height: 36px;
   padding: 0 10px 0 12px;
-  border-bottom: 1px solid var(--border-secondary);
   background: var(--bg-primary);
 }
 
@@ -72,6 +71,9 @@
 }
 
 .gb-prune-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   height: 24px;
   padding: 0 8px;
   border-radius: 6px;
@@ -93,18 +95,20 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 12px 14px 20px;
+  padding: 12px 16px 26px;
   scrollbar-width: thin;
   scrollbar-color: var(--border-primary) transparent;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
 }
 
 .gb-grid {
   width: 100%;
-  max-width: 1280px;
+  max-width: 1360px;
   margin: 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  gap: 14px;
   align-items: stretch;
 }
 
@@ -114,19 +118,14 @@
   }
 }
 
-@media (min-width: 1100px) {
-  .gb-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
 .gb-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 11px 12px;
-  border-radius: 12px;
+  gap: 10px;
+  min-height: 215px;
+  padding: 14px 16px;
+  border-radius: 14px;
   border: 1px solid var(--border-secondary);
   background: var(--bg-secondary);
   cursor: pointer;
@@ -134,7 +133,17 @@
   transition:
     border-color var(--dur-fast) ease,
     background-color var(--dur-fast) ease,
-    box-shadow var(--dur-fast) ease;
+    box-shadow var(--dur-fast) ease,
+    opacity var(--dur-fast) ease;
+}
+
+.gb-card.is-board-dragging {
+  opacity: 0.42;
+}
+
+.gb-card.is-reorder-target {
+  border-color: var(--accent-solid);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-solid) 32%, transparent);
 }
 
 .gb-card:hover {
@@ -198,18 +207,49 @@
   outline: none;
 }
 
+.gb-card-right-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  min-height: 24px;
+}
+
+.gb-card-status {
+  display: inline-flex;
+  align-items: center;
+  transition: opacity var(--dur-fast) ease;
+}
+
+.gb-card-empty-badge {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
 .gb-card-actions {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  flex-shrink: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) ease;
 }
 
-.gb-card-meta-count {
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
-  margin-right: 4px;
+.gb-card:hover .gb-card-status,
+.gb-card:focus-within .gb-card-status {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gb-card:hover .gb-card-actions,
+.gb-card:focus-within .gb-card-actions {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .gb-card-act-btn {
@@ -223,13 +263,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  opacity: 0;
-  transition: opacity var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease;
-}
-
-.gb-card:hover .gb-card-act-btn,
-.gb-card:focus-within .gb-card-act-btn {
-  opacity: 1;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .gb-card-act-btn:hover {
@@ -299,9 +333,9 @@
 
 .gb-mini-hub {
   position: absolute;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
   border: 1px solid var(--border-primary);
   background: var(--bg-primary);
   display: inline-flex;
@@ -338,7 +372,7 @@
   right: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -438,15 +472,171 @@
   color: var(--text-info);
 }
 
+/* Slot 4 Physical Stacked Board Deck */
+
+.gb-deck-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 215px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  z-index: 1;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.gb-deck-card::before,
+.gb-deck-card::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 100%;
+  border-radius: 14px;
+  border: 1px solid var(--border-secondary);
+  background: color-mix(in srgb, var(--bg-secondary) 72%, var(--bg-primary));
+  pointer-events: none;
+  z-index: -1;
+}
+
+.gb-deck-card::before {
+  top: 5px;
+  left: 6px;
+  right: 6px;
+}
+
+.gb-deck-card::after {
+  top: 10px;
+  left: 12px;
+  right: 12px;
+  opacity: 0.65;
+  z-index: -2;
+}
+
+.gb-deck-card:hover {
+  border-color: color-mix(in srgb, var(--accent-solid) 45%, var(--border-primary));
+  transform: translateY(-1px);
+}
+
+.gb-deck-card.is-drag-hover {
+  border-style: dashed;
+  border-color: var(--accent-solid);
+  background: color-mix(in srgb, var(--accent-solid) 10%, var(--bg-secondary));
+}
+
+.gb-deck-thumbs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  flex: 1 1 auto;
+}
+
+.gb-deck-thumb {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+  min-width: 0;
+}
+
+.gb-deck-thumb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.gb-deck-thumb-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gb-deck-thumb-icons {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.gb-deck-thumb-count {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+.gb-deck-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding-top: 2px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+/* Transient bottom drop zone for node -> new board when >= 4 boards */
+
+.gb-new-drop-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px dashed var(--border-primary);
+  background: color-mix(in srgb, var(--bg-primary) 92%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--shadow-popover);
+}
+
+.gb-new-drop-bar.is-drop-move {
+  border-style: solid;
+  border-color: var(--led-green);
+  background: color-mix(in srgb, var(--led-green) 16%, var(--bg-primary));
+  color: var(--led-green);
+}
+
+.gb-new-drop-bar.is-drop-fork {
+  border-style: solid;
+  border-color: var(--accent-solid);
+  background: color-mix(in srgb, var(--accent-solid) 18%, var(--bg-primary));
+  color: var(--text-info);
+}
+
 .gb-new-card {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 112px;
+  min-height: 215px;
   padding: 16px;
-  border-radius: 12px;
+  border-radius: 14px;
   border: 1px dashed var(--border-primary);
   background: transparent;
   color: var(--text-tertiary);

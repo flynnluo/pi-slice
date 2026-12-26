@@ -419,6 +419,10 @@ export type BoardEvent =
       models: ModelCatalogEntry[];
     }
   | {
+      type: "auth_state";
+      state: AuthLoginState;
+    }
+  | {
       type: "boards_updated";
       boards: BoardListEntry[];
       activeBoardId?: string | null;
@@ -676,6 +680,41 @@ export type UiDispatchRequest =
       models: string[];
     }
   | {
+      action: "auth_list_providers";
+    }
+  | {
+      action: "auth_start_oauth";
+      providerId: string;
+    }
+  | {
+      action: "auth_submit_input";
+      sessionId: string;
+      value: string;
+    }
+  | {
+      action: "auth_cancel";
+      sessionId: string;
+    }
+  | {
+      action: "auth_save_api_key";
+      providerId: string;
+      apiKey: string;
+    }
+  | {
+      action: "auth_logout";
+      providerId: string;
+    }
+  | {
+      action: "get_settings";
+    }
+  | {
+      action: "update_settings";
+      defaultModel?: string;
+      defaultThinking?: ThinkingEffort;
+      clearDefaultModel?: boolean;
+      clearDefaultThinking?: boolean;
+    }
+  | {
       action: "move_node";
       boardId?: string;
       nodeId: string;
@@ -687,6 +726,59 @@ export type UiDispatchRequest =
       nodeId?: string;
       handle?: string;
     };
+
+export interface AuthSelectOption {
+  id: string;
+  label: string;
+}
+
+export interface AuthProviderInfo {
+  id: string;
+  name: string;
+  brand: ProviderBrand;
+  hasOauth: boolean;
+  hasApiKey: boolean;
+  oauthLabel?: string | null;
+  configured: boolean;
+  configuredType?: string | null;
+  configuredSource?: string | null;
+  stored: boolean;
+  storedType?: string | null;
+}
+
+export interface AuthPromptInfo {
+  kind: string;
+  message: string;
+  placeholder?: string | null;
+  options: AuthSelectOption[];
+}
+
+export interface AuthDeviceCodeInfo {
+  userCode: string;
+  verificationUri: string;
+  instructions?: string | null;
+}
+
+export interface AuthLoginState {
+  sessionId: string;
+  providerId: string;
+  providerName: string;
+  phase: "starting" | "waiting" | "awaiting_input" | "completed" | "cancelled" | "error" | (string & {});
+  message?: string | null;
+  authUrl?: string | null;
+  instructions?: string | null;
+  deviceCode?: AuthDeviceCodeInfo | null;
+  prompt?: AuthPromptInfo | null;
+}
+
+export interface PiSettingsInfo {
+  defaultProvider?: string | null;
+  defaultModel?: string | null;
+  canonicalDefaultModel?: string | null;
+  defaultThinkingLevel?: ThinkingEffort | null;
+  scopedCount: number;
+  settingsPath: string;
+}
 
 export interface UiDispatchResponse {
   ok: boolean;
@@ -704,5 +796,10 @@ export interface UiDispatchResponse {
   models?: ModelCatalogEntry[];
   scopedModels?: string[];
   piCommands?: PiSlashCommandEntry[];
+  authProviders?: AuthProviderInfo[];
+  authState?: AuthLoginState;
+  settings?: PiSettingsInfo;
+  defaultModel?: string | null;
+  defaultThinking?: ThinkingEffort | null;
   eventCursor?: number;
 }
