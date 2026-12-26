@@ -5,7 +5,7 @@
 <p>Standalone Antigravity multi-provider subagent workbench and native <code>pi</code> (<code>--mode rpc</code>) side-pane CLI.</p>
 
 <p>
-  <a href="https://github.com/flynnluo/pi-slice/tags"><img alt="Release v0.0.0" src="https://img.shields.io/badge/release-v0.0.0-0f172a?style=flat-square" /></a>
+  <a href="https://github.com/flynnluo/pi-slice/tags"><img alt="Release v0.1.0" src="https://img.shields.io/badge/release-v0.1.0-0f172a?style=flat-square" /></a>
   <a href="LICENSE"><img alt="License MITNC-1.1" src="https://img.shields.io/badge/license-MITNC--1.1-dc2626?style=flat-square" /></a>
   <img alt="Rust 2021" src="https://img.shields.io/badge/rust-edition%202021-334155?style=flat-square" />
 </p>
@@ -16,9 +16,9 @@
 
 ### Highlights
 
-- **Conversation-scoped boards** — Isolated persistent boards per Antigravity `conversation_id` with automatic `pending` board claiming, an async `tokio` LRU warm subprocess pool, transparent idle hibernation with `--session <jsonl>` wake-up, and cross-board move (drag-to-dock, card/detail menu, or `/move`).
+- **Conversation-scoped boards** — Isolated persistent boards per Antigravity `conversation_id` with automatic `pending` board claiming, real-time global `BoardsUpdated` sync with smart auto-follow, an async `tokio` LRU warm subprocess pool, transparent idle hibernation with `--session <jsonl>` wake-up, and cross-board move (drag-to-dock, card/detail menu, or `/move`).
 - **Two built-in roles &amp; isolation** — `reviewer` (`readonly`, `high`) and `worker` (`write`, `high`), with optional `isolated: true` ephemeral `git worktree` sandboxes and scoped single-line diff summaries for parallel overlapping edits.
-- **Native MCP App workbench** — Side-pane / global workbench (`ui://pi-slice/app.html`) and inline steps card (`ui://pi-slice/inline.html`) featuring a partitioned relationship topology with organic multi-mode SVG beams, 5-color semantic LEDs, live-activity cards, editorial `DetailView`, LCS `<DiffView />`, and History cascade delete with `Fork` &amp; `Adopt`.
+- **Native MCP App workbench** — Side-pane / global workbench (`ui://pi-slice/app.html`) and transparent Task-style inline steps card (`ui://pi-slice/inline.html`) featuring a left-to-right fan-out relationship topology (compact hub badges, 48px two-line micro-cards, 4-slot physical stacked deck, organic multi-mode SVG beams), 5-color semantic LEDs, live-activity cards, editorial `DetailView`, LCS `<DiffView />`, and History cascade delete with `Fork` &amp; `Adopt`.
 - **Pure CLI slash composer** — Built-in `/model`, instant-save `/scoped-models`, `/tree`, `/session`, `/diff`, `/fork`, `/export`, `/reload`, and `/move`, plus discovery of local `pi` skills and prompt templates.
 - **Peer relay &amp; zero-spam handoff** — Route A `context_from` upstream relay and Route B parent-child IPC socket (`max_peer_hops = 4`), concise settled English summaries on AGY-invoked calls, and manual Beam-to-AGY collapsed pill docking (`updateModelContext`).
 

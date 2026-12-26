@@ -57,8 +57,13 @@ body {
 }
 
 .inline-steps-label {
-  color: var(--text-primary);
+  color: var(--text-secondary);
   font-weight: 500;
+  transition: color var(--dur-fast) ease;
+}
+
+.inline-steps-toggle:hover .inline-steps-label {
+  color: var(--text-primary);
 }
 
 .inline-steps-meta {
@@ -88,36 +93,14 @@ body {
   white-space: nowrap;
 }
 
-.inline-open-panel-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--border-secondary);
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease, background-color var(--dur-fast) ease;
-}
-
-.inline-open-panel-btn:hover {
-  border-color: var(--border-primary);
-  color: var(--text-primary);
-  background: var(--bg-tertiary);
-}
-
 .inline-steps-list {
   display: flex;
   flex-direction: column;
-  border-radius: 10px;
-  border: 1px solid var(--border-secondary);
-  background: var(--bg-secondary);
-  overflow: hidden;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--border-primary) 55%, transparent);
+  background: transparent;
 }
 
 .inline-step-row {
@@ -125,9 +108,9 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 6px 8px;
   border: none;
-  border-bottom: 1px solid var(--border-secondary);
+  border-radius: 7px;
   background: transparent;
   color: var(--text-primary);
   font-family: inherit;
@@ -137,12 +120,8 @@ body {
   transition: background-color var(--dur-fast) ease;
 }
 
-.inline-step-row:last-child {
-  border-bottom: none;
-}
-
 .inline-step-row:hover {
-  background: var(--bg-tertiary);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 
 .inline-step-row.is-focused {

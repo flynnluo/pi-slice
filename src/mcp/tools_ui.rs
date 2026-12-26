@@ -617,6 +617,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                         board_id: resolved_board_id,
                         node_id: node.node_id,
                     });
+                    runtime.publish_boards_updated(None, None);
                     UiDispatchResponse {
                         ok: true,
                         boards: Some(runtime.board.list_boards()),
@@ -650,6 +651,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                             node_id: n.node_id.clone(),
                         });
                     }
+                    runtime.publish_boards_updated(None, None);
                     let latest_board = runtime.board.get_snapshot(&board.board_id);
                     UiDispatchResponse {
                         ok: true,
@@ -776,6 +778,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             match runtime.board.create_board(&cwd, title.as_deref()) {
                 Ok(board) => {
                     runtime.set_active_board_hint(&board.board_id);
+                    runtime.publish_boards_updated(None, None);
                     UiDispatchResponse {
                         ok: true,
                         message: Some(format!("Created board \"{}\"", board.title)),
@@ -795,6 +798,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                     runtime.event_hub.publish(BoardEvent::BoardSnapshot {
                         snapshot: board.clone(),
                     });
+                    runtime.publish_boards_updated(None, None);
                     UiDispatchResponse {
                         ok: true,
                         message: Some(format!("Renamed board to \"{}\"", board.title)),
@@ -816,6 +820,9 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 .or_else(|| runtime.get_active_board_hint());
             match runtime.board.prune_empty_boards(keep.as_deref()) {
                 Ok(count) => {
+                    if count > 0 {
+                        runtime.publish_boards_updated(None, None);
+                    }
                     let msg = if count == 0 {
                         "No empty boards to clear".to_string()
                     } else if count == 1 {
@@ -845,6 +852,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             if let Err(e) = runtime.board.delete_board(&target_id) {
                 return UiDispatchResponse::err(e);
             }
+            runtime.publish_boards_updated(None, None);
             let remaining = runtime.board.list_boards();
             let next_board = if let Some(first) = remaining.first() {
                 let snap = runtime.board.get_snapshot(&first.board_id);
@@ -908,6 +916,9 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
 
                     let active_id = runtime.get_active_board_hint();
                     let _ = runtime.board.prune_empty_boards(active_id.as_deref());
+                    if removed_count > 0 {
+                        runtime.publish_boards_updated(None, None);
+                    }
 
                     let s_dir2 = runtime.sessions_dir.clone();
                     let history = tokio::task::spawn_blocking(move || {
@@ -1191,6 +1202,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 board_id: dest_id.clone(),
                 node: moved.clone(),
             });
+            runtime.publish_boards_updated(None, None);
 
             UiDispatchResponse {
                 ok: true,

@@ -18,61 +18,74 @@ import {
   isActiveStatus,
   peerEdges,
 } from "../store/board";
-import type { AgentNodeSummary, BeamPulse, PeerEdge, ProviderBrand } from "../types";
+import type { AgentNodeSummary, BeamPulse, PeerEdge } from "../types";
 
 export interface RelationshipGraphProps {
   onSelectNode: (nodeId: string) => void;
 }
 
-const MAX_VISIBLE_TOP_TILES = 8;
+const MAX_COLLAPSED_SLOTS = 4;
 const DECK_ID = "__stacked_deck__";
 
-const HUB_Y = 8;
-const HUB_H = 28;
-const ROW_H = 34;
-const ROW_GAP = 10;
-const CHILD_GAP_Y = 24;
-const CHILD_H = 32;
+const HUB_X = 4;
+const HUB_BADGE = 36;
+const HUB_ZONE_W = 44;
+const HUB_CAPTION_H = 14;
+const CURVE_GAP = 34;
+const CARD_X = HUB_X + HUB_ZONE_W + CURVE_GAP; // 82px
+
+const CARD_H = 48;
+const CARD_GAP = 8;
+const DECK_H = 38;
+const CHILD_INDENT = 22;
+const CHILD_H = 44;
+const CHILD_GAP = 6;
 const TREE_GAP_Y = 18;
-const MIN_PILL_W = 136;
+const TOP_PAD = 4;
 
 interface Point {
   x: number;
   y: number;
 }
 
-interface PositionedNode {
+interface PositionedCard {
   node: AgentNodeSummary;
-  cx: number;
+  x: number;
   y: number;
   width: number;
   height: number;
-  row: number;
+  isChild: boolean;
 }
 
 interface DeckSlot {
+  key: string;
+  hubKind: "agy" | "direct";
   nodes: AgentNodeSummary[];
-  cx: number;
+  x: number;
   y: number;
   width: number;
   height: number;
-  row: number;
+  hasActive: boolean;
+  leadBrand: AgentNodeSummary["brand"];
+}
+
+interface HubAnchor {
+  kind: "agy" | "direct";
+  badgeX: number;
+  badgeY: number;
+  rightAnchor: Point;
 }
 
 interface GraphLayout {
   width: number;
   height: number;
-  agyHub: Point | null;
-  directHub: Point | null;
-  topNodes: PositionedNode[];
-  deck: DeckSlot | null;
-  childNodes: PositionedNode[];
-  posById: Map<string, PositionedNode>;
-  archivedIdSet: Set<string>;
-}
-
-function clamp(val: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, val));
+  agyHub: HubAnchor | null;
+  directHub: HubAnchor | null;
+  cards: PositionedCard[];
+  decks: DeckSlot[];
+  posById: Map<string, PositionedCard>;
+  deckByNodeId: Map<string, DeckSlot>;
+  hasOverflow: boolean;
 }
 
 function beamTimingVars(nodeId: string, color: string): JSX.CSSProperties {
@@ -82,7 +95,7 @@ function beamTimingVars(nodeId: string, color: string): JSX.CSSProperties {
     hash = Math.imul(hash, 16777619);
   }
   const u = Math.abs(hash);
-  const durFactor = 0.82 + (u % 37) / 100; // 0.82..1.18 (±18% organic variation)
+  const durFactor = 0.82 + (u % 37) / 100;
   const delaySec = -((u % 24) * 0.1).toFixed(2);
   return {
     "--beam-color": color,
@@ -99,163 +112,200 @@ function resolveBeamMode(node: AgentNodeSummary): string {
   return "is-beam-thinking";
 }
 
-function verticalBezier(from: Point, to: Point): string {
-  const dy = Math.max(18, (to.y - from.y) * 0.52);
-  return `M ${from.x.toFixed(1)} ${from.y.toFixed(1)} C ${from.x.toFixed(1)} ${(from.y + dy).toFixed(1)}, ${to.x.toFixed(1)} ${(to.y - dy).toFixed(1)}, ${to.x.toFixed(1)} ${to.y.toFixed(1)}`;
+function horizontalBezier(from: Point, to: Point): string {
+  const dx = Math.max(16, (to.x - from.x) * 0.55);
+  return `M ${from.x.toFixed(1)} ${from.y.toFixed(1)} C ${(from.x + dx).toFixed(1)} ${from.y.toFixed(1)}, ${(to.x - dx).toFixed(1)} ${to.y.toFixed(1)}, ${to.x.toFixed(1)} ${to.y.toFixed(1)}`;
 }
 
-function peerArcPath(a: Point, b: Point, lift: number): string {
-  const midX = (a.x + b.x) / 2;
-  const dist = Math.abs(b.x - a.x);
-  const sag = clamp(dist * 0.16 + lift, 14, 28);
-  const ctrlY = Math.max(a.y, b.y) + sag;
-  return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${midX.toFixed(1)} ${ctrlY.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+function childBranchPath(parent: PositionedCard, child: PositionedCard): string {
+  const sx = parent.x + 12;
+  const sy = parent.y + parent.height;
+  const tx = child.x;
+  const ty = child.y + child.height / 2;
+  return `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${sx.toFixed(1)} ${ty.toFixed(1)}, ${sx.toFixed(1)} ${ty.toFixed(1)}, ${tx.toFixed(1)} ${ty.toFixed(1)}`;
 }
 
-/** Splits `count` items into balanced rows each <= `maxCols` (e.g., 4 with maxCols=2 -> [2, 2], 5 with maxCols=3 -> [3, 2]). */
-function balancedRowSizes(count: number, maxCols: number): number[] {
-  if (count <= 0) return [];
-  const numRows = Math.ceil(count / maxCols);
-  const base = Math.floor(count / numRows);
-  const extra = count % numRows;
-  const sizes: number[] = [];
-  for (let r = 0; r < numRows; r += 1) {
-    sizes.push(base + (r < extra ? 1 : 0));
+function rightEdgePeerArc(a: Point, b: Point, bow: number): string {
+  const ctrlX = Math.max(a.x, b.x) + bow;
+  return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${ctrlX.toFixed(1)} ${a.y.toFixed(1)}, ${ctrlX.toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+}
+
+function formatDurationCompact(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) {
+    const rem = s % 60;
+    return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
   }
-  return sizes;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
 }
 
-function layoutSubtree(
-  regionX: number,
-  regionW: number,
-  startY: number,
-  nodes: AgentNodeSummary[],
-  deckNodes: AgentNodeSummary[],
-  childrenByParent: Map<string, AgentNodeSummary[]>,
-  posById: Map<string, PositionedNode>,
-  outTop: PositionedNode[],
-  outChildren: PositionedNode[],
-): { hub: Point; deck: DeckSlot | null; bottomY: number } {
-  const colGap = 10;
-  const padX = 4;
-  const availW = Math.max(140, regionW - padX * 2);
-  const hub: Point = { x: regionX + regionW / 2, y: startY };
-  const firstRowY = startY + HUB_H + 24;
+function formatRelativeTime(ts: number, now: number): string {
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
+  if (diffSec < 45) return "just now";
+  const m = Math.floor(diffSec / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
 
-  const hasDeck = deckNodes.length > 0;
-  const totalSlots = nodes.length + (hasDeck ? 1 : 0);
-  if (totalSlots === 0) {
-    return { hub, deck: null, bottomY: startY + HUB_H + 10 };
+function compactLivePhase(node: AgentNodeSummary): string {
+  if (node.status === "spawning") return "Starting…";
+  if (node.status === "compacting") return "Compacting…";
+  const kind = node.activity.kind;
+  if (kind === "streaming") return "Responding…";
+  if (kind === "bash") return "Running shell…";
+  if (kind === "peer") return "Syncing peer…";
+  if (kind === "tool") {
+    const cleaned = (node.activity.summary || "").replace(/`/g, "").replace(/\s+/g, " ").trim();
+    if (!cleaned) return "Running tool…";
+    return cleaned.length > 22 ? `${cleaned.slice(0, 21)}…` : cleaned;
   }
+  return "Thinking…";
+}
 
-  const maxCols = Math.max(
-    1,
-    Math.min(totalSlots, Math.floor((availW + colGap) / (MIN_PILL_W + colGap))),
-  );
-  const rowSizes = balancedRowSizes(totalSlots, Math.max(1, maxCols));
-
-  let cursor = 0;
-  let lastBottomY = firstRowY + ROW_H;
-  let deck: DeckSlot | null = null;
-  const placedTop: PositionedNode[] = [];
-
-  rowSizes.forEach((colsInRow, rowIdx) => {
-    const rowY = firstRowY + rowIdx * (ROW_H + ROW_GAP);
-    lastBottomY = rowY + ROW_H;
-    const pillW = clamp(
-      Math.floor((availW - colGap * Math.max(0, colsInRow - 1)) / colsInRow),
-      112,
-      180,
-    );
-    const rowSpan = colsInRow * pillW + Math.max(0, colsInRow - 1) * colGap;
-    const rowStartX = regionX + (regionW - rowSpan) / 2;
-
-    for (let c = 0; c < colsInRow; c += 1) {
-      const cx = rowStartX + c * (pillW + colGap) + pillW / 2;
-      if (cursor < nodes.length) {
-        const node = nodes[cursor];
-        const pos: PositionedNode = {
-          node,
-          cx,
-          y: rowY,
-          width: pillW,
-          height: ROW_H,
-          row: rowIdx,
-        };
-        placedTop.push(pos);
-        outTop.push(pos);
-        posById.set(node.nodeId, pos);
-      } else if (hasDeck) {
-        deck = {
-          nodes: deckNodes,
-          cx,
-          y: rowY,
-          width: pillW,
-          height: ROW_H,
-          row: rowIdx,
-        };
-      }
-      cursor += 1;
-    }
+function splitSubtreeSlots(
+  candidates: AgentNodeSummary[],
+  expanded: boolean,
+): { visible: AgentNodeSummary[]; stacked: AgentNodeSummary[]; overflow: boolean } {
+  const sorted = [...candidates].sort((a, b) => {
+    const aAct = isActiveStatus(a.status) ? 1 : 0;
+    const bAct = isActiveStatus(b.status) ? 1 : 0;
+    if (aAct !== bAct) return bAct - aAct;
+    return b.updatedAt - a.updatedAt;
   });
 
-  const flatKids: AgentNodeSummary[] = [];
-  for (const parentPos of placedTop) {
-    const kids = childrenByParent.get(parentPos.node.nodeId);
+  const overflow = sorted.length > MAX_COLLAPSED_SLOTS;
+  if (expanded || !overflow) {
+    return {
+      visible: sorted.sort((a, b) => a.createdAt - b.createdAt),
+      stacked: [],
+      overflow,
+    };
+  }
+
+  return {
+    visible: sorted.slice(0, MAX_COLLAPSED_SLOTS - 1),
+    stacked: sorted.slice(MAX_COLLAPSED_SLOTS - 1),
+    overflow: true,
+  };
+}
+
+function layoutSubtreeLR(
+  kind: "agy" | "direct",
+  startY: number,
+  cardW: number,
+  candidates: AgentNodeSummary[],
+  childrenByParent: Map<string, AgentNodeSummary[]>,
+  expanded: boolean,
+  posById: Map<string, PositionedCard>,
+  deckByNodeId: Map<string, DeckSlot>,
+  outCards: PositionedCard[],
+  outDecks: DeckSlot[],
+): { hub: HubAnchor; bottomY: number; overflow: boolean } {
+  const { visible, stacked, overflow } = splitSubtreeSlots(candidates, expanded);
+  const topSlotMidYs: number[] = [];
+  let y = startY;
+
+  for (const node of visible) {
+    const card: PositionedCard = {
+      node,
+      x: CARD_X,
+      y,
+      width: cardW,
+      height: CARD_H,
+      isChild: false,
+    };
+    outCards.push(card);
+    posById.set(node.nodeId, card);
+    topSlotMidYs.push(y + CARD_H / 2);
+    y += CARD_H;
+
+    const kids = childrenByParent.get(node.nodeId);
     if (kids && kids.length > 0) {
-      kids.sort((a, b) => a.createdAt - b.createdAt);
-      flatKids.push(...kids);
-    }
-  }
-
-  let bottomY = lastBottomY + 10;
-  if (flatKids.length > 0) {
-    const kidStartY = lastBottomY + CHILD_GAP_Y;
-    const kidMaxCols = Math.max(
-      1,
-      Math.min(flatKids.length, Math.floor((availW + colGap) / (118 + colGap))),
-    );
-    const kidRowSizes = balancedRowSizes(flatKids.length, kidMaxCols);
-    let kCursor = 0;
-    kidRowSizes.forEach((cols, rIdx) => {
-      const y = kidStartY + rIdx * (CHILD_H + ROW_GAP);
-      bottomY = y + CHILD_H + 10;
-      const w = clamp(
-        Math.floor((availW - colGap * Math.max(0, cols - 1)) / cols),
-        96,
-        156,
-      );
-      const span = cols * w + Math.max(0, cols - 1) * colGap;
-      const kStartX = regionX + (regionW - span) / 2;
-      for (let c = 0; c < cols; c += 1) {
-        const node = flatKids[kCursor++];
-        const pos: PositionedNode = {
-          node,
-          cx: kStartX + c * (w + colGap) + w / 2,
+      const sortedKids = [...kids].sort((a, b) => a.createdAt - b.createdAt);
+      for (const kid of sortedKids) {
+        y += CHILD_GAP;
+        const kidCard: PositionedCard = {
+          node: kid,
+          x: CARD_X + CHILD_INDENT,
           y,
-          width: w,
+          width: Math.max(140, cardW - CHILD_INDENT),
           height: CHILD_H,
-          row: rowSizes.length + rIdx,
+          isChild: true,
         };
-        outChildren.push(pos);
-        posById.set(node.nodeId, pos);
+        outCards.push(kidCard);
+        posById.set(kid.nodeId, kidCard);
+        y += CHILD_H;
       }
-    });
+    }
+
+    y += CARD_GAP;
   }
 
-  return { hub, deck, bottomY };
+  if (stacked.length > 0) {
+    const hasActive = stacked.some((n) => isActiveStatus(n.status));
+    const lead = stacked.find((n) => isActiveStatus(n.status)) ?? stacked[0];
+    const deck: DeckSlot = {
+      key: `${DECK_ID}-${kind}`,
+      hubKind: kind,
+      nodes: stacked,
+      x: CARD_X,
+      y,
+      width: cardW,
+      height: DECK_H,
+      hasActive,
+      leadBrand: lead.brand,
+    };
+    outDecks.push(deck);
+    for (const s of stacked) {
+      deckByNodeId.set(s.nodeId, deck);
+    }
+    topSlotMidYs.push(y + DECK_H / 2);
+    y += DECK_H + 8 + CARD_GAP; // extra 8px clearance for physical stacked shadow layers
+  }
+
+  const minVisualBottom = startY + HUB_BADGE + HUB_CAPTION_H + 4;
+  const contentBottom = topSlotMidYs.length > 0 ? y - CARD_GAP : minVisualBottom;
+  const bottomY = Math.max(contentBottom, minVisualBottom);
+
+  const hubCenterY =
+    topSlotMidYs.length > 0
+      ? (topSlotMidYs[0] + topSlotMidYs[topSlotMidYs.length - 1]) / 2
+      : startY + HUB_BADGE / 2;
+  const badgeY = Math.max(startY, hubCenterY - HUB_BADGE / 2);
+
+  return {
+    hub: {
+      kind,
+      badgeX: HUB_X + (HUB_ZONE_W - HUB_BADGE) / 2,
+      badgeY,
+      rightAnchor: {
+        x: HUB_X + (HUB_ZONE_W + HUB_BADGE) / 2,
+        y: badgeY + HUB_BADGE / 2,
+      },
+    },
+    bottomY,
+    overflow,
+  };
 }
 
 function computeGraphLayout(
   canvasWidth: number,
   nodes: AgentNodeSummary[],
+  hasPeerEdges: boolean,
   agyReceivingBeam: boolean,
+  deckExpanded: boolean,
 ): GraphLayout {
   const width = Math.max(260, Math.round(canvasWidth));
+  const rightMargin = hasPeerEdges ? 18 : 4;
+  const cardW = Math.max(176, width - CARD_X - rightMargin);
+
   const nodeById = new Map<string, AgentNodeSummary>();
-  for (const n of nodes) {
-    nodeById.set(n.nodeId, n);
-  }
+  for (const n of nodes) nodeById.set(n.nodeId, n);
 
   const agyCandidates: AgentNodeSummary[] = [];
   const directCandidates: AgentNodeSummary[] = [];
@@ -273,150 +323,67 @@ function computeGraphLayout(
     }
   }
 
-  const splitVisible = (list: AgentNodeSummary[], limit: number) => {
-    const active = list
-      .filter((n) => isActiveStatus(n.status))
-      .sort((a, b) => a.createdAt - b.createdAt);
-    const settled = list
-      .filter((n) => !isActiveStatus(n.status))
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-    const rem = Math.max(0, limit - active.length);
-    const visible = [...active, ...settled.slice(0, rem)].sort(
-      (a, b) => a.createdAt - b.createdAt,
-    );
-    return { visible, archived: settled.slice(rem) };
-  };
-
-  const agySplit = splitVisible(agyCandidates, MAX_VISIBLE_TOP_TILES);
-  const directSplit = splitVisible(directCandidates, MAX_VISIBLE_TOP_TILES);
-  const hasAgyRoot =
-    agyCandidates.length > 0 || agySplit.archived.length > 0 || agyReceivingBeam;
+  const hasAgyRoot = agyCandidates.length > 0 || agyReceivingBeam;
   const hasDirectRoot = directCandidates.length > 0;
 
-  const topNodes: PositionedNode[] = [];
-  const childNodes: PositionedNode[] = [];
-  const posById = new Map<string, PositionedNode>();
-  const archivedIdSet = new Set<string>();
-  for (const a of agySplit.archived) archivedIdSet.add(a.nodeId);
+  const cards: PositionedCard[] = [];
+  const decks: DeckSlot[] = [];
+  const posById = new Map<string, PositionedCard>();
+  const deckByNodeId = new Map<string, DeckSlot>();
 
-  let agyHub: Point | null = null;
-  let directHub: Point | null = null;
-  let deck: DeckSlot | null = null;
-  let height = 78;
+  let agyHub: HubAnchor | null = null;
+  let directHub: HubAnchor | null = null;
+  let cursorY = TOP_PAD;
+  let hasOverflow = false;
 
-  if (hasAgyRoot && hasDirectRoot) {
-    if (width >= 460) {
-      const gap = 16;
-      const halfW = (width - gap) / 2;
-      const left = layoutSubtree(
-        0,
-        halfW,
-        HUB_Y,
-        agySplit.visible,
-        agySplit.archived,
-        childrenByParent,
-        posById,
-        topNodes,
-        childNodes,
-      );
-      const right = layoutSubtree(
-        halfW + gap,
-        halfW,
-        HUB_Y,
-        directSplit.visible,
-        [],
-        childrenByParent,
-        posById,
-        topNodes,
-        childNodes,
-      );
-      agyHub = left.hub;
-      deck = left.deck;
-      directHub = right.hub;
-      height = Math.max(left.bottomY, right.bottomY);
-    } else {
-      const top = layoutSubtree(
-        0,
-        width,
-        HUB_Y,
-        agySplit.visible,
-        agySplit.archived,
-        childrenByParent,
-        posById,
-        topNodes,
-        childNodes,
-      );
-      const bot = layoutSubtree(
-        0,
-        width,
-        top.bottomY + TREE_GAP_Y,
-        directSplit.visible,
-        [],
-        childrenByParent,
-        posById,
-        topNodes,
-        childNodes,
-      );
-      agyHub = top.hub;
-      deck = top.deck;
-      directHub = bot.hub;
-      height = bot.bottomY;
-    }
-  } else if (!hasAgyRoot && hasDirectRoot) {
-    const only = layoutSubtree(
-      0,
-      width,
-      HUB_Y,
-      directSplit.visible,
-      [],
+  if (hasAgyRoot || !hasDirectRoot) {
+    const res = layoutSubtreeLR(
+      "agy",
+      cursorY,
+      cardW,
+      agyCandidates,
       childrenByParent,
+      deckExpanded,
       posById,
-      topNodes,
-      childNodes,
+      deckByNodeId,
+      cards,
+      decks,
     );
-    directHub = only.hub;
-    height = only.bottomY;
-  } else {
-    const only = layoutSubtree(
-      0,
-      width,
-      HUB_Y,
-      agySplit.visible,
-      agySplit.archived,
+    agyHub = res.hub;
+    cursorY = res.bottomY;
+    hasOverflow = hasOverflow || res.overflow;
+  }
+
+  if (hasDirectRoot) {
+    if (agyHub) cursorY += TREE_GAP_Y;
+    const res = layoutSubtreeLR(
+      "direct",
+      cursorY,
+      cardW,
+      directCandidates,
       childrenByParent,
+      deckExpanded,
       posById,
-      topNodes,
-      childNodes,
+      deckByNodeId,
+      cards,
+      decks,
     );
-    agyHub = only.hub;
-    deck = only.deck;
-    height = only.bottomY;
+    directHub = res.hub;
+    cursorY = res.bottomY;
+    hasOverflow = hasOverflow || res.overflow;
   }
 
   return {
     width,
-    height,
+    height: Math.max(60, Math.round(cursorY + 4)),
     agyHub,
     directHub,
-    topNodes,
-    deck,
-    childNodes,
+    cards,
+    decks,
     posById,
-    archivedIdSet,
+    deckByNodeId,
+    hasOverflow,
   };
-}
-
-function getDistinctBrands(nodes: AgentNodeSummary[], max = 3): ProviderBrand[] {
-  const seen = new Set<ProviderBrand>();
-  const out: ProviderBrand[] = [];
-  for (const n of nodes) {
-    if (!seen.has(n.brand)) {
-      seen.add(n.brand);
-      out.push(n.brand);
-      if (out.length >= max) break;
-    }
-  }
-  return out;
 }
 
 export function RelationshipGraph({
@@ -425,12 +392,20 @@ export function RelationshipGraph({
   const canvasRef = useRef<HTMLDivElement>(null);
   const [canvasWidth, setCanvasWidth] = useState(380);
   const [deckExpanded, setDeckExpanded] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
 
   const nodes = getAllNodes();
   const edges = peerEdges.value;
   const pulses = beamPulses.value;
   const collapsed = graphCollapsed.value;
   const hovered = hoveredNodeId.value;
+  const activeCount = nodes.filter((n) => isActiveStatus(n.status)).length;
+
+  useEffect(() => {
+    if (collapsed || activeCount === 0) return;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [collapsed, activeCount]);
 
   useEffect(() => {
     if (collapsed) return;
@@ -451,29 +426,34 @@ export function RelationshipGraph({
     return () => observer.disconnect();
   }, [collapsed]);
 
-  const activeCount = nodes.filter((n) => isActiveStatus(n.status)).length;
   const agyReceivingBeam = pulses.some(
     (p) => p.kind === "beam_agy" || p.toTarget === "agy",
   );
-  const layout = computeGraphLayout(canvasWidth, nodes, agyReceivingBeam);
+  const hasVisiblePeer = edges.some((e) => e.kind !== "beam_agy");
+  const layout = computeGraphLayout(
+    canvasWidth,
+    nodes,
+    hasVisiblePeer,
+    agyReceivingBeam,
+    deckExpanded,
+  );
 
   useEffect(() => {
-    if (!layout.deck && deckExpanded) {
+    if (!layout.hasOverflow && deckExpanded) {
       setDeckExpanded(false);
     }
-  }, [layout.deck, deckExpanded]);
+  }, [layout.hasOverflow, deckExpanded]);
 
   const highlightedIds = new Set<string>();
-  let deckHighlighted = false;
+  const highlightedDecks = new Set<string>();
   if (hovered) {
     highlightedIds.add(hovered);
     const hoveredNode = nodes.find((n) => n.nodeId === hovered);
     if (hoveredNode?.parent.kind === "node") {
       highlightedIds.add(hoveredNode.parent.id);
     }
-    if (layout.archivedIdSet.has(hovered)) {
-      deckHighlighted = true;
-    }
+    const deck = layout.deckByNodeId.get(hovered);
+    if (deck) highlightedDecks.add(deck.key);
   }
 
   const visiblePeerEdges: Array<{
@@ -486,17 +466,21 @@ export function RelationshipGraph({
   for (const edge of edges) {
     if (edge.kind === "beam_agy") continue;
     const fromPos = layout.posById.get(edge.fromNodeId);
+    const fromDeck = layout.deckByNodeId.get(edge.fromNodeId);
     const toPos = layout.posById.get(edge.toNodeId);
+    const toDeck = layout.deckByNodeId.get(edge.toNodeId);
+
     const fromPt = fromPos
-      ? { x: fromPos.cx, y: fromPos.y + fromPos.height }
-      : layout.deck && layout.archivedIdSet.has(edge.fromNodeId)
-        ? { x: layout.deck.cx, y: layout.deck.y + layout.deck.height }
+      ? { x: fromPos.x + fromPos.width, y: fromPos.y + fromPos.height / 2 }
+      : fromDeck
+        ? { x: fromDeck.x + fromDeck.width, y: fromDeck.y + fromDeck.height / 2 }
         : null;
     const toPt = toPos
-      ? { x: toPos.cx, y: toPos.y + toPos.height }
-      : layout.deck && layout.archivedIdSet.has(edge.toNodeId)
-        ? { x: layout.deck.cx, y: layout.deck.y + layout.deck.height }
+      ? { x: toPos.x + toPos.width, y: toPos.y + toPos.height / 2 }
+      : toDeck
+        ? { x: toDeck.x + toDeck.width, y: toDeck.y + toDeck.height / 2 }
         : null;
+
     if (!fromPt || !toPt || (fromPt.x === toPt.x && fromPt.y === toPt.y)) {
       continue;
     }
@@ -518,33 +502,35 @@ export function RelationshipGraph({
   for (const pulse of pulses) {
     const srcNode = nodes.find((n) => n.nodeId === pulse.fromNodeId);
     const srcPos = layout.posById.get(pulse.fromNodeId);
-    const srcPt = srcPos
-      ? { x: srcPos.cx, y: srcPos.y }
-      : layout.deck && layout.archivedIdSet.has(pulse.fromNodeId)
-        ? { x: layout.deck.cx, y: layout.deck.y }
+    const srcDeck = layout.deckByNodeId.get(pulse.fromNodeId);
+    const srcLeft = srcPos
+      ? { x: srcPos.x, y: srcPos.y + srcPos.height / 2 }
+      : srcDeck
+        ? { x: srcDeck.x, y: srcDeck.y + srcDeck.height / 2 }
         : null;
-    if (!srcPt) continue;
+    if (!srcLeft) continue;
     const color = srcNode ? brandColorVar(srcNode.brand) : "var(--ring-primary)";
 
     if (pulse.kind === "beam_agy" || pulse.toTarget === "agy") {
-      const rawHub = layout.agyHub ?? layout.directHub ?? { x: layout.width / 2, y: HUB_Y };
+      const hubAnchor =
+        layout.agyHub?.rightAnchor ??
+        layout.directHub?.rightAnchor ?? { x: HUB_X + HUB_ZONE_W, y: layout.height / 2 };
       renderedPulses.push({
         pulse,
-        d: verticalBezier(srcPt, { x: rawHub.x, y: rawHub.y + HUB_H }),
+        d: horizontalBezier(srcLeft, hubAnchor),
         color,
         isReverseToAgy: true,
       });
     } else {
       const dstPos = layout.posById.get(pulse.toTarget);
       if (dstPos) {
-        const fromBottom = {
-          x: srcPos ? srcPos.cx : srcPt.x,
-          y: srcPos ? srcPos.y + srcPos.height : srcPt.y + ROW_H,
-        };
-        const toBottom = { x: dstPos.cx, y: dstPos.y + dstPos.height };
+        const fromRight = srcPos
+          ? { x: srcPos.x + srcPos.width, y: srcPos.y + srcPos.height / 2 }
+          : { x: srcDeck!.x + srcDeck!.width, y: srcDeck!.y + srcDeck!.height / 2 };
+        const toRight = { x: dstPos.x + dstPos.width, y: dstPos.y + dstPos.height / 2 };
         renderedPulses.push({
           pulse,
-          d: peerArcPath(fromBottom, toBottom, 8),
+          d: rightEdgePeerArc(fromRight, toRight, 14),
           color,
           isReverseToAgy: false,
         });
@@ -573,7 +559,7 @@ export function RelationshipGraph({
           ) : (
             <>
               <AntigravityHubIcon size={14} />
-              <span>Antigravity</span>
+              <span>AGY</span>
             </>
           )}
           <span class="rel-graph-expand-meta">
@@ -585,11 +571,27 @@ export function RelationshipGraph({
     );
   }
 
-  return (
-    <section
-      class="rel-graph"
-      aria-label="Agent relationship topology"
+  const renderHub = (hub: HubAnchor, label: string, isAgy: boolean) => (
+    <div
+      class={`rel-hub-anchor${isAgy ? " is-agy" : " is-direct"}`}
+      style={{
+        left: `${HUB_X}px`,
+        top: `${hub.badgeY}px`,
+        width: `${HUB_ZONE_W}px`,
+      }}
+      title={isAgy ? "Antigravity Primary Orchestrator" : "Pi standalone sessions"}
     >
+      <div
+        class={`rel-hub-badge${isAgy && agyReceivingBeam ? " is-receiving-beam" : ""}`}
+      >
+        {isAgy ? <AntigravityHubIcon size={18} /> : <DirectHubIcon size={18} />}
+      </div>
+      <span class="rel-hub-caption">{label}</span>
+    </div>
+  );
+
+  return (
+    <section class="rel-graph" aria-label="Agent relationship topology">
       <button
         type="button"
         class="rel-graph-collapse-btn"
@@ -615,27 +617,35 @@ export function RelationshipGraph({
           height={layout.height}
           aria-hidden="true"
         >
-          {layout.topNodes.map((pos) => {
+          {layout.cards.map((pos) => {
             const { node } = pos;
-            const rawOrigin =
-              node.parent.kind === "direct" && layout.directHub
-                ? layout.directHub
-                : layout.agyHub ?? layout.directHub ?? { x: layout.width / 2, y: HUB_Y };
-            const d = verticalBezier(
-              { x: rawOrigin.x, y: rawOrigin.y + HUB_H },
-              { x: pos.cx, y: pos.y },
-            );
+            let d = "";
+            if (pos.isChild && node.parent.kind === "node") {
+              const parentPos = layout.posById.get(node.parent.id);
+              if (!parentPos) return null;
+              d = childBranchPath(parentPos, pos);
+            } else {
+              const hub =
+                node.parent.kind === "direct" && layout.directHub
+                  ? layout.directHub
+                  : layout.agyHub ?? layout.directHub;
+              if (!hub) return null;
+              d = horizontalBezier(hub.rightAnchor, {
+                x: pos.x,
+                y: pos.y + pos.height / 2,
+              });
+            }
+
             const active = isActiveStatus(node.status);
             const isError = node.status === "error";
             const isAborted = node.status === "aborted";
             const isHi = highlightedIds.has(node.nodeId);
             const color = brandColorVar(node.brand);
-            const secondaryRow = pos.row > 0;
             const beamMode = resolveBeamMode(node);
 
             return (
               <g
-                key={`edge-top-${node.nodeId}`}
+                key={`edge-${node.nodeId}`}
                 class={active ? beamMode : undefined}
                 style={beamTimingVars(node.nodeId, color)}
               >
@@ -660,78 +670,40 @@ export function RelationshipGraph({
                 ) : (
                   <path
                     d={d}
-                    class={`graph-beam-resting${secondaryRow ? " is-secondary-row" : ""}${isHi ? " is-highlighted" : ""}`}
+                    class={`graph-beam-resting${pos.isChild ? " is-secondary-row" : ""}${isHi ? " is-highlighted" : ""}`}
                   />
                 )}
               </g>
             );
           })}
 
-          {layout.deck ? (
-            <g style={{ "--beam-color": "var(--ring-primary)" } as JSX.CSSProperties}>
-              <path
-                d={verticalBezier(
-                  (() => {
-                    const raw = layout.agyHub ?? layout.directHub ?? { x: layout.width / 2, y: HUB_Y };
-                    return { x: raw.x, y: raw.y + HUB_H };
-                  })(),
-                  {
-                    x: layout.deck.cx,
-                    y: layout.deck.y,
-                  },
-                )}
-                class={`graph-beam-resting graph-beam-deck${
-                  layout.deck.row > 0 ? " is-secondary-row" : ""
-                }${deckHighlighted || deckExpanded ? " is-highlighted" : ""}`}
-              />
-            </g>
-          ) : null}
-
-          {layout.childNodes.map((childPos) => {
-            const { node } = childPos;
-            if (node.parent.kind !== "node") return null;
-            const parentPos = layout.posById.get(node.parent.id);
-            if (!parentPos) return null;
-
-            const d = verticalBezier(
-              { x: parentPos.cx, y: parentPos.y + parentPos.height },
-              { x: childPos.cx, y: childPos.y },
-            );
-            const active = isActiveStatus(node.status);
-            const isError = node.status === "error";
-            const isAborted = node.status === "aborted";
-            const isHi = highlightedIds.has(node.nodeId);
-            const color = brandColorVar(node.brand);
-            const beamMode = resolveBeamMode(node);
-
+          {layout.decks.map((deck) => {
+            const hub =
+              deck.hubKind === "direct" && layout.directHub
+                ? layout.directHub
+                : layout.agyHub ?? layout.directHub;
+            if (!hub) return null;
+            const d = horizontalBezier(hub.rightAnchor, {
+              x: deck.x,
+              y: deck.y + deck.height / 2,
+            });
+            const color = brandColorVar(deck.leadBrand);
+            const isHi = highlightedDecks.has(deck.key);
             return (
               <g
-                key={`edge-child-${node.nodeId}`}
-                class={active ? beamMode : undefined}
-                style={beamTimingVars(node.nodeId, color)}
+                key={`edge-${deck.key}`}
+                class={deck.hasActive ? "is-beam-thinking" : undefined}
+                style={beamTimingVars(deck.key, color)}
               >
-                {active ? (
+                {deck.hasActive ? (
                   <>
                     <path d={d} class="graph-beam-active-base" />
                     <path d={d} pathLength={100} class="graph-beam-active" />
-                    {beamMode === "is-beam-streaming" ? (
-                      <path d={d} pathLength={100} class="graph-beam-active-secondary" />
-                    ) : null}
                   </>
-                ) : isError ? (
-                  <path
-                    d={d}
-                    class={`graph-beam-error${isHi ? " is-highlighted" : ""}`}
-                  />
-                ) : isAborted ? (
-                  <path
-                    d={d}
-                    class={`graph-beam-aborted${isHi ? " is-highlighted" : ""}`}
-                  />
                 ) : (
                   <path
                     d={d}
-                    class={`graph-beam-resting is-secondary-row${isHi ? " is-highlighted" : ""}`}
+                    class={`graph-beam-resting graph-beam-deck${isHi ? " is-highlighted" : ""}`}
                   />
                 )}
               </g>
@@ -739,7 +711,7 @@ export function RelationshipGraph({
           })}
 
           {visiblePeerEdges.map(({ edge, fromPt, toPt, isHighlighted }, idx) => {
-            const d = peerArcPath(fromPt, toPt, 6 + (idx % 2) * 6);
+            const d = rightEdgePeerArc(fromPt, toPt, 12 + (idx % 2) * 5);
             return (
               <g key={`peer-${edge.id}`}>
                 {edge.active ? (
@@ -777,57 +749,54 @@ export function RelationshipGraph({
           ))}
         </svg>
 
-        {/* Root Hub Pills */}
-        {layout.agyHub ? (
-          <div
-            class={`rel-hub rel-hub-agy${agyReceivingBeam ? " is-receiving-beam" : ""}`}
-            style={{
-              left: `${layout.agyHub.x}px`,
-              top: `${layout.agyHub.y}px`,
-            }}
-            title="Antigravity Primary Orchestrator"
-          >
-            <AntigravityHubIcon size={15} />
-            <span class="rel-hub-label">Antigravity</span>
-          </div>
-        ) : null}
+        {layout.agyHub ? renderHub(layout.agyHub, "AGY", true) : null}
+        {layout.directHub ? renderHub(layout.directHub, "pi", false) : null}
 
-        {layout.directHub ? (
-          <div
-            class="rel-hub rel-hub-direct"
-            style={{
-              left: `${layout.directHub.x}px`,
-              top: `${layout.directHub.y}px`,
-            }}
-            title="Pi standalone sessions"
-          >
-            <DirectHubIcon size={15} />
-            <span class="rel-hub-label">Pi</span>
-          </div>
-        ) : null}
-
-        {/* Adaptive Wrapping Capsule Nodes */}
-        {layout.topNodes.map((pos) => {
+        {layout.cards.map((pos) => {
           const { node } = pos;
           const active = isActiveStatus(node.status);
+          const isError = node.status === "error";
+          const isAborted = node.status === "aborted";
           const isHi = hovered === node.nodeId;
           const color = brandColorVar(node.brand);
+          const modeLabel = node.mode === "write" ? "WRITE" : "RO";
+          const timeLabel = active
+            ? formatDurationCompact((now - (node.startedAt ?? node.createdAt)) / 1000)
+            : formatRelativeTime(node.updatedAt, now);
+          const modelLabel = shortModelName(node.model);
+          const thinkingLabel =
+            node.thinking && node.thinking !== "off" ? node.thinking : null;
+
+          let tailText: string | null = null;
+          let tailClass = "";
+          if (active) {
+            tailText = compactLivePhase(node);
+            tailClass = " is-live";
+          } else if (isError) {
+            tailText = "Error";
+            tailClass = " is-err";
+          } else if (isAborted) {
+            tailText = "Aborted";
+            tailClass = " is-warn";
+          } else if (node.contextPct != null && Number.isFinite(node.contextPct)) {
+            tailText = `${Math.round(node.contextPct)}% ctx`;
+          }
 
           return (
             <button
               key={node.nodeId}
               type="button"
-              class={`rel-tile${active ? " is-active" : ""}${isHi ? " is-hovered" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
+              class={`rel-card${pos.isChild ? " is-child" : ""}${active ? " is-active" : ""}${isHi ? " is-hovered" : ""}${isError ? " is-error" : ""}${isAborted ? " is-aborted" : ""}`}
               style={
                 {
-                  left: `${pos.cx - pos.width / 2}px`,
+                  left: `${pos.x}px`,
                   top: `${pos.y}px`,
                   width: `${pos.width}px`,
                   height: `${pos.height}px`,
                   "--tile-brand": color,
                 } as JSX.CSSProperties
               }
-              title={`@${node.handle} · ${shortModelName(node.model)} (${node.status})`}
+              title={`@${node.handle} · ${modelLabel}${thinkingLabel ? `:${thinkingLabel}` : ""} (${node.status})`}
               onClick={() => onSelectNode(node.nodeId)}
               onMouseEnter={() => {
                 hoveredNodeId.value = node.nodeId;
@@ -838,135 +807,82 @@ export function RelationshipGraph({
                 }
               }}
             >
-              <BrandIcon brand={node.brand} size={15} />
-              <span class="rel-tile-handle">@{node.handle}</span>
-              <StatusLed
-                status={node.status}
-                activityKind={node.activity.kind}
-                size="sm"
-              />
+              <div class="rel-card-top">
+                <BrandIcon brand={node.brand} size={14} />
+                <span class="rel-card-handle">@{node.handle}</span>
+                <span
+                  class={`rel-card-mode${node.mode === "write" ? " is-write" : ""}`}
+                >
+                  {modeLabel}
+                </span>
+                <span class="rel-card-spacer" />
+                <span class="rel-card-time">{timeLabel}</span>
+                <StatusLed
+                  status={node.status}
+                  activityKind={node.activity.kind}
+                  size="sm"
+                />
+              </div>
+              <div class="rel-card-meta">
+                <span class="rel-card-model">{modelLabel}</span>
+                {thinkingLabel ? (
+                  <span class="rel-card-sep">· {thinkingLabel}</span>
+                ) : null}
+                {tailText ? (
+                  <span class={`rel-card-tail${tailClass}`}>· {tailText}</span>
+                ) : null}
+              </div>
             </button>
           );
         })}
 
-        {/* Stacked Card Deck */}
-        {layout.deck ? (
-          <button
-            key={DECK_ID}
-            type="button"
-            class={`rel-deck-tile${deckExpanded ? " is-expanded" : ""}${deckHighlighted ? " is-hovered" : ""}`}
-            style={{
-              left: `${layout.deck.cx - layout.deck.width / 2}px`,
-              top: `${layout.deck.y}px`,
-              width: `${layout.deck.width}px`,
-              height: `${layout.deck.height}px`,
-            }}
-            aria-expanded={deckExpanded}
-            title={`${layout.deck.nodes.length} older settled subagents — click to ${deckExpanded ? "collapse" : "expand"}`}
-            onClick={() => setDeckExpanded((prev) => !prev)}
-          >
-            <span class="rel-deck-brands">
-              {getDistinctBrands(layout.deck.nodes, 3).map((brand) => (
-                <span key={brand} class="rel-deck-brand-chip">
-                  <BrandIcon brand={brand} size={12} />
-                </span>
-              ))}
-            </span>
-            <span class="rel-deck-count">×{layout.deck.nodes.length}</span>
-          </button>
-        ) : null}
-
-        {/* Depth-1 Child Nodes */}
-        {layout.childNodes.map((pos) => {
-          const { node } = pos;
-          const active = isActiveStatus(node.status);
-          const isHi = hovered === node.nodeId;
-          const color = brandColorVar(node.brand);
-
+        {layout.decks.map((deck) => {
+          const isHi = highlightedDecks.has(deck.key);
+          const previewNodes = deck.nodes.slice(0, 5);
           return (
             <button
-              key={node.nodeId}
+              key={deck.key}
               type="button"
-              class={`rel-tile rel-tile-child${active ? " is-active" : ""}${isHi ? " is-hovered" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
-              style={
-                {
-                  left: `${pos.cx - pos.width / 2}px`,
-                  top: `${pos.y}px`,
-                  width: `${pos.width}px`,
-                  height: `${pos.height}px`,
-                  "--tile-brand": color,
-                } as JSX.CSSProperties
-              }
-              title={`@${node.handle} (child) · ${shortModelName(node.model)}`}
-              onClick={() => onSelectNode(node.nodeId)}
-              onMouseEnter={() => {
-                hoveredNodeId.value = node.nodeId;
+              class={`rel-deck-card${deck.hasActive ? " is-active" : ""}${isHi ? " is-hovered" : ""}`}
+              style={{
+                left: `${deck.x}px`,
+                top: `${deck.y}px`,
+                width: `${deck.width}px`,
+                height: `${deck.height}px`,
               }}
-              onMouseLeave={() => {
-                if (hoveredNodeId.peek() === node.nodeId) {
-                  hoveredNodeId.value = null;
-                }
-              }}
+              aria-expanded={false}
+              title={`Expand ${deck.nodes.length} stacked agents`}
+              onClick={() => setDeckExpanded(true)}
             >
-              <BrandIcon brand={node.brand} size={14} />
-              <span class="rel-tile-handle">@{node.handle}</span>
-              <StatusLed
-                status={node.status}
-                activityKind={node.activity.kind}
-                size="sm"
-              />
+              <span class="rel-deck-icons">
+                {previewNodes.map((n) => (
+                  <span key={n.nodeId} class="rel-deck-icon-chip" title={`@${n.handle}`}>
+                    <BrandIcon brand={n.brand} size={14} />
+                  </span>
+                ))}
+              </span>
+              <span class="rel-deck-count">+{deck.nodes.length}</span>
+              <span class="rel-deck-spacer" />
+              {deck.hasActive ? (
+                <StatusLed status="running" activityKind="thinking" size="sm" />
+              ) : null}
+              <ChevronIcon size={13} direction="down" className="rel-deck-chevron" />
             </button>
           );
         })}
       </div>
 
-      {layout.deck && deckExpanded ? (
-        <div class="rel-deck-tray" aria-label="Archived settled subagents">
-          <div class="rel-deck-tray-header">
-            <span>Archived settled ({layout.deck.nodes.length})</span>
-            <button
-              type="button"
-              class="rel-deck-tray-close"
-              onClick={() => setDeckExpanded(false)}
-            >
-              Fold
-            </button>
-          </div>
-          <div class="rel-deck-tray-grid">
-            {layout.deck.nodes.map((node) => {
-              const isHi = hovered === node.nodeId;
-              return (
-                <button
-                  key={node.nodeId}
-                  type="button"
-                  class={`rel-deck-mini-tile${isHi ? " is-hovered" : ""}`}
-                  style={
-                    {
-                      "--tile-brand": brandColorVar(node.brand),
-                    } as JSX.CSSProperties
-                  }
-                  title={`@${node.handle} · ${shortModelName(node.model)} (${node.status})`}
-                  onClick={() => onSelectNode(node.nodeId)}
-                  onMouseEnter={() => {
-                    hoveredNodeId.value = node.nodeId;
-                  }}
-                  onMouseLeave={() => {
-                    if (hoveredNodeId.peek() === node.nodeId) {
-                      hoveredNodeId.value = null;
-                    }
-                  }}
-                >
-                  <BrandIcon brand={node.brand} size={14} />
-                  <span class="rel-deck-mini-handle">@{node.handle}</span>
-                  <StatusLed
-                    status={node.status}
-                    activityKind={node.activity.kind}
-                    size="sm"
-                  />
-                </button>
-              );
-            })}
-          </div>
+      {deckExpanded && layout.hasOverflow ? (
+        <div class="rel-deck-collapse-row">
+          <button
+            type="button"
+            class="rel-deck-collapse-icon-btn"
+            aria-label="Collapse stacked agents"
+            title="Collapse stack"
+            onClick={() => setDeckExpanded(false)}
+          >
+            <ChevronIcon size={14} direction="up" />
+          </button>
         </div>
       ) : null}
     </section>

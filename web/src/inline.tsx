@@ -172,7 +172,7 @@ function InlineStepsApp() {
     let disposed = false;
     let cursor = 0;
 
-    const app = new App({ name: "Pi Slice Inline", version: "0.0.0" }, {});
+    const app = new App({ name: "Pi Slice Inline", version: "0.1.0" }, {});
     appRef.current = app;
 
     const applyHostCtx = (ctx: ReturnType<App["getHostContext"]>) => {
@@ -477,21 +477,13 @@ function InlineStepsApp() {
           />
         </button>
 
-        <div class="inline-bar-right">
-          {panelHint ? (
+        {panelHint ? (
+          <div class="inline-bar-right">
             <span class="inline-hint-pill" role="status">
               {panelHint}
             </span>
-          ) : null}
-          <button
-            type="button"
-            class="inline-open-panel-btn"
-            title="Jump to Pi Slice side pane"
-            onClick={() => openPanel()}
-          >
-            <span>Panel ↗</span>
-          </button>
-        </div>
+          </div>
+        ) : null}
       </div>
 
       {expanded && rows.length > 0 ? (

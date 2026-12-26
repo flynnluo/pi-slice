@@ -315,6 +315,7 @@ async fn handle_pi_open(runtime: &Arc<AppRuntime>, args: Value) -> ToolResult {
     };
 
     let structured = serde_json::to_value(&hint).unwrap_or_else(|_| json!({ "boardId": board.board_id }));
+    runtime.publish_boards_updated(Some(&board.board_id), Some(&board.title));
     ToolResult::ok_structured(msg, structured)
 }
 
@@ -448,6 +449,8 @@ async fn handle_pi_subagent(
         ));
     }
 
+    runtime.publish_boards_updated(Some(&board.board_id), Some(&board.title));
+
     let should_wait = req.wait.unwrap_or(true);
     let timeout_secs = req.timeout_seconds.unwrap_or(90);
 
@@ -555,6 +558,7 @@ async fn handle_pi_interact(
             if let Err(e) = runtime.pool.send_prompt(&node.node_id, msg, Vec::new()).await {
                 return ToolResult::error(e);
             }
+            runtime.publish_boards_updated(None, None);
             if req.wait.unwrap_or(true) {
                 let outcomes = runtime
                     .wait_nodes_with_progress(&[node.node_id.clone()], timeout_secs, ctx)
@@ -659,6 +663,7 @@ async fn handle_pi_interact(
                 Ok(n) => n,
                 Err(e) => return ToolResult::error(e),
             };
+            runtime.publish_boards_updated(None, None);
             let final_node = match runtime
                 .board
                 .update_node(&board.board_id, &node.node_id, |slot| {
@@ -683,6 +688,7 @@ async fn handle_pi_interact(
                         board_id: board.board_id.clone(),
                         node_id: node.node_id.clone(),
                     });
+                    runtime.publish_boards_updated(None, None);
                     ToolResult::ok_structured(
                         format!("Deleted @{} from board `{}`.", node.handle, board.board_id),
                         json!({
@@ -948,6 +954,7 @@ async fn handle_pi_query(runtime: &Arc<AppRuntime>, args: Value) -> ToolResult {
                 .await
             {
                 Ok((node, detail)) => {
+                    runtime.publish_boards_updated(None, None);
                     let verb = if pull_mode == PullMode::Fork {
                         "Forked"
                     } else {

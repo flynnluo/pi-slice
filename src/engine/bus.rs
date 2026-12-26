@@ -481,7 +481,9 @@ fn event_matches_board(event: &BoardEvent, filter_board_id: Option<&str>) -> boo
         | BoardEvent::QueueUpdated { board_id, .. }
         | BoardEvent::PeerEdgeUpsert { board_id, .. } => board_id == target,
         BoardEvent::BeamPulse { pulse } => pulse.board_id == target,
-        BoardEvent::CatalogUpdated { .. } | BoardEvent::FocusNode { .. } => true,
+        BoardEvent::CatalogUpdated { .. }
+        | BoardEvent::BoardsUpdated { .. }
+        | BoardEvent::FocusNode { .. } => true,
         BoardEvent::Notice { board_id, .. } => {
             board_id.is_none() || board_id.as_deref() == Some(target)
         }
@@ -673,6 +675,31 @@ mod tests {
         assert_eq!(resp.events.len(), 1);
         match &resp.events[0] {
             BoardEvent::Notice { message, .. } => assert_eq!(message, "wake"),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn boards_updated_is_delivered_across_different_board_filters() {
+        let hub = Arc::new(EventHub::with_config(32, Duration::ZERO));
+        hub.publish(BoardEvent::BoardsUpdated {
+            boards: vec![],
+            active_board_id: Some("board-paper".to_string()),
+            active_board_title: Some("Paper".to_string()),
+        });
+
+        let resp = hub.poll_events(Some("board-old"), 0, 0).await;
+        assert!(!resp.reset);
+        assert_eq!(resp.events.len(), 1);
+        match &resp.events[0] {
+            BoardEvent::BoardsUpdated {
+                active_board_id,
+                active_board_title,
+                ..
+            } => {
+                assert_eq!(active_board_id.as_deref(), Some("board-paper"));
+                assert_eq!(active_board_title.as_deref(), Some("Paper"));
+            }
             other => panic!("unexpected event: {other:?}"),
         }
     }

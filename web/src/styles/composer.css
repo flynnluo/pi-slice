@@ -4,28 +4,13 @@
    ========================================================================== */
 
 .cli-composer-wrap {
-  --c-bg-1: var(--bg-primary);
-  --c-bg-2: var(--bg-secondary);
-  --c-bg-3: var(--bg-tertiary);
-  --c-inv: var(--accent-solid);
-  --c-inv-fg: var(--accent-solid-fg);
-  --c-fg-1: var(--text-primary);
-  --c-fg-2: var(--text-secondary);
-  --c-fg-3: var(--text-tertiary);
-  --c-bd-1: var(--border-primary);
-  --c-bd-2: var(--border-secondary);
-  --c-err: var(--led-red);
-  --c-warn: var(--led-orange);
-  --c-ok: var(--led-green);
-  --c-sans: var(--font-ui);
-  --c-mono: var(--font-code);
 
   position: relative;
   flex: 0 0 auto;
   padding: 8px 12px 10px;
-  border-top: 1px solid var(--c-bd-2);
-  background: var(--c-bg-1);
-  font-family: var(--c-sans);
+  border-top: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+  font-family: var(--font-ui);
 }
 
 /* ---------- Image Attachment Chips ---------- */
@@ -43,10 +28,10 @@
   gap: 6px;
   padding: 3px 6px 3px 3px;
   border-radius: 6px;
-  border: 1px solid var(--c-bd-1);
-  background: var(--c-bg-2);
+  border: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
   font-size: 11px;
-  color: var(--c-fg-2);
+  color: var(--text-secondary);
 }
 
 .cli-att-thumb {
@@ -60,13 +45,13 @@
   border: 0;
   padding: 0 2px;
   background: transparent;
-  color: var(--c-fg-3);
+  color: var(--text-tertiary);
   cursor: pointer;
   font-size: 11px;
 }
 
 .cli-att-remove:hover {
-  color: var(--c-err);
+  color: var(--led-red);
 }
 
 /* ---------- Overview Draft Override Bar ---------- */
@@ -78,7 +63,7 @@
   gap: 6px;
   margin-bottom: 7px;
   font-size: 11px;
-  color: var(--c-fg-3);
+  color: var(--text-tertiary);
 }
 
 .cli-draft-capsule {
@@ -86,14 +71,14 @@
   align-items: center;
   height: 24px;
   border-radius: 999px;
-  border: 1px solid var(--c-bd-1);
-  background: var(--c-bg-2);
+  border: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
   overflow: hidden;
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .cli-draft-capsule:hover {
-  border-color: color-mix(in srgb, var(--accent-solid) 42%, var(--c-bd-1));
+  border-color: color-mix(in srgb, var(--accent-solid) 42%, var(--border-primary));
 }
 
 .cli-draft-capsule-main {
@@ -104,8 +89,8 @@
   padding: 0 6px 0 8px;
   border: 0;
   background: transparent;
-  color: var(--c-fg-1);
-  font-family: var(--c-mono);
+  color: var(--text-primary);
+  font-family: var(--font-code);
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
@@ -125,15 +110,15 @@
   height: 100%;
   padding: 0;
   border: 0;
-  border-left: 1px solid var(--c-bd-2);
+  border-left: 1px solid var(--border-secondary);
   background: transparent;
-  color: var(--c-fg-3);
+  color: var(--text-tertiary);
   cursor: pointer;
 }
 
 .cli-draft-capsule-clear:hover {
   background: var(--bg-danger);
-  color: var(--c-err);
+  color: var(--led-red);
 }
 
 /* ---------- Minimal Single-Line Optically Centered Input Shell ---------- */
@@ -145,8 +130,8 @@
   min-height: 40px;
   padding: 6px 6px 6px 13px;
   border-radius: 12px;
-  border: 1px solid var(--c-bd-1);
-  background: var(--c-bg-2);
+  border: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 
@@ -155,8 +140,8 @@
 }
 
 .cli-input-shell:focus-within {
-  border-color: color-mix(in srgb, var(--accent-solid) 48%, var(--c-bd-1));
-  background: var(--c-bg-1);
+  border-color: color-mix(in srgb, var(--accent-solid) 48%, var(--border-primary));
+  background: var(--bg-primary);
 }
 
 .cli-textarea {
@@ -169,7 +154,7 @@
   margin: 0;
   border: 0;
   background: transparent;
-  color: var(--c-fg-1);
+  color: var(--text-primary);
   font-family: inherit;
   font-size: 13px;
   line-height: 22px;
@@ -179,7 +164,7 @@
 }
 
 .cli-textarea::placeholder {
-  color: var(--c-fg-3);
+  color: var(--text-tertiary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -211,14 +196,14 @@
 }
 
 .cli-icon-submit:disabled {
-  background: var(--c-bg-3);
-  color: var(--c-fg-3);
+  background: var(--bg-tertiary);
+  color: var(--text-tertiary);
   opacity: 0.65;
   cursor: not-allowed;
 }
 
 .cli-icon-submit.is-stop {
-  background: var(--c-err);
+  background: var(--led-red);
   color: #ffffff;
   opacity: 1;
 }
@@ -232,8 +217,8 @@
   bottom: calc(100% + 6px);
   z-index: 45;
   border-radius: 12px;
-  border: 1px solid var(--c-bd-1);
-  background: color-mix(in srgb, var(--c-bg-1) 92%, transparent);
+  border: 1px solid var(--border-primary);
+  background: color-mix(in srgb, var(--bg-primary) 92%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.32);
@@ -257,16 +242,16 @@
   height: 22px;
   padding: 0 8px;
   border-radius: 5px;
-  border: 1px solid var(--c-bd-1);
-  background: var(--c-bg-2);
-  color: var(--c-fg-1);
+  border: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
 }
 
 .cli-mini-btn:hover {
-  background: var(--c-bg-3);
+  background: var(--bg-tertiary);
 }
 
 .cli-diff-scroll {
@@ -284,7 +269,7 @@
 .cli-help-title {
   font-size: 12px;
   font-weight: 600;
-  color: var(--c-fg-1);
+  color: var(--text-primary);
 }
 
 .cli-help-close {
@@ -297,14 +282,14 @@
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: var(--c-fg-3);
+  color: var(--text-tertiary);
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
 
 .cli-help-close:hover {
-  background: var(--c-bg-3);
-  color: var(--c-fg-1);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
 }
 
 .cli-help-grid {
@@ -312,17 +297,17 @@
   grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
   gap: 5px 10px;
   font-size: 11.5px;
-  color: var(--c-fg-2);
+  color: var(--text-secondary);
 }
 
 .cli-help-grid code,
 .cli-stats-grid code {
-  font-family: var(--c-mono);
+  font-family: var(--font-code);
   font-size: 11px;
   padding: 1px 4px;
   border-radius: 4px;
-  background: var(--c-bg-3);
-  color: var(--c-fg-1);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
 }
 
 .cli-stats-grid {
@@ -330,11 +315,11 @@
   grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
   gap: 6px 12px;
   font-size: 11.5px;
-  color: var(--c-fg-2);
+  color: var(--text-secondary);
 }
 
 .cli-stats-k {
-  color: var(--c-fg-3);
+  color: var(--text-tertiary);
   margin-right: 4px;
 }
 
@@ -354,11 +339,11 @@
   bottom: calc(100% + 6px);
   z-index: 40;
   border-radius: 12px;
-  border: 1px solid var(--c-bd-1);
-  background: color-mix(in srgb, var(--c-bg-1) 92%, transparent);
+  border: 1px solid var(--border-primary);
+  background: color-mix(in srgb, var(--bg-primary) 92%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  color: var(--c-fg-1);
+  color: var(--text-primary);
   box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.34);
   overflow: hidden;
   animation: cp-pop-in 120ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -381,8 +366,8 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
-  border-bottom: 1px solid var(--c-bd-2);
-  background: var(--c-bg-2);
+  border-bottom: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
 }
 
 .cp-title {
@@ -390,12 +375,12 @@
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--c-fg-2);
+  color: var(--text-secondary);
 }
 
 .cp-hint {
   font-size: 10px;
-  color: var(--c-fg-3);
+  color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -416,20 +401,20 @@
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--c-fg-3);
+  color: var(--text-tertiary);
 }
 
 .cp-empty {
   padding: 14px 10px;
   text-align: center;
   font-size: 12px;
-  color: var(--c-fg-3);
+  color: var(--text-tertiary);
 }
 
 .cp-dismiss-inline {
   border: 0;
   background: transparent;
-  color: var(--c-fg-1);
+  color: var(--text-primary);
   text-decoration: underline;
   cursor: pointer;
   font-size: inherit;
@@ -441,7 +426,7 @@
   border-radius: 7px;
   padding: 6px 9px;
   background: transparent;
-  color: var(--c-fg-1);
+  color: var(--text-primary);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -453,7 +438,7 @@
 }
 
 .cp-item.is-selected {
-  background: var(--c-bg-3);
+  background: var(--bg-tertiary);
 }
 
 .cp-cmd-left {
@@ -466,20 +451,20 @@
 }
 
 .cp-cmd-arg {
-  font-family: var(--c-mono);
+  font-family: var(--font-code);
   font-size: 11px;
   font-weight: 400;
-  color: var(--c-fg-3);
+  color: var(--text-tertiary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .cp-expand-row {
-  color: var(--c-fg-2);
+  color: var(--text-secondary);
   font-size: 11.5px;
   margin-top: 2px;
-  border-top: 1px solid var(--c-bd-2);
+  border-top: 1px solid var(--border-secondary);
   border-radius: 0 0 6px 6px;
 }
 
@@ -492,7 +477,7 @@
 
 .cp-cmd-usage,
 .cp-mention-handle {
-  font-family: var(--c-mono);
+  font-family: var(--font-code);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -503,7 +488,7 @@
   min-width: 0;
   text-align: right;
   font-size: 11.5px;
-  color: var(--c-fg-2);
+  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -531,9 +516,9 @@
 }
 
 .cp-model-provider {
-  font-family: var(--c-mono);
+  font-family: var(--font-code);
   font-size: 10.5px;
-  color: var(--c-fg-3);
+  color: var(--text-tertiary);
 }
 
 .cp-model-meta {
@@ -549,18 +534,18 @@
   border-radius: 4px;
   font-size: 10px;
   font-weight: 600;
-  background: var(--c-bg-2);
-  color: var(--c-fg-2);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
   flex-shrink: 0;
 }
 
 .cp-badge-accent {
-  color: var(--c-fg-1);
-  border: 1px solid var(--c-bd-1);
+  color: var(--text-primary);
+  border: 1px solid var(--border-primary);
 }
 
 .cp-ctx-badge {
-  font-family: var(--c-mono);
+  font-family: var(--font-code);
   font-weight: 500;
 }
 
@@ -571,30 +556,30 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--c-ok);
+  color: var(--led-green);
 }
 
 .cp-item-scoped.is-unscoped .cp-model-label {
-  color: var(--c-fg-2);
+  color: var(--text-secondary);
   font-weight: 500;
 }
 
 .cp-item-scoped.is-unscoped.is-selected .cp-model-label,
 .cp-item-scoped.is-unscoped:hover .cp-model-label {
-  color: var(--c-fg-1);
+  color: var(--text-primary);
 }
 
 .cp-tree-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--c-fg-3);
+  background: var(--text-tertiary);
   opacity: 0.45;
   flex-shrink: 0;
 }
 
 .cp-tree-dot.is-active {
-  background: var(--c-ok);
+  background: var(--led-green);
   opacity: 1;
 }
 
@@ -606,14 +591,14 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
-  border-top: 1px solid var(--c-bd-2);
-  background: var(--c-bg-2);
+  border-top: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
 }
 
 .cp-effort-label {
   font-size: 10.5px;
   font-weight: 600;
-  color: var(--c-fg-3);
+  color: var(--text-tertiary);
   flex-shrink: 0;
 }
 
@@ -629,16 +614,16 @@
   border-radius: 5px;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--c-fg-2);
-  font-family: var(--c-mono);
+  color: var(--text-secondary);
+  font-family: var(--font-code);
   font-size: 10.5px;
   cursor: pointer;
   transition: background-color 110ms ease, color 110ms ease;
 }
 
 .cp-effort-pill:hover {
-  background: var(--c-bg-3);
-  color: var(--c-fg-1);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
 }
 
 .cp-effort-pill.is-active {
@@ -654,14 +639,14 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
-  border-top: 1px solid var(--c-bd-2);
-  background: var(--c-bg-2);
-  color: var(--c-fg-2);
+  border-top: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
   font-size: 11px;
 }
 
 .cp-scoped-saved {
-  color: var(--c-ok);
+  color: var(--led-green);
   font-size: 11px;
   font-weight: 500;
 }

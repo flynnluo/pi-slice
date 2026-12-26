@@ -405,6 +405,12 @@ export type BoardEvent =
       models: ModelCatalogEntry[];
     }
   | {
+      type: "boards_updated";
+      boards: BoardListEntry[];
+      activeBoardId?: string | null;
+      activeBoardTitle?: string | null;
+    }
+  | {
       type: "focus_node";
       boardId: string;
       nodeId?: string | null;

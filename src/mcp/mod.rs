@@ -226,6 +226,7 @@ impl AppRuntime {
 
         let hooks = Arc::new(RuntimePoolHooks {
             board: Arc::clone(&board),
+            event_hub: Arc::clone(&event_hub),
             git_snapshots: Arc::clone(&git_snapshots),
             sessions_dir: sessions_dir.clone(),
         });
@@ -279,6 +280,19 @@ impl AppRuntime {
                     hub.publish(BoardEvent::CatalogUpdated { models });
                 }
             }
+        });
+    }
+
+    /// Broadcasts the latest global board list to every connected side-pane poller.
+    pub fn publish_boards_updated(
+        &self,
+        active_board_id: Option<&str>,
+        active_board_title: Option<&str>,
+    ) {
+        self.event_hub.publish(BoardEvent::BoardsUpdated {
+            boards: self.board.list_boards(),
+            active_board_id: active_board_id.map(ToString::to_string),
+            active_board_title: active_board_title.map(ToString::to_string),
         });
     }
 
@@ -340,6 +354,7 @@ impl AppRuntime {
         }
 
         self.set_active_board_hint(&snapshot.board_id);
+        self.publish_boards_updated(None, None);
         Ok(snapshot)
     }
 
@@ -588,6 +603,7 @@ impl AppRuntime {
             board_id: saved.board_id.clone(),
             node: saved.clone(),
         });
+        self.publish_boards_updated(None, None);
 
         for (edge, pulse) in relay_edges {
             if let Ok(saved_edge) = self.board.record_edge(&spec.board_id, edge) {
@@ -836,6 +852,7 @@ impl AppRuntime {
             board_id: board_id.to_string(),
             node: saved.clone(),
         });
+        self.publish_boards_updated(None, None);
 
         Ok((saved, detail))
     }
@@ -948,6 +965,7 @@ impl AppRuntime {
             board_id: board_id.to_string(),
             node: saved.clone(),
         });
+        self.publish_boards_updated(None, None);
 
         let detail = NodeDetailStream {
             node_id,
@@ -975,6 +993,7 @@ impl AppRuntime {
 
 struct RuntimePoolHooks {
     board: Arc<BoardManager>,
+    event_hub: Arc<EventHub>,
     git_snapshots: Arc<StdMutex<HashMap<String, BTreeMap<String, String>>>>,
     sessions_dir: PathBuf,
 }
@@ -995,6 +1014,7 @@ impl PoolHooks for RuntimePoolHooks {
         final_text: String,
     ) -> EngineBoxFuture<'_, Option<AgentNodeSummary>> {
         let board = Arc::clone(&self.board);
+        let event_hub = Arc::clone(&self.event_hub);
         let git_snapshots = Arc::clone(&self.git_snapshots);
         Box::pin(async move {
             let mut changed = false;
@@ -1031,16 +1051,22 @@ impl PoolHooks for RuntimePoolHooks {
                 }
             }
 
-            if !changed {
-                return None;
-            }
-
-            match board.update_node(&node.board_id, &node.node_id, |slot| {
-                *slot = node.clone();
-            }) {
-                Ok(updated) => Some(updated),
-                Err(_) => Some(node),
-            }
+            let result = if !changed {
+                None
+            } else {
+                match board.update_node(&node.board_id, &node.node_id, |slot| {
+                    *slot = node.clone();
+                }) {
+                    Ok(updated) => Some(updated),
+                    Err(_) => Some(node),
+                }
+            };
+            event_hub.publish(BoardEvent::BoardsUpdated {
+                boards: board.list_boards(),
+                active_board_id: None,
+                active_board_title: None,
+            });
+            result
         })
     }
 

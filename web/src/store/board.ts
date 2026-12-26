@@ -88,6 +88,11 @@ export const pendingFocusEvent = signal<{
   handle?: string | null;
   seq: number;
 } | null>(null);
+export const pendingAutoFollowBoard = signal<{
+  boardId: string;
+  title: string;
+  seq: number;
+} | null>(null);
 
 const nodeSignals = new Map<string, Signal<AgentNodeSummary | null>>();
 const pulseTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -580,6 +585,25 @@ function applySingleBoardEvent(event: BoardEvent): void {
     }
     case "catalog_updated": {
       modelsCatalog.value = event.models;
+      return;
+    }
+    case "boards_updated": {
+      boardsList.value = event.boards;
+      if (event.activeBoardId && event.activeBoardId !== currentBoardId) {
+        const label = event.activeBoardTitle || event.activeBoardId;
+        const hasLocalRunning = peekAllNodes().some((n) =>
+          isActiveStatus(n.status),
+        );
+        if (!currentBoardId || !hasLocalRunning) {
+          pendingAutoFollowBoard.value = {
+            boardId: event.activeBoardId,
+            title: label,
+            seq: Date.now(),
+          };
+        } else {
+          showToast("info", `Dispatched on ${label}`);
+        }
+      }
       return;
     }
     case "focus_node": {

@@ -43,6 +43,7 @@ import {
   markNodesRecentlyBeamed,
   modelsCatalog,
   openNodeDetail,
+  pendingAutoFollowBoard,
   pendingFocusEvent,
   piCommands,
   removeNodeSummary,
@@ -601,6 +602,16 @@ function App() {
     }
     backToOverview();
   }, [focusEv?.seq]);
+
+  // Smart Auto-Follow when AGY dispatches on another board while current board is idle/empty
+  const autoFollowEv = pendingAutoFollowBoard.value;
+  useEffect(() => {
+    if (!autoFollowEv) return;
+    pendingAutoFollowBoard.value = null;
+    if (autoFollowEv.boardId === boardMeta.peek()?.boardId) return;
+    void bootstrapBoard(autoFollowEv.boardId);
+    showToast("info", `Switched to ${autoFollowEv.title}`);
+  }, [autoFollowEv?.seq, bootstrapBoard]);
 
   const handlePruneEmptyBoards = useCallback(() => {
     const currentId = boardMeta.peek()?.boardId;

@@ -657,6 +657,13 @@ pub enum BoardEvent {
     CatalogUpdated {
         models: Vec<ModelCatalogEntry>,
     },
+    BoardsUpdated {
+        boards: Vec<BoardListEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_board_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_board_title: Option<String>,
+    },
     FocusNode {
         board_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
