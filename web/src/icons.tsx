@@ -184,9 +184,15 @@ export function PiMark({ size = 16, className }: IconProps): JSX.Element {
   );
 }
 
-/** Vivid 4-color Antigravity smooth arch ribbon root emblem */
+/** Official Google Antigravity multicolor glowing arch emblem (compact clipPath gradients) */
 export function AntigravityHubIcon({ size = 16, className }: IconProps): JSX.Element {
-  const gradId = useSvgId("agy-r");
+  const clipId = useSvgId("agy-c");
+  const gGreen = useSvgId("agy-g");
+  const gYellow = useSvgId("agy-y");
+  const gRed = useSvgId("agy-r");
+  const gBlue = useSvgId("agy-b");
+  const archPath =
+    "M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z";
   return (
     <svg
       viewBox="0 0 24 24"
@@ -197,17 +203,34 @@ export function AntigravityHubIcon({ size = 16, className }: IconProps): JSX.Ele
       aria-hidden="true"
     >
       <defs>
-        <linearGradient id={gradId} x1="2" y1="20" x2="22" y2="5" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#EA4335" />
-          <stop offset="34%" stop-color="#FBBC05" />
-          <stop offset="68%" stop-color="#34A853" />
-          <stop offset="100%" stop-color="#4285F4" />
-        </linearGradient>
+        <clipPath id={clipId}>
+          <path d={archPath} />
+        </clipPath>
+        <radialGradient id={gGreen} cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#00B95C" />
+          <stop offset="100%" stop-color="#00B95C" stop-opacity="0" />
+        </radialGradient>
+        <radialGradient id={gYellow} cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#FFE432" />
+          <stop offset="45%" stop-color="#FBBC04" stop-opacity="0.85" />
+          <stop offset="100%" stop-color="#FBBC04" stop-opacity="0" />
+        </radialGradient>
+        <radialGradient id={gRed} cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#FC413D" />
+          <stop offset="100%" stop-color="#FC413D" stop-opacity="0" />
+        </radialGradient>
+        <radialGradient id={gBlue} cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#749BFF" />
+          <stop offset="100%" stop-color="#749BFF" stop-opacity="0" />
+        </radialGradient>
       </defs>
-      <path
-        d="M4.2 19.6C7.1 19.6 8.3 5.2 12 5.2C15.7 5.2 16.9 19.6 19.8 19.6C21.1 19.6 21.5 18 20.6 16.2C18.3 11.4 16.1 2.8 12 2.8C7.9 2.8 5.7 11.4 3.4 16.2C2.5 18 2.9 19.6 4.2 19.6Z"
-        fill={`url(#${gradId})`}
-      />
+      <path d={archPath} fill="#3186FF" />
+      <g clip-path={`url(#${clipId})`}>
+        <circle cx="3" cy="10" r="10" fill={`url(#${gGreen})`} />
+        <circle cx="9" cy="3" r="9.5" fill={`url(#${gYellow})`} />
+        <circle cx="19" cy="6" r="10" fill={`url(#${gRed})`} />
+        <circle cx="21" cy="14" r="7.5" fill={`url(#${gBlue})`} />
+      </g>
     </svg>
   );
 }

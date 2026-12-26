@@ -240,7 +240,7 @@ export function SubagentCard({
           ) : null}
 
           <span class={`card-pill card-pill-mode is-${node.mode}`}>
-            {node.mode === "readonly" ? "RO" : "WRITE"}
+            {node.mode === "readonly" ? "Read Only" : "Write"}
           </span>
         </div>
 

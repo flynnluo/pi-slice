@@ -1197,7 +1197,7 @@ export function DetailView({
             )}
 
             <span class={`dv-badge dv-badge-mode is-${node.mode}`}>
-              {node.mode === "readonly" ? "RO" : "WRITE"}
+              {node.mode === "readonly" ? "Read Only" : "Write"}
             </span>
 
             {node.worktree && (

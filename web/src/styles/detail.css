@@ -340,6 +340,12 @@
   white-space: nowrap;
 }
 
+.dv-badge-mode {
+  font-family: var(--font-ui);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
 .dv-badge-mode.is-write {
   color: var(--led-orange);
   background: var(--bg-warning);

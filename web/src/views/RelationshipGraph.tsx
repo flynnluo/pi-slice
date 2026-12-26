@@ -160,9 +160,13 @@ function compactLivePhase(node: AgentNodeSummary): string {
   if (kind === "bash") return "Running shell…";
   if (kind === "peer") return "Syncing peer…";
   if (kind === "tool") {
-    const cleaned = (node.activity.summary || "").replace(/`/g, "").replace(/\s+/g, " ").trim();
+    const cleaned = (node.activity.summary || "")
+      .replace(/`/g, "")
+      .replace(/^calling\s+/i, "")
+      .replace(/\s+/g, " ")
+      .trim();
     if (!cleaned) return "Running tool…";
-    return cleaned.length > 22 ? `${cleaned.slice(0, 21)}…` : cleaned;
+    return cleaned.length > 26 ? `${cleaned.slice(0, 25)}…` : cleaned;
   }
   return "Thinking…";
 }
@@ -175,13 +179,14 @@ function splitSubtreeSlots(
     const aAct = isActiveStatus(a.status) ? 1 : 0;
     const bAct = isActiveStatus(b.status) ? 1 : 0;
     if (aAct !== bAct) return bAct - aAct;
-    return b.updatedAt - a.updatedAt;
+    if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+    return a.handle.localeCompare(b.handle);
   });
 
   const overflow = sorted.length > MAX_COLLAPSED_SLOTS;
   if (expanded || !overflow) {
     return {
-      visible: sorted.sort((a, b) => a.createdAt - b.createdAt),
+      visible: sorted,
       stacked: [],
       overflow,
     };
@@ -426,6 +431,19 @@ export function RelationshipGraph({
     return () => observer.disconnect();
   }, [collapsed]);
 
+  const agyActiveNode = nodes.find(
+    (n) => n.parent.kind !== "direct" && isActiveStatus(n.status),
+  );
+  const directActiveNode = nodes.find(
+    (n) => n.parent.kind === "direct" && isActiveStatus(n.status),
+  );
+  const agyHasActive = Boolean(agyActiveNode);
+  const directHasActive = Boolean(directActiveNode);
+  const agyEmitColor = agyActiveNode ? brandColorVar(agyActiveNode.brand) : "#3186FF";
+  const directEmitColor = directActiveNode
+    ? brandColorVar(directActiveNode.brand)
+    : "#4D9ABF";
+
   const agyReceivingBeam = pulses.some(
     (p) => p.kind === "beam_agy" || p.toTarget === "agy",
   );
@@ -554,7 +572,7 @@ export function RelationshipGraph({
           {directOnly ? (
             <>
               <DirectHubIcon size={14} />
-              <span>pi</span>
+              <span>Pi</span>
             </>
           ) : (
             <>
@@ -571,20 +589,35 @@ export function RelationshipGraph({
     );
   }
 
-  const renderHub = (hub: HubAnchor, label: string, isAgy: boolean) => (
+  const renderHub = (
+    hub: HubAnchor,
+    label: string,
+    isAgy: boolean,
+    isActive: boolean,
+    emitColor: string,
+  ) => (
     <div
       class={`rel-hub-anchor${isAgy ? " is-agy" : " is-direct"}`}
-      style={{
-        left: `${HUB_X}px`,
-        top: `${hub.badgeY}px`,
-        width: `${HUB_ZONE_W}px`,
-      }}
-      title={isAgy ? "Antigravity Primary Orchestrator" : "Pi standalone sessions"}
+      style={
+        {
+          left: `${HUB_X}px`,
+          top: `${hub.badgeY}px`,
+          width: `${HUB_ZONE_W}px`,
+          "--hub-emit-color": emitColor,
+        } as JSX.CSSProperties
+      }
+      title={isAgy ? "AGY Primary Orchestrator" : "Pi standalone sessions"}
     >
       <div
-        class={`rel-hub-badge${isAgy && agyReceivingBeam ? " is-receiving-beam" : ""}`}
+        class={`rel-hub-badge${isActive ? " is-emitting" : ""}${isAgy && agyReceivingBeam ? " is-receiving-beam" : ""}`}
       >
-        {isAgy ? <AntigravityHubIcon size={18} /> : <DirectHubIcon size={18} />}
+        {isActive ? (
+          <>
+            <span class="rel-hub-sonar is-ring-1" aria-hidden="true" />
+            <span class="rel-hub-sonar is-ring-2" aria-hidden="true" />
+          </>
+        ) : null}
+        {isAgy ? <AntigravityHubIcon size={19} /> : <DirectHubIcon size={19} />}
       </div>
       <span class="rel-hub-caption">{label}</span>
     </div>
@@ -749,8 +782,12 @@ export function RelationshipGraph({
           ))}
         </svg>
 
-        {layout.agyHub ? renderHub(layout.agyHub, "AGY", true) : null}
-        {layout.directHub ? renderHub(layout.directHub, "pi", false) : null}
+        {layout.agyHub
+          ? renderHub(layout.agyHub, "AGY", true, agyHasActive, agyEmitColor)
+          : null}
+        {layout.directHub
+          ? renderHub(layout.directHub, "Pi", false, directHasActive, directEmitColor)
+          : null}
 
         {layout.cards.map((pos) => {
           const { node } = pos;
@@ -759,7 +796,7 @@ export function RelationshipGraph({
           const isAborted = node.status === "aborted";
           const isHi = hovered === node.nodeId;
           const color = brandColorVar(node.brand);
-          const modeLabel = node.mode === "write" ? "WRITE" : "RO";
+          const modeLabel = node.mode === "write" ? "Write" : "Read Only";
           const timeLabel = active
             ? formatDurationCompact((now - (node.startedAt ?? node.createdAt)) / 1000)
             : formatRelativeTime(node.updatedAt, now);

@@ -215,7 +215,7 @@ export function OverviewView({
             {hasBothGroups ? (
               <div class="subagent-groups">
                 <section class="subagent-list" aria-label="Antigravity subagents">
-                  <div class="ov-section-label">Antigravity</div>
+                  <div class="ov-section-label">AGY</div>
                   {agyIds.map(renderCard)}
                 </section>
                 <section class="subagent-list" aria-label="Pi sessions">
