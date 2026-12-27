@@ -234,11 +234,11 @@ export function SubagentCard({
           <span class={`card-timer${active ? " is-live" : ""}`}>
             {active
               ? formatElapsed(node.startedAt ?? node.createdAt, now)
-              : formatRelativeAge(node.updatedAt, now)}
+              : formatRelativeAge(node.finishedAt ?? node.updatedAt, now)}
           </span>
 
           <div
-            class={`card-actions${active || justBeamed ? " is-pinned" : ""}`}
+            class={`card-actions${active ? " is-active-only" : ""}${justBeamed ? " is-beamed-pin" : ""}${forkOpen ? " is-menu-open" : ""}`}
           >
             {canDockToAgy ? (
               <button

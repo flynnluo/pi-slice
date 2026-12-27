@@ -113,6 +113,7 @@ export interface AgentNodeSummary {
   interventions: string[];
   contextFrom: string[];
   startedAt: number | null;
+  finishedAt?: number | null;
   createdAt: number;
   updatedAt: number;
   tokenTotal: number;
@@ -167,6 +168,7 @@ export interface BoardNodePreview {
   activityKind: string;
   activitySummary?: string;
   startedAt?: number | null;
+  finishedAt?: number | null;
   contextPct?: number | null;
   decodeTps?: number | null;
   updatedAt: number;

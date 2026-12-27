@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { CloseIcon, ProviderIcon, SendArrowIcon, StopIcon } from "../icons";
+import { CloseIcon, ComposerStopIcon, ProviderIcon, SendArrowIcon } from "../icons";
 import { authState } from "../store/board";
 import type {
   AgentNodeSummary,
@@ -2882,7 +2882,7 @@ export function CliComposer({
           title={showStopButton ? "Stop (Enter)" : "Send (Enter)"}
           onClick={() => void submitInput()}
         >
-          {showStopButton ? <StopIcon size={14} /> : <SendArrowIcon size={16} />}
+          {showStopButton ? <ComposerStopIcon size={16} /> : <SendArrowIcon size={16} />}
         </button>
       </div>
       </div>

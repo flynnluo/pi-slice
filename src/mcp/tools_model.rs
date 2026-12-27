@@ -57,7 +57,7 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "pi_subagent",
             "title": "Dispatch Pi Subagents",
-            "description": "Spawn 1 to 6 multi-provider pi subagents in parallel on the conversation's board. Defaults to role='reviewer' (readonly, high thinking) and wait=true (90s with 15s progress heartbeats). Set isolated=true for parallel write workers editing overlapping files.",
+            "description": "Spawn 1 to 6 multi-provider pi subagents in parallel on the conversation's board. Defaults to role='reviewer' (readonly, high thinking) and wait=true (240s default timeout). Set isolated=true for parallel write workers editing overlapping files.",
             "_meta": {
                 "ui": {
                     "resourceUri": INLINE_RESOURCE_URI,
@@ -106,17 +106,20 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "timeout_seconds": {
                         "type": "number",
-                        "description": "Wait timeout in seconds (defaults to 90)."
+                        "description": "Wait timeout in seconds (defaults to 240)."
                     }
                 }
             }
         }),
         json!({
             "name": "pi_interact",
-            "title": "Interact with Pi Subagent",
+            "title": "Interact",
             "description": "Send a follow-up turn (auto-waking hibernated nodes), steer a running subagent, queue a follow-up, abort an active run, or delete a subagent node from the board.",
             "_meta": {
-                "ui": { "visibility": ["model"] }
+                "ui": {
+                    "resourceUri": INLINE_RESOURCE_URI,
+                    "visibility": ["model"]
+                }
             },
             "inputSchema": {
                 "type": "object",
@@ -127,13 +130,13 @@ pub fn tool_definitions() -> Vec<Value> {
                     "action": { "type": "string", "enum": ["send", "steer", "follow_up", "abort", "delete"] },
                     "message": { "type": "string", "description": "Required for send, steer, and follow_up." },
                     "wait": { "type": "boolean", "description": "Wait for settlement (defaults to true for send, false for steer/follow_up)." },
-                    "timeout_seconds": { "type": "number", "description": "Wait timeout in seconds (defaults to 90)." }
+                    "timeout_seconds": { "type": "number", "description": "Wait timeout in seconds (defaults to 240)." }
                 }
             }
         }),
         json!({
             "name": "pi_wait",
-            "title": "Wait for Pi Subagents",
+            "title": "Wait",
             "description": "Wait for specified subagents (or all currently running subagents on the board) to settle and return concise English summaries.",
             "annotations": {
                 "readOnlyHint": true,
@@ -156,7 +159,7 @@ pub fn tool_definitions() -> Vec<Value> {
                         "items": { "type": "string" },
                         "description": "Optional @handles or node_ids to wait on (defaults to all active nodes)."
                     },
-                    "timeout_seconds": { "type": "number", "description": "Wait timeout in seconds (defaults to 90)." }
+                    "timeout_seconds": { "type": "number", "description": "Wait timeout in seconds (defaults to 240)." }
                 }
             }
         }),
@@ -452,7 +455,7 @@ async fn handle_pi_subagent(
     runtime.publish_boards_updated(Some(&board.board_id), Some(&board.title));
 
     let should_wait = req.wait.unwrap_or(true);
-    let timeout_secs = req.timeout_seconds.unwrap_or(90);
+    let timeout_secs = req.timeout_seconds.unwrap_or(240);
 
     if !should_wait {
         let pairs: Vec<_> = spawned_nodes
@@ -466,6 +469,7 @@ async fn handle_pi_subagent(
         return ToolResult::ok_structured(
             text,
             json!({
+                "tool": "pi_subagent",
                 "boardId": board.board_id,
                 "waited": false,
                 "nodes": spawned_nodes,
@@ -499,6 +503,7 @@ async fn handle_pi_subagent(
     ToolResult::ok_structured(
         text,
         json!({
+            "tool": "pi_subagent",
             "boardId": board.board_id,
             "waited": true,
             "nodes": settled_nodes,
@@ -546,7 +551,7 @@ async fn handle_pi_interact(
     };
 
     let action = req.action.trim().to_ascii_lowercase();
-    let timeout_secs = req.timeout_seconds.unwrap_or(90);
+    let timeout_secs = req.timeout_seconds.unwrap_or(240);
 
     match action.as_str() {
         "send" => {
@@ -572,7 +577,13 @@ async fn handle_pi_interact(
                     );
                     return ToolResult::ok_structured(
                         text,
-                        json!({ "boardId": board.board_id, "node": outcome.node }),
+                        json!({
+                            "tool": "pi_interact",
+                            "action": "send",
+                            "boardId": board.board_id,
+                            "node": outcome.node,
+                            "nodes": [outcome.node],
+                        }),
                     );
                 }
             }
@@ -582,7 +593,13 @@ async fn handle_pi_interact(
                 .unwrap_or(node);
             ToolResult::ok_structured(
                 format!("Sent message to @{} (running asynchronously).", updated.handle),
-                json!({ "boardId": board.board_id, "node": updated }),
+                json!({
+                    "tool": "pi_interact",
+                    "action": "send",
+                    "boardId": board.board_id,
+                    "node": updated,
+                    "nodes": [updated],
+                }),
             )
         }
         "steer" => {
@@ -617,13 +634,31 @@ async fn handle_pi_interact(
                     );
                     return ToolResult::ok_structured(
                         text,
-                        json!({ "boardId": board.board_id, "node": outcome.node }),
+                        json!({
+                            "tool": "pi_interact",
+                            "action": "steer",
+                            "boardId": board.board_id,
+                            "node": outcome.node,
+                            "nodes": [outcome.node],
+                        }),
                     );
                 }
             }
+            let cur = runtime
+                .board
+                .resolve_node(&board.board_id, &node.node_id)
+                .unwrap_or(node.clone());
             ToolResult::ok_structured(
                 format!("Steered @{}.", node.handle),
-                json!({ "boardId": board.board_id, "nodeId": node.node_id, "handle": node.handle }),
+                json!({
+                    "tool": "pi_interact",
+                    "action": "steer",
+                    "boardId": board.board_id,
+                    "nodeId": node.node_id,
+                    "handle": node.handle,
+                    "node": cur,
+                    "nodes": [cur],
+                }),
             )
         }
         "follow_up" => {
@@ -648,13 +683,31 @@ async fn handle_pi_interact(
                     );
                     return ToolResult::ok_structured(
                         text,
-                        json!({ "boardId": board.board_id, "node": outcome.node }),
+                        json!({
+                            "tool": "pi_interact",
+                            "action": "follow_up",
+                            "boardId": board.board_id,
+                            "node": outcome.node,
+                            "nodes": [outcome.node],
+                        }),
                     );
                 }
             }
+            let cur = runtime
+                .board
+                .resolve_node(&board.board_id, &node.node_id)
+                .unwrap_or(node.clone());
             ToolResult::ok_structured(
                 format!("Queued follow-up message for @{}.", node.handle),
-                json!({ "boardId": board.board_id, "nodeId": node.node_id, "handle": node.handle }),
+                json!({
+                    "tool": "pi_interact",
+                    "action": "follow_up",
+                    "boardId": board.board_id,
+                    "nodeId": node.node_id,
+                    "handle": node.handle,
+                    "node": cur,
+                    "nodes": [cur],
+                }),
             )
         }
         "abort" => {
@@ -677,7 +730,13 @@ async fn handle_pi_interact(
             };
             ToolResult::ok_structured(
                 format!("Aborted @{}.", final_node.handle),
-                json!({ "boardId": board.board_id, "node": final_node }),
+                json!({
+                    "tool": "pi_interact",
+                    "action": "abort",
+                    "boardId": board.board_id,
+                    "node": final_node,
+                    "nodes": [final_node],
+                }),
             )
         }
         "delete" => {
@@ -692,6 +751,8 @@ async fn handle_pi_interact(
                     ToolResult::ok_structured(
                         format!("Deleted @{} from board `{}`.", node.handle, board.board_id),
                         json!({
+                            "tool": "pi_interact",
+                            "action": "delete",
                             "boardId": board.board_id,
                             "deletedNodeId": node.node_id,
                             "deletedHandle": node.handle,
@@ -762,11 +823,15 @@ async fn handle_pi_wait(
                 board.board_id,
                 format::format_board_summary(&board)
             ),
-            json!({ "boardId": board.board_id, "nodes": board.nodes }),
+            json!({
+                "tool": "pi_wait",
+                "boardId": board.board_id,
+                "nodes": board.nodes,
+            }),
         );
     }
 
-    let timeout_secs = req.timeout_seconds.unwrap_or(90);
+    let timeout_secs = req.timeout_seconds.unwrap_or(240);
     let outcomes = runtime
         .wait_nodes_with_progress(&target_ids, timeout_secs, ctx)
         .await;
@@ -783,7 +848,14 @@ async fn handle_pi_wait(
         .collect();
     let text = format::format_subagent_batch(&board.board_id, &pairs, true);
     let nodes: Vec<_> = outcomes.iter().map(|o| &o.node).collect();
-    ToolResult::ok_structured(text, json!({ "boardId": board.board_id, "nodes": nodes }))
+    ToolResult::ok_structured(
+        text,
+        json!({
+            "tool": "pi_wait",
+            "boardId": board.board_id,
+            "nodes": nodes,
+        }),
+    )
 }
 
 #[derive(Debug, Deserialize)]

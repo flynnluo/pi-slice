@@ -80,7 +80,9 @@ interface HubAnchor {
   kind: "agy" | "direct";
   badgeX: number;
   badgeY: number;
+  badgeSize: number;
   rightAnchor: Point;
+  bottomAnchor: Point;
 }
 
 interface GraphLayout {
@@ -115,7 +117,6 @@ interface HubMilestone {
 interface HubMotionState {
   haloOn: boolean;
   macroMode: "idle" | "thinking" | "streaming";
-  driftSeq: number;
   milestone: HubMilestone | null;
 }
 
@@ -184,7 +185,6 @@ function useHubMotion(
         ? "streaming"
         : "thinking",
   );
-  const [driftSeq, setDriftSeq] = useState(0);
   const [milestone, setMilestone] = useState<HubMilestone | null>(null);
   const [closingHold, setClosingHold] = useState(false);
 
@@ -225,32 +225,7 @@ function useHubMotion(
     return () => window.clearTimeout(timer);
   }, [targetMacro, macroMode]);
 
-  // Layer 2b: Variable-interval organic wide diffusion while active
-  useEffect(() => {
-    if (!enabled || macroMode === "idle") return;
-    let cancelled = false;
-    let timerId: number | null = null;
-
-    const scheduleNext = (initial: boolean) => {
-      if (cancelled) return;
-      const [minMs, maxMs] =
-        macroMode === "streaming" ? [3800, 6000] : [4800, 7600];
-      const delay = initial
-        ? 1400 + Math.random() * 1400
-        : minMs + Math.random() * (maxMs - minMs);
-      timerId = window.setTimeout(() => {
-        if (cancelled) return;
-        setDriftSeq((v) => v + 1);
-        scheduleNext(false);
-      }, delay);
-    };
-
-    scheduleNext(true);
-    return () => {
-      cancelled = true;
-      if (timerId !== null) window.clearTimeout(timerId);
-    };
-  }, [enabled, macroMode]);
+  // Layer 2b: Dual pre-feathered GPU radiation rings run purely in CSS with irrational-ratio periods.
 
   // Layer 3: Key-milestone afterglow & variable-speed diffusion (wake / done / abort / error)
   useEffect(() => {
@@ -326,7 +301,6 @@ function useHubMotion(
   return {
     haloOn: enabled && (rhythm.activeCount > 0 || closingHold),
     macroMode,
-    driftSeq,
     milestone,
   };
 }
@@ -334,15 +308,15 @@ function useHubMotion(
 function beamCycleForMode(beamMode?: string): string {
   switch (beamMode) {
     case "is-beam-streaming":
-      return "1.25s";
+      return "4.0s";
     case "is-beam-tool":
-      return "1.35s";
+      return "4.4s";
     case "is-beam-thinking":
-      return "1.70s";
+      return "5.4s";
     case "is-beam-spawning":
-      return "1.85s";
+      return "6.0s";
     default:
-      return "1.60s";
+      return "5.2s";
   }
 }
 
@@ -357,8 +331,8 @@ function beamTimingVars(
     hash = Math.imul(hash, 16777619);
   }
   const u = Math.abs(hash);
-  const durFactor = 0.9 + (u % 21) / 100;
-  const delaySec = -((u % 15) * 0.1).toFixed(2);
+  const durFactor = 0.92 + (u % 19) / 100;
+  const delaySec = -((u % 28) * 0.16).toFixed(2);
   return {
     "--beam-color": color,
     "--beam-cycle": beamCycleForMode(beamMode),
@@ -462,6 +436,113 @@ function splitSubtreeSlots(
   };
 }
 
+function treeElbowPath(
+  trunkX: number,
+  startY: number,
+  targetX: number,
+  targetY: number,
+  radius = 9,
+): string {
+  const dy = Math.max(0, targetY - startY);
+  const dx = Math.max(0, targetX - trunkX);
+  const r = Math.min(radius, dy, dx);
+  if (r < 1) {
+    return `M ${trunkX.toFixed(1)} ${startY.toFixed(1)} L ${trunkX.toFixed(1)} ${targetY.toFixed(1)} L ${targetX.toFixed(1)} ${targetY.toFixed(1)}`;
+  }
+  return `M ${trunkX.toFixed(1)} ${startY.toFixed(1)} L ${trunkX.toFixed(1)} ${(targetY - r).toFixed(1)} Q ${trunkX.toFixed(1)} ${targetY.toFixed(1)} ${(trunkX + r).toFixed(1)} ${targetY.toFixed(1)} L ${targetX.toFixed(1)} ${targetY.toFixed(1)}`;
+}
+
+function layoutSubtreeTree(
+  kind: "agy" | "direct",
+  startY: number,
+  canvasWidth: number,
+  rightMargin: number,
+  candidates: AgentNodeSummary[],
+  childrenByParent: Map<string, AgentNodeSummary[]>,
+  expanded: boolean,
+  posById: Map<string, PositionedCard>,
+  deckByNodeId: Map<string, DeckSlot>,
+  outCards: PositionedCard[],
+  outDecks: DeckSlot[],
+): { hub: HubAnchor; bottomY: number; overflow: boolean } {
+  const TREE_HUB_X = 12;
+  const TREE_HUB_SIZE = 34;
+  const TRUNK_X = TREE_HUB_X + TREE_HUB_SIZE / 2; // 29px
+  const TREE_CARD_X = 46;
+  const TREE_CHILD_INDENT = 14;
+  const cardW = Math.max(176, canvasWidth - TREE_CARD_X - rightMargin);
+  const { visible, stacked, overflow } = splitSubtreeSlots(candidates, expanded);
+
+  const hub: HubAnchor = {
+    kind,
+    badgeX: TREE_HUB_X,
+    badgeY: startY,
+    badgeSize: TREE_HUB_SIZE,
+    rightAnchor: { x: TREE_HUB_X + TREE_HUB_SIZE, y: startY + TREE_HUB_SIZE / 2 },
+    bottomAnchor: { x: TRUNK_X, y: startY + TREE_HUB_SIZE },
+  };
+
+  let y = startY + TREE_HUB_SIZE + 10;
+  for (const node of visible) {
+    const card: PositionedCard = {
+      node,
+      x: TREE_CARD_X,
+      y,
+      width: cardW,
+      height: CARD_H,
+      isChild: false,
+    };
+    outCards.push(card);
+    posById.set(node.nodeId, card);
+    y += CARD_H;
+
+    const kids = childrenByParent.get(node.nodeId);
+    if (kids && kids.length > 0) {
+      const sortedKids = [...kids].sort((a, b) => a.createdAt - b.createdAt);
+      for (const kid of sortedKids) {
+        y += CHILD_GAP;
+        const kidCard: PositionedCard = {
+          node: kid,
+          x: TREE_CARD_X + TREE_CHILD_INDENT,
+          y,
+          width: Math.max(150, cardW - TREE_CHILD_INDENT),
+          height: CHILD_H,
+          isChild: true,
+        };
+        outCards.push(kidCard);
+        posById.set(kid.nodeId, kidCard);
+        y += CHILD_H;
+      }
+    }
+
+    y += CARD_GAP;
+  }
+
+  if (stacked.length > 0) {
+    const hasActive = stacked.some((n) => isActiveStatus(n.status));
+    const lead = stacked.find((n) => isActiveStatus(n.status)) ?? stacked[0];
+    const deck: DeckSlot = {
+      key: `${DECK_ID}-${kind}`,
+      hubKind: kind,
+      nodes: stacked,
+      x: TREE_CARD_X,
+      y,
+      width: cardW,
+      height: DECK_H,
+      hasActive,
+      leadBrand: lead.brand,
+    };
+    outDecks.push(deck);
+    for (const s of stacked) {
+      deckByNodeId.set(s.nodeId, deck);
+    }
+    y += DECK_H + 8 + CARD_GAP;
+  }
+
+  const bottomY = visible.length > 0 || stacked.length > 0 ? y - CARD_GAP : startY + TREE_HUB_SIZE + 4;
+  return { hub, bottomY, overflow };
+}
+
 function layoutSubtreeLR(
   kind: "agy" | "direct",
   startY: number,
@@ -551,9 +632,14 @@ function layoutSubtreeLR(
       kind,
       badgeX: HUB_X + (HUB_ZONE_W - HUB_BADGE) / 2,
       badgeY,
+      badgeSize: HUB_BADGE,
       rightAnchor: {
         x: HUB_X + (HUB_ZONE_W + HUB_BADGE) / 2,
         y: badgeY + HUB_BADGE / 2,
+      },
+      bottomAnchor: {
+        x: HUB_X + HUB_ZONE_W / 2,
+        y: badgeY + HUB_BADGE,
       },
     },
     bottomY,
@@ -568,6 +654,7 @@ function computeGraphLayout(
   agyReceivingBeam: boolean,
   deckExpanded: boolean,
   domain: "all" | "agy" | "direct",
+  compact: boolean,
   foldedDomains?: { agy?: boolean; direct?: boolean },
 ): GraphLayout {
   const width = Math.max(260, Math.round(canvasWidth));
@@ -611,37 +698,65 @@ function computeGraphLayout(
   let hasOverflow = false;
 
   if (hasAgyRoot || (domain === "all" && !hasDirectRoot)) {
-    const res = layoutSubtreeLR(
-      "agy",
-      cursorY,
-      cardW,
-      foldedDomains?.agy ? [] : agyCandidates,
-      childrenByParent,
-      deckExpanded,
-      posById,
-      deckByNodeId,
-      cards,
-      decks,
-    );
+    const res = compact
+      ? layoutSubtreeTree(
+          "agy",
+          cursorY,
+          width,
+          rightMargin,
+          foldedDomains?.agy ? [] : agyCandidates,
+          childrenByParent,
+          deckExpanded,
+          posById,
+          deckByNodeId,
+          cards,
+          decks,
+        )
+      : layoutSubtreeLR(
+          "agy",
+          cursorY,
+          cardW,
+          foldedDomains?.agy ? [] : agyCandidates,
+          childrenByParent,
+          deckExpanded,
+          posById,
+          deckByNodeId,
+          cards,
+          decks,
+        );
     agyHub = res.hub;
     cursorY = res.bottomY;
     hasOverflow = hasOverflow || res.overflow;
   }
 
   if (hasDirectRoot) {
-    if (agyHub) cursorY += TREE_GAP_Y;
-    const res = layoutSubtreeLR(
-      "direct",
-      cursorY,
-      cardW,
-      foldedDomains?.direct ? [] : directCandidates,
-      childrenByParent,
-      deckExpanded,
-      posById,
-      deckByNodeId,
-      cards,
-      decks,
-    );
+    if (agyHub) cursorY += compact ? 18 : TREE_GAP_Y;
+    const res = compact
+      ? layoutSubtreeTree(
+          "direct",
+          cursorY,
+          width,
+          rightMargin,
+          foldedDomains?.direct ? [] : directCandidates,
+          childrenByParent,
+          deckExpanded,
+          posById,
+          deckByNodeId,
+          cards,
+          decks,
+        )
+      : layoutSubtreeLR(
+          "direct",
+          cursorY,
+          cardW,
+          foldedDomains?.direct ? [] : directCandidates,
+          childrenByParent,
+          deckExpanded,
+          posById,
+          deckByNodeId,
+          cards,
+          decks,
+        );
     directHub = res.hub;
     cursorY = res.bottomY;
     hasOverflow = hasOverflow || res.overflow;
@@ -809,8 +924,18 @@ export function RelationshipGraph({
     agyReceivingBeam,
     deckExpanded,
     domain,
+    compact,
     foldedDomains,
   );
+
+  // Keep selected node scrolled into view inside the compact master-detail rail
+  useEffect(() => {
+    if (!compact || !selectedNodeId) return;
+    const el = canvasRef.current?.querySelector<HTMLElement>(".rel-card.is-selected");
+    if (el) {
+      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [compact, selectedNodeId]);
 
   useEffect(() => {
     if (!layout.hasOverflow && deckExpanded) {
@@ -958,6 +1083,7 @@ export function RelationshipGraph({
     const ms = motion.milestone;
     const badgeClasses = [
       "rel-hub-badge",
+      compact ? "is-compact" : "",
       motion.haloOn ? "is-halo-on" : "",
       motion.macroMode === "streaming" && !isFolded ? "is-tempo-streaming" : "",
       isActive && !isFolded ? "is-emitting" : "",
@@ -971,17 +1097,16 @@ export function RelationshipGraph({
     const inner = (
       <>
         <span class="rel-hub-halo" aria-hidden="true" />
+        {isActive && !isFolded ? (
+          <>
+            <span class="rel-hub-wave rel-hub-wave-a" aria-hidden="true" />
+            <span class="rel-hub-wave rel-hub-wave-b" aria-hidden="true" />
+          </>
+        ) : null}
         {ms && !isFolded ? (
           <span
             key={`ag-${ms.seq}`}
             class={`rel-hub-afterglow is-ms-${ms.kind}`}
-            aria-hidden="true"
-          />
-        ) : null}
-        {motion.driftSeq > 0 && isActive && !isFolded ? (
-          <span
-            key={`dr-${motion.driftSeq}`}
-            class="rel-hub-drift"
             aria-hidden="true"
           />
         ) : null}
@@ -995,19 +1120,23 @@ export function RelationshipGraph({
         <span class="rel-hub-core" aria-hidden="true" />
         <span class="rel-hub-rim" aria-hidden="true" />
         <span class="rel-hub-icon">
-          {isAgy ? <AntigravityHubIcon size={24} /> : <DirectHubIcon size={24} />}
+          {isAgy ? (
+            <AntigravityHubIcon size={compact ? 20 : 24} />
+          ) : (
+            <DirectHubIcon size={compact ? 20 : 24} />
+          )}
         </span>
       </>
     );
 
     return (
       <div
-        class={`rel-hub-anchor${isAgy ? " is-agy" : " is-direct"}${isFolded ? " is-folded" : ""}`}
+        class={`rel-hub-anchor${isAgy ? " is-agy" : " is-direct"}${compact ? " is-tree-hub" : ""}${isFolded ? " is-folded" : ""}`}
         style={
           {
-            left: `${HUB_X}px`,
+            left: `${compact ? hub.badgeX : HUB_X}px`,
             top: `${hub.badgeY}px`,
-            width: `${HUB_ZONE_W}px`,
+            width: `${compact ? hub.badgeSize : HUB_ZONE_W}px`,
           } as JSX.CSSProperties
         }
         title={
@@ -1036,6 +1165,75 @@ export function RelationshipGraph({
       </div>
     );
   };
+
+  const activeComets: Array<{
+    key: string;
+    d: string;
+    beamMode: string;
+    vars: JSX.CSSProperties;
+  }> = [];
+
+  const cardPaths = layout.cards.map((pos) => {
+    const { node } = pos;
+    let d = "";
+    if (pos.isChild && node.parent.kind === "node") {
+      const parentPos = layout.posById.get(node.parent.id);
+      if (!parentPos) return null;
+      d = compact
+        ? treeElbowPath(parentPos.x + 8, parentPos.y + parentPos.height, pos.x, pos.y + pos.height / 2, 7)
+        : childBranchPath(parentPos, pos);
+    } else {
+      const hub =
+        node.parent.kind === "direct" && layout.directHub
+          ? layout.directHub
+          : layout.agyHub ?? layout.directHub;
+      if (!hub) return null;
+      d = compact
+        ? treeElbowPath(hub.bottomAnchor.x, hub.bottomAnchor.y, pos.x, pos.y + pos.height / 2, 9)
+        : horizontalBezier(hub.rightAnchor, {
+            x: pos.x,
+            y: pos.y + pos.height / 2,
+          });
+    }
+    const active = isActiveStatus(node.status);
+    const color = statusOpticColor(node.status, node.activity.kind);
+    const beamMode = resolveBeamMode(node);
+    const vars = beamTimingVars(node.nodeId, color, beamMode);
+    if (active) {
+      activeComets.push({
+        key: `comet-${node.nodeId}`,
+        d,
+        beamMode,
+        vars,
+      });
+    }
+    return { pos, node, d, active, vars };
+  });
+
+  const deckPaths = layout.decks.map((deck) => {
+    const hub =
+      deck.hubKind === "direct" && layout.directHub
+        ? layout.directHub
+        : layout.agyHub ?? layout.directHub;
+    if (!hub) return null;
+    const d = compact
+      ? treeElbowPath(hub.bottomAnchor.x, hub.bottomAnchor.y, deck.x, deck.y + deck.height / 2, 9)
+      : horizontalBezier(hub.rightAnchor, {
+          x: deck.x,
+          y: deck.y + deck.height / 2,
+        });
+    const color = brandColorVar(deck.leadBrand);
+    const vars = beamTimingVars(deck.key, color, "is-beam-thinking");
+    if (deck.hasActive) {
+      activeComets.push({
+        key: `comet-${deck.key}`,
+        d,
+        beamMode: "is-beam-thinking",
+        vars,
+      });
+    }
+    return { deck, d, vars };
+  });
 
   return (
     <section
@@ -1069,50 +1267,19 @@ export function RelationshipGraph({
           height={layout.height}
           aria-hidden="true"
         >
-          {layout.cards.map((pos) => {
-            const { node } = pos;
-            let d = "";
-            if (pos.isChild && node.parent.kind === "node") {
-              const parentPos = layout.posById.get(node.parent.id);
-              if (!parentPos) return null;
-              d = childBranchPath(parentPos, pos);
-            } else {
-              const hub =
-                node.parent.kind === "direct" && layout.directHub
-                  ? layout.directHub
-                  : layout.agyHub ?? layout.directHub;
-              if (!hub) return null;
-              d = horizontalBezier(hub.rightAnchor, {
-                x: pos.x,
-                y: pos.y + pos.height / 2,
-              });
-            }
-
-            const active = isActiveStatus(node.status);
+          {cardPaths.map((entry) => {
+            if (!entry) return null;
+            const { pos, node, d, active, vars } = entry;
             const isError = node.status === "error";
             const isAborted = node.status === "aborted";
             const isHi = highlightedIds.has(node.nodeId);
-            const color = statusOpticColor(node.status, node.activity.kind);
-            const beamMode = resolveBeamMode(node);
 
             return (
-              <g
-                key={`edge-${node.nodeId}`}
-                class={active ? beamMode : undefined}
-                style={beamTimingVars(node.nodeId, color, beamMode)}
-              >
+              <g key={`edge-${node.nodeId}`} style={vars}>
                 {active ? (
                   <>
                     <path d={d} class="graph-beam-glow-track" />
                     <path d={d} class="graph-beam-active-base" />
-                    <path d={d} pathLength={100} class="graph-beam-active" />
-                    <path d={d} pathLength={100} class="graph-beam-particle-a" />
-                    {beamMode === "is-beam-streaming" ? (
-                      <path d={d} pathLength={100} class="graph-beam-particle-b" />
-                    ) : null}
-                    {beamMode === "is-beam-tool" ? (
-                      <path d={d} pathLength={100} class="graph-beam-tool-return" />
-                    ) : null}
                   </>
                 ) : isError ? (
                   <path
@@ -1134,29 +1301,14 @@ export function RelationshipGraph({
             );
           })}
 
-          {layout.decks.map((deck) => {
-            const hub =
-              deck.hubKind === "direct" && layout.directHub
-                ? layout.directHub
-                : layout.agyHub ?? layout.directHub;
-            if (!hub) return null;
-            const d = horizontalBezier(hub.rightAnchor, {
-              x: deck.x,
-              y: deck.y + deck.height / 2,
-            });
-            const color = brandColorVar(deck.leadBrand);
+          {deckPaths.map((entry) => {
+            if (!entry) return null;
+            const { deck, d, vars } = entry;
             const isHi = highlightedDecks.has(deck.key);
             return (
-              <g
-                key={`edge-${deck.key}`}
-                class={deck.hasActive ? "is-beam-thinking" : undefined}
-                style={beamTimingVars(deck.key, color)}
-              >
+              <g key={`edge-${deck.key}`} style={vars}>
                 {deck.hasActive ? (
-                  <>
-                    <path d={d} class="graph-beam-active-base" />
-                    <path d={d} pathLength={100} class="graph-beam-active" />
-                  </>
+                  <path d={d} class="graph-beam-active-base" />
                 ) : (
                   <path
                     d={d}
@@ -1172,11 +1324,7 @@ export function RelationshipGraph({
             return (
               <g key={`peer-${edge.id}`}>
                 {edge.active ? (
-                  <>
-                    <path d={d} class="graph-beam-peer-active-base" />
-                    <path d={d} class="graph-beam-peer-active" />
-                    <path d={d} class="graph-beam-peer-active-rev" />
-                  </>
+                  <path d={d} class="graph-beam-peer-active-base" />
                 ) : (
                   <path
                     d={d}
@@ -1206,6 +1354,86 @@ export function RelationshipGraph({
           ))}
         </svg>
 
+        {activeComets.length > 0 || visiblePeerEdges.some((e) => e.edge.active) ? (
+          <div class="rel-beam-layer" aria-hidden="true">
+            {activeComets.map((c) => {
+              const showP2 =
+                c.beamMode === "is-beam-thinking" ||
+                c.beamMode === "is-beam-tool" ||
+                c.beamMode === "is-beam-streaming";
+              const showP3 = c.beamMode === "is-beam-streaming";
+              return (
+                <>
+                  <span
+                    key={c.key}
+                    class="rel-beam-comet is-p1"
+                    style={
+                      {
+                        ...c.vars,
+                        offsetPath: `path("${c.d}")`,
+                      } as JSX.CSSProperties
+                    }
+                  />
+                  {showP2 ? (
+                    <span
+                      key={`${c.key}-p2`}
+                      class="rel-beam-comet is-p2"
+                      style={
+                        {
+                          ...c.vars,
+                          offsetPath: `path("${c.d}")`,
+                        } as JSX.CSSProperties
+                      }
+                    />
+                  ) : null}
+                  {showP3 ? (
+                    <span
+                      key={`${c.key}-p3`}
+                      class="rel-beam-comet is-p3"
+                      style={
+                        {
+                          ...c.vars,
+                          offsetPath: `path("${c.d}")`,
+                        } as JSX.CSSProperties
+                      }
+                    />
+                  ) : null}
+                  {c.beamMode === "is-beam-tool" ? (
+                    <span
+                      key={`${c.key}-ret`}
+                      class="rel-beam-comet-return"
+                      style={
+                        {
+                          ...c.vars,
+                          offsetPath: `path("${c.d}")`,
+                        } as JSX.CSSProperties
+                      }
+                    />
+                  ) : null}
+                </>
+              );
+            })}
+            {visiblePeerEdges.map(({ edge, fromPt, toPt }, idx) => {
+              if (!edge.active) return null;
+              const d = rightEdgePeerArc(fromPt, toPt, 12 + (idx % 2) * 5);
+              return (
+                <>
+                  <span
+                    key={`peer-c-fwd-${edge.id}`}
+                    class="rel-peer-comet-fwd"
+                    style={{ offsetPath: `path("${d}")` } as JSX.CSSProperties}
+                  />
+                  <span
+                    key={`peer-c-rev-${edge.id}`}
+                    class="rel-peer-comet-rev"
+                    style={{ offsetPath: `path("${d}")` } as JSX.CSSProperties}
+                  />
+                </>
+              );
+            })}
+          </div>
+        ) : null}
+
         {layout.agyHub
           ? renderHub(layout.agyHub, "AGY", true, agyRhythm, agyMotion)
           : null}
@@ -1227,7 +1455,7 @@ export function RelationshipGraph({
           const modeLabel = node.mode === "write" ? "Write" : "Read Only";
           const timeLabel = active
             ? formatDurationCompact((now - (node.startedAt ?? node.createdAt)) / 1000)
-            : formatRelativeTime(node.updatedAt, now);
+            : formatRelativeTime(node.finishedAt ?? node.updatedAt, now);
           const modelLabel = shortModelName(node.model);
           const thinkingLabel =
             node.thinking && node.thinking !== "off" ? node.thinking : null;
@@ -1289,11 +1517,12 @@ export function RelationshipGraph({
               }}
             >
               {active ? (
-                <span class="rel-card-optics" aria-hidden="true">
-                  <span class="rel-card-glass-wash" />
-                  <span class="rel-card-impact-ripple" />
-                  <span class="rel-card-impact-point" />
-                </span>
+                <>
+                  <span class="rel-card-optics" aria-hidden="true">
+                    <span class="rel-card-port-whisper" />
+                  </span>
+                  <span class="rel-card-rim-breath" aria-hidden="true" />
+                </>
               ) : null}
               {ms ? (
                 <span

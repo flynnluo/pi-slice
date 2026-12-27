@@ -279,17 +279,38 @@
   transition: opacity var(--dur-fast) ease;
 }
 
-.card-actions.is-pinned {
+.card-actions.is-active-only,
+.card-actions.is-beamed-pin,
+.card-actions.is-menu-open {
   position: static;
   opacity: 1;
   pointer-events: auto;
 }
 
+.subagent-card:not(:hover):not(:focus-within) .card-actions.is-active-only:not(.is-menu-open) > *:not(.card-stop-btn) {
+  display: none;
+}
+
+.subagent-card:not(:hover):not(:focus-within) .card-actions.is-active-only.is-beamed-pin:not(.is-menu-open) > .card-beam-btn {
+  display: inline-flex;
+}
+
+.subagent-card:not(:hover):not(:focus-within) .card-actions.is-beamed-pin:not(.is-active-only):not(.is-menu-open) > *:not(.card-beam-btn) {
+  display: none;
+}
+
 .subagent-card:hover .card-actions,
-.subagent-card:focus-within .card-actions {
+.subagent-card:focus-within .card-actions,
+.card-actions.is-menu-open {
   opacity: 1;
   pointer-events: auto;
   position: static;
+}
+
+.subagent-card:hover .card-actions > *,
+.subagent-card:focus-within .card-actions > *,
+.card-actions.is-menu-open > * {
+  display: inline-flex;
 }
 
 .subagent-card:hover .card-timer:not(.is-live),
@@ -433,11 +454,11 @@
   align-items: center;
   gap: 6px;
   min-height: 24px;
-  padding: 4px 9px;
+  padding: 5px 10px;
   margin-left: 28px;
   border-radius: 7px;
-  background: color-mix(in srgb, var(--bg-primary) 72%, transparent);
-  border: 1px solid var(--border-secondary);
+  background: color-mix(in srgb, var(--text-primary) 4.5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-secondary) 68%, transparent);
   overflow: hidden;
 }
 

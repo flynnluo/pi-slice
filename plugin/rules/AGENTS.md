@@ -28,7 +28,7 @@ Rules for parallel execution:
 ## Tool Summary
 
 - `pi_open`: Open or focus the conversation's Pi Slice board in the side pane (`readOnlyHint: true`).
-- `pi_subagent`: Spawn 1..=6 subagents (`wait: true` by default with `timeout_seconds: 90`).
+- `pi_subagent`: Spawn 1..=6 subagents (`wait: true` by default with `timeout_seconds: 240`).
 - `pi_interact`: Send a follow-up turn (`send`), steer a running subagent (`steer`), queue next turn (`follow_up`), stop (`abort`), or remove (`delete`) an existing `@handle` or `node_id`.
 - `pi_wait`: Wait for specified `targets` (or all running subagents on the board) to settle and return concise summaries.
 - `pi_query`: Query `board` status, `inspect` a target's full transcript/diff, list available local `models`, browse `history`, or `pull_session` (`fork` or `adopt`) into the current board.

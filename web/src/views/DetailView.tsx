@@ -183,11 +183,179 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+const READONLY_SEARCH_TOOLS = new Set([
+  "read",
+  "grep",
+  "find",
+  "ls",
+  "glob",
+  "list",
+  "search",
+  "cat",
+  "head",
+  "tail",
+  "rg",
+  "fd",
+]);
+
+function isReadonlySearchTool(toolName: string): boolean {
+  return READONLY_SEARCH_TOOLS.has(toolName.trim().toLowerCase());
+}
+
+function formatRelativeToolPath(
+  raw: string,
+  cwd: string,
+): { dir: string; base: string } | null {
+  const cleaned = raw.trim();
+  if (!cleaned || cleaned.includes("\n")) return null;
+  const normRaw = cleaned.replace(/\\/g, "/");
+  const normCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  let rel = normRaw;
+  if (normCwd && (normRaw === normCwd || normRaw.startsWith(`${normCwd}/`))) {
+    rel = normRaw.slice(normCwd.length).replace(/^\/+/, "");
+  }
+  const slash = rel.lastIndexOf("/");
+  if (slash < 0) {
+    return { dir: "", base: rel };
+  }
+  return { dir: rel.slice(0, slash + 1), base: rel.slice(slash + 1) };
+}
+
+function formatBurstSummary(tools: Array<{ block: ToolCallBlock; index: number }>): string {
+  const counts = new Map<string, number>();
+  let totalMs = 0;
+  for (const { block } of tools) {
+    const k = block.toolName.trim().toLowerCase();
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+    if (block.durationMs != null && block.durationMs > 0) {
+      totalMs += block.durationMs;
+    }
+  }
+  const dur = totalMs > 0 ? ` · ${formatDuration(totalMs)}` : "";
+  if (counts.size === 1) {
+    const [[name, count]] = Array.from(counts.entries());
+    const label =
+      name === "read"
+        ? `Read ${count} files`
+        : name === "grep" || name === "rg"
+          ? `Searched ${count} times`
+          : name === "find" || name === "glob" || name === "fd"
+            ? `Found ${count} paths`
+            : `${name} ×${count}`;
+    return `${label}${dur}`;
+  }
+  const parts = Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([k, v]) => `${v} ${k}`)
+    .join(", ");
+  return `Explored ${tools.length} steps (${parts})${dur}`;
+}
+
+type ToolSegment =
+  | { kind: "single"; block: ToolCallBlock; index: number }
+  | { kind: "burst"; tools: Array<{ block: ToolCallBlock; index: number }> };
+
+function splitToolSegments(tools: Array<{ block: ToolCallBlock; index: number }>): ToolSegment[] {
+  const out: ToolSegment[] = [];
+  let i = 0;
+  while (i < tools.length) {
+    const entry = tools[i];
+    const hasDiff = Boolean(
+      entry.block.diff &&
+        (entry.block.diff.unified ||
+          entry.block.diff.before != null ||
+          entry.block.diff.after != null),
+    );
+    const collapsible =
+      isReadonlySearchTool(entry.block.toolName) &&
+      entry.block.status !== "running" &&
+      !entry.block.isError &&
+      !hasDiff;
+    if (!collapsible) {
+      out.push({ kind: "single", ...entry });
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j < tools.length) {
+      const cand = tools[j];
+      const candDiff = Boolean(
+        cand.block.diff &&
+          (cand.block.diff.unified ||
+            cand.block.diff.before != null ||
+            cand.block.diff.after != null),
+      );
+      if (
+        !isReadonlySearchTool(cand.block.toolName) ||
+        cand.block.status === "running" ||
+        cand.block.isError ||
+        candDiff
+      ) {
+        break;
+      }
+      j += 1;
+    }
+    if (j - i >= 3) {
+      out.push({ kind: "burst", tools: tools.slice(i, j) });
+    } else {
+      for (let k = i; k < j; k += 1) {
+        out.push({ kind: "single", ...tools[k] });
+      }
+    }
+    i = j;
+  }
+  return out;
+}
+
+function ToolBurstRow({
+  tools,
+  cwd,
+  onOpenFile,
+}: {
+  tools: Array<{ block: ToolCallBlock; index: number }>;
+  cwd: string;
+  onOpenFile: (fileRef: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div class={`dv-tool-burst${open ? " is-open" : ""}`}>
+      <button
+        type="button"
+        class="dv-tool-burst-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span class="dv-tool-dot is-done" aria-hidden="true" />
+        <span class="dv-tool-burst-label">{formatBurstSummary(tools)}</span>
+        <span class="dv-tool-spacer" />
+        <span class="dv-tool-chevron" aria-hidden="true">
+          {open ? "▾" : "▸"}
+        </span>
+      </button>
+      {open ? (
+        <div class="dv-tool-burst-body">
+          {tools.map(({ block, index }) => (
+            <ToolCallCard
+              key={block.toolCallId || `tc-${index}`}
+              block={block}
+              cwd={cwd}
+              onOpenFile={onOpenFile}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function ToolCallCard({
   block,
+  cwd,
   onOpenFile,
 }: {
   block: ToolCallBlock;
+  cwd: string;
   onOpenFile: (fileRef: string) => void;
 }) {
   const hasDiff = Boolean(
@@ -197,7 +365,10 @@ function ToolCallCard({
         block.diff.after != null),
   );
   const [expanded, setExpanded] = useState(hasDiff || block.isError);
+  const [showErrorArgs, setShowErrorArgs] = useState(false);
   const summary = summarizeToolArgs(block.toolName, block.args, block.filePath);
+  const isPathLike = Boolean(block.filePath) || (summary.includes("/") && !summary.includes(" "));
+  const pathParts = isPathLike ? formatRelativeToolPath(summary, cwd) : null;
   const dur = formatDuration(block.durationMs);
   const statusClass = block.isError
     ? "is-error"
@@ -216,7 +387,18 @@ function ToolCallCard({
         >
           <span class={`dv-tool-dot ${statusClass}`} aria-hidden="true" />
           <span class="dv-tool-name">{block.toolName}</span>
-          {summary && <span class="dv-tool-summary">{summary}</span>}
+          {pathParts ? (
+            <span class={`dv-tool-path${block.status === "running" ? " dv-shimmer" : ""}`}>
+              {pathParts.dir ? (
+                <span class="dv-tool-path-dir">{pathParts.dir}</span>
+              ) : null}
+              <span class="dv-tool-path-base">{pathParts.base}</span>
+            </span>
+          ) : summary ? (
+            <span class={`dv-tool-summary${block.status === "running" ? " dv-shimmer" : ""}`}>
+              {summary}
+            </span>
+          ) : null}
           <span class="dv-tool-spacer" />
           {dur && <span class="dv-tool-dur">{dur}</span>}
           <span class="dv-tool-chevron" aria-hidden="true">
@@ -248,23 +430,46 @@ function ToolCallCard({
 
       {expanded && (
         <div class="dv-tool-details">
-          {block.args != null && (
-            <div class="dv-tool-section">
-              <div class="dv-tool-section-label">Arguments</div>
-              <pre class="dv-tool-pre">{formatJsonPretty(block.args)}</pre>
-            </div>
-          )}
-          {block.result != null && block.result.length > 0 && (
-            <div class="dv-tool-section">
-              <div class="dv-tool-section-label">
-                {block.isError ? "Error Output" : "Result"}
-              </div>
-              <pre
-                class={`dv-tool-pre${block.isError ? " is-error" : ""}`}
-              >
-                {block.result}
-              </pre>
-            </div>
+          {block.isError ? (
+            <>
+              {block.result != null && block.result.length > 0 && (
+                <div class="dv-tool-section">
+                  <div class="dv-tool-section-label">Error Output</div>
+                  <pre class="dv-tool-pre is-error">{block.result}</pre>
+                </div>
+              )}
+              {block.args != null && (
+                <div class="dv-tool-section">
+                  <button
+                    type="button"
+                    class="dv-tool-args-toggle"
+                    aria-expanded={showErrorArgs}
+                    onClick={() => setShowErrorArgs((v) => !v)}
+                  >
+                    <span>{showErrorArgs ? "▾" : "▸"}</span>
+                    <span>Arguments</span>
+                  </button>
+                  {showErrorArgs ? (
+                    <pre class="dv-tool-pre">{formatJsonPretty(block.args)}</pre>
+                  ) : null}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {block.args != null && (
+                <div class="dv-tool-section">
+                  <div class="dv-tool-section-label">Arguments</div>
+                  <pre class="dv-tool-pre">{formatJsonPretty(block.args)}</pre>
+                </div>
+              )}
+              {block.result != null && block.result.length > 0 && (
+                <div class="dv-tool-section">
+                  <div class="dv-tool-section-label">Result</div>
+                  <pre class="dv-tool-pre">{block.result}</pre>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -298,7 +503,7 @@ function ThinkingCard({
         <span class="dv-thinking-chevron" aria-hidden="true">
           {open ? "▾" : "▸"}
         </span>
-        <span class="dv-thinking-label">
+        <span class={`dv-thinking-label${streaming ? " dv-shimmer" : ""}`}>
           {streaming ? "Thinking…" : "Thought process"}
         </span>
         {text.length > 0 && (
@@ -420,14 +625,42 @@ function ChangedFilesBar({
   );
 }
 
+function UserPromptBody({ text, cwd }: { text: string; cwd: string }) {
+  const lineCount = text.split("\n").length;
+  const isLong = lineCount > 6 || text.length > 420;
+  const [expanded, setExpanded] = useState(false);
+
+  if (!isLong) {
+    return <MarkdownBlock text={text} cwd={cwd} />;
+  }
+
+  return (
+    <div class={`dv-user-prompt${expanded ? " is-expanded" : " is-clamped"}`}>
+      <div class="dv-user-prompt-inner">
+        <MarkdownBlock text={text} cwd={cwd} />
+      </div>
+      <button
+        type="button"
+        class="dv-user-prompt-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+      >
+        {expanded ? "Show less" : "Show more"}
+      </button>
+    </div>
+  );
+}
+
 function TimelineItemView({
   item,
   cwd,
+  isLastItem,
   onOpenFile,
   onNotify,
 }: {
   item: TimelineItem;
   cwd: string;
+  isLastItem: boolean;
   onOpenFile: (fileRef: string) => void;
   onNotify?: (level: "info" | "warning" | "error", msg: string) => void;
 }) {
@@ -438,6 +671,10 @@ function TimelineItemView({
   const assistantText =
     item.role === "assistant" ? extractAssistantCopyText(item) : "";
   const timeLabel = formatTimestamp(item.createdAt);
+  const showAssistantFooter =
+    item.role === "assistant" &&
+    !item.streaming &&
+    (assistantText.length > 0 || isLastItem || Boolean(item.errorMessage));
 
   const handleCopyReply = () => {
     if (!assistantText) return;
@@ -475,15 +712,30 @@ function TimelineItemView({
       <div class="dv-item-body">
         {runs.map((run, rIdx) => {
           if (run.kind === "tool_group") {
+            const segments = splitToolSegments(run.tools);
             return (
               <div key={`tg-${rIdx}`} class="dv-tool-group">
-                {run.tools.map(({ block, index }) => (
-                  <ToolCallCard
-                    key={block.toolCallId || `tc-${index}`}
-                    block={block}
-                    onOpenFile={onOpenFile}
-                  />
-                ))}
+                {segments.map((seg, sIdx) =>
+                  seg.kind === "burst" ? (
+                    <ToolBurstRow
+                      key={
+                        seg.tools[0]?.block.toolCallId
+                          ? `burst-${seg.tools[0].block.toolCallId}`
+                          : `burst-${rIdx}-${sIdx}`
+                      }
+                      tools={seg.tools}
+                      cwd={cwd}
+                      onOpenFile={onOpenFile}
+                    />
+                  ) : (
+                    <ToolCallCard
+                      key={seg.block.toolCallId || `tc-${seg.index}`}
+                      block={seg.block}
+                      cwd={cwd}
+                      onOpenFile={onOpenFile}
+                    />
+                  ),
+                )}
               </div>
             );
           }
@@ -491,7 +743,9 @@ function TimelineItemView({
           const { block, index } = run;
           switch (block.type) {
             case "text":
-              return (
+              return item.role === "user" ? (
+                <UserPromptBody key={`txt-${index}`} text={block.text} cwd={cwd} />
+              ) : (
                 <MarkdownBlock
                   key={`txt-${index}`}
                   text={block.text}
@@ -587,7 +841,7 @@ function TimelineItemView({
         )}
       </div>
 
-      {item.role === "assistant" && !item.streaming && (
+      {showAssistantFooter && (
         <div class="dv-assistant-footer">
           <span class="dv-assistant-meta">
             {shortModelLabel(item.model)}
@@ -831,11 +1085,12 @@ function DetailTimeline({
           </div>
         ) : (
           <div class="dv-timeline-list">
-            {items.map((item) => (
+            {items.map((item, idx) => (
               <TimelineItemView
                 key={item.id}
                 item={item}
                 cwd={node.cwd}
+                isLastItem={idx === items.length - 1}
                 onOpenFile={onOpenFile}
                 onNotify={onNotify}
               />
@@ -976,6 +1231,26 @@ export function DetailView({
     };
   }, [sibDropdownOpen]);
 
+  // Quick-switch siblings via Alt+ArrowUp / Alt+ArrowDown
+  useEffect(() => {
+    if (siblings.length <= 1 || !node?.nodeId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || renaming) return;
+      if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      const idx = siblings.findIndex((s) => s.nodeId === node.nodeId);
+      if (idx < 0) return;
+      e.preventDefault();
+      const delta = e.key === "ArrowDown" ? 1 : -1;
+      const next = siblings[(idx + delta + siblings.length) % siblings.length];
+      if (next && next.nodeId !== node.nodeId) {
+        onSelectNode(next.nodeId);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [siblings, node?.nodeId, renaming, onSelectNode]);
+
   if (!node) {
     return (
       <section class="dv-root">
@@ -1016,22 +1291,155 @@ export function DetailView({
     ? `${shortModelLabel(node.model)}:${node.thinking}`
     : shortModelLabel(node.model);
 
+  const identityBadgesEl = (
+    <div class="dv-identity">
+      <span
+        class="dv-badge dv-badge-model"
+        title={node.model ?? "Default model"}
+      >
+        {modelBadge}
+      </span>
+
+      {node.role && (
+        <span class={`dv-badge dv-badge-role is-${node.role}`}>
+          {node.role === "worker" ? "Worker" : "Reviewer"}
+        </span>
+      )}
+
+      <span class={`dv-badge dv-badge-mode is-${node.mode}`}>
+        {node.mode === "readonly" ? "Read Only" : "Write"}
+      </span>
+
+      {node.worktree && (
+        <button
+          type="button"
+          class="dv-badge dv-badge-worktree"
+          title={`Isolated worktree: ${node.worktree.path} — click to copy git merge command`}
+          onClick={() => {
+            const cmd = `git merge --no-ff ${node.worktree!.branch}`;
+            void copyTextToClipboard(cmd).then((ok) => {
+              onNotify?.("info", ok ? `Copied: ${cmd}` : cmd);
+            });
+          }}
+        >
+          <WorktreeBranchIcon size={12} />
+          <span>{node.worktree.branch}</span>
+        </button>
+      )}
+    </div>
+  );
+
+  const actionsEl = (
+    <div class="dv-actions">
+      <button
+        type="button"
+        class={`dv-icon-btn dv-beam-btn${justBeamed ? " is-beamed" : ""}`}
+        onClick={() => onBeamToAgy(node.nodeId)}
+        title={
+          justBeamed
+            ? "Attached to Antigravity"
+            : "Attach summary to Antigravity context (/ctx)"
+        }
+        aria-label="Attach summary to Antigravity"
+      >
+        {justBeamed ? (
+          <CheckIcon size={16} />
+        ) : renderBeamIcon ? (
+          renderBeamIcon(16)
+        ) : (
+          <BeamToAgyIcon size={16} />
+        )}
+      </button>
+
+      {onForkNode ? (() => {
+        const otherBoards = boards.filter(
+          (b) => b.boardId !== (currentBoardId || node.boardId),
+        );
+        return (
+          <div class="move-pop-wrap" ref={forkRef}>
+            <button
+              type="button"
+              class="dv-icon-btn"
+              title="Fork conversation"
+              aria-label={`Fork @${node.handle}`}
+              aria-haspopup="menu"
+              aria-expanded={forkOpen}
+              onClick={() => setForkOpen((prev) => !prev)}
+            >
+              <ForkIcon size={15} />
+            </button>
+            {forkOpen ? (
+              <div class="move-popover" role="menu">
+                <button
+                  type="button"
+                  class="move-pop-item"
+                  onClick={() => {
+                    setForkOpen(false);
+                    onForkNode(node.nodeId);
+                  }}
+                >
+                  <ForkIcon size={13} />
+                  <span>This board</span>
+                </button>
+                {otherBoards.length > 0 ? (
+                  <div class="move-pop-sep" role="separator" />
+                ) : null}
+                {otherBoards.map((b) => (
+                  <button
+                    key={b.boardId}
+                    type="button"
+                    class="move-pop-item"
+                    onClick={() => {
+                      setForkOpen(false);
+                      onForkNode(node.nodeId, b.boardId);
+                    }}
+                  >
+                    <span>{b.title}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  class="move-pop-item is-new"
+                  onClick={() => {
+                    setForkOpen(false);
+                    onForkNode(node.nodeId, "__new__");
+                  }}
+                >
+                  <PlusIcon size={13} />
+                  <span>New board</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+        );
+      })() : null}
+
+      <button
+        type="button"
+        class="dv-icon-btn dv-delete-btn"
+        onClick={() => onDelete(node.nodeId)}
+        aria-label={`Delete @${node.handle}`}
+        title="Delete node from board"
+      >
+        <TrashIcon size={16} />
+      </button>
+    </div>
+  );
+
   return (
     <section class="dv-root" aria-label={`Detail view for @${node.handle}`}>
-      <header class="dv-header">
-        {/* Row 1: Compact 28px back button + full-width subagent strip + count jump dropdown */}
-        <div class="dv-nav-row">
-          <button
-            type="button"
-            class="dv-icon-btn dv-back-icon-btn"
-            onClick={onBack}
-            aria-label="Back to overview"
-            title="Back to overview (Esc)"
-          >
-            <BackIcon size={16} />
-          </button>
-
-          {hideSiblings ? (
+      {hideSiblings ? (
+        <header class="dv-header is-single-row">
+          <div class="dv-single-row">
+            <button
+              type="button"
+              class="dv-icon-btn dv-back-icon-btn"
+              onClick={onBack}
+              aria-label="Back to overview"
+              title="Back to overview (Esc)"
+            >
+              <BackIcon size={16} />
+            </button>
             <div class="dv-active-title">
               <StatusLed
                 status={node.status}
@@ -1040,7 +1448,7 @@ export function DetailView({
               />
               {renderBrandIcon && (
                 <span class="dv-active-brand">
-                  {renderBrandIcon(node.brand, 18)}
+                  {renderBrandIcon(node.brand, 17)}
                 </span>
               )}
               {renaming ? (
@@ -1076,79 +1484,44 @@ export function DetailView({
                 </button>
               )}
             </div>
-          ) : (
-            <>
-              <div class="dv-siblings-wrap">
-                <div
-                  ref={siblingsRef}
-                  class="dv-siblings"
-                  role="tablist"
-                  aria-label="Board subagents"
-                  onWheel={(e) => {
-                    const strip = siblingsRef.current;
-                    if (!strip) return;
-                    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                      strip.scrollLeft += e.deltaY;
-                      e.preventDefault();
-                    }
-                  }}
-                >
-                  {siblings.map((sib) => {
-                    const active = sib.nodeId === node.nodeId;
-                    if (active && renaming) {
-                      return (
-                        <div key={sib.nodeId} class="dv-sib-pill is-active is-renaming">
-                          <StatusLed
-                            status={sib.status}
-                            activityKind={sib.activity.kind}
-                            size="sm"
-                          />
-                          {renderBrandIcon && (
-                            <span class="dv-sib-brand">
-                              {renderBrandIcon(sib.brand, 14)}
-                            </span>
-                          )}
-                          <input
-                            ref={renameInputRef}
-                            type="text"
-                            class="dv-rename-input"
-                            value={renameDraft}
-                            aria-label="Rename handle"
-                            onInput={(e) =>
-                              setRenameDraft((e.target as HTMLInputElement).value)
-                            }
-                            onBlur={commitRename}
-                            onKeyDown={(e) => {
-                              if (e.isComposing || e.keyCode === 229) return;
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                commitRename();
-                              } else if (e.key === "Escape") {
-                                e.preventDefault();
-                                setRenaming(false);
-                              }
-                            }}
-                          />
-                        </div>
-                      );
-                    }
+            {identityBadgesEl}
+            {actionsEl}
+          </div>
+        </header>
+      ) : (
+        <header class="dv-header">
+          {/* Row 1: Compact 28px back button + full-width subagent strip + count jump dropdown */}
+          <div class="dv-nav-row">
+            <button
+              type="button"
+              class="dv-icon-btn dv-back-icon-btn"
+              onClick={onBack}
+              aria-label="Back to overview"
+              title="Back to overview (Esc)"
+            >
+              <BackIcon size={16} />
+            </button>
+
+            <div class="dv-siblings-wrap">
+              <div
+                ref={siblingsRef}
+                class="dv-siblings"
+                role="tablist"
+                aria-label="Board subagents"
+                onWheel={(e) => {
+                  const strip = siblingsRef.current;
+                  if (!strip) return;
+                  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                    strip.scrollLeft += e.deltaY;
+                    e.preventDefault();
+                  }
+                }}
+              >
+                {siblings.map((sib) => {
+                  const active = sib.nodeId === node.nodeId;
+                  if (active && renaming) {
                     return (
-                      <button
-                        key={sib.nodeId}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        class={`dv-sib-pill${active ? " is-active" : ""}`}
-                        onClick={() => {
-                          if (!active) onSelectNode(sib.nodeId);
-                        }}
-                        onDblClick={active ? startRename : undefined}
-                        title={
-                          active
-                            ? `@${sib.handle} · double-click to rename`
-                            : `@${sib.handle} · ${shortModelLabel(sib.model)} (${sib.status})`
-                        }
-                      >
+                      <div key={sib.nodeId} class="dv-sib-pill is-active is-renaming">
                         <StatusLed
                           status={sib.status}
                           activityKind={sib.activity.kind}
@@ -1159,203 +1532,125 @@ export function DetailView({
                             {renderBrandIcon(sib.brand, 14)}
                           </span>
                         )}
-                        <span class="dv-sib-handle">@{sib.handle}</span>
-                      </button>
+                        <input
+                          ref={renameInputRef}
+                          type="text"
+                          class="dv-rename-input"
+                          value={renameDraft}
+                          aria-label="Rename handle"
+                          onInput={(e) =>
+                            setRenameDraft((e.target as HTMLInputElement).value)
+                          }
+                          onBlur={commitRename}
+                          onKeyDown={(e) => {
+                            if (e.isComposing || e.keyCode === 229) return;
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitRename();
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              setRenaming(false);
+                            }
+                          }}
+                        />
+                      </div>
                     );
-                  })}
-                </div>
+                  }
+                  return (
+                    <button
+                      key={sib.nodeId}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      class={`dv-sib-pill${active ? " is-active" : ""}`}
+                      onClick={() => {
+                        if (!active) onSelectNode(sib.nodeId);
+                      }}
+                      onDblClick={active ? startRename : undefined}
+                      title={
+                        active
+                          ? `@${sib.handle} · double-click to rename`
+                          : `@${sib.handle} · ${shortModelLabel(sib.model)} (${sib.status})`
+                      }
+                    >
+                      <StatusLed
+                        status={sib.status}
+                        activityKind={sib.activity.kind}
+                        size="sm"
+                      />
+                      {renderBrandIcon && (
+                        <span class="dv-sib-brand">
+                          {renderBrandIcon(sib.brand, 14)}
+                        </span>
+                      )}
+                      <span class="dv-sib-handle">@{sib.handle}</span>
+                    </button>
+                  );
+                })}
               </div>
+            </div>
 
-              {siblings.length > 1 && (
-                <div class="dv-sib-jump-wrap" ref={sibDropdownRef}>
-                  <button
-                    type="button"
-                    class={`dv-sib-jump-btn${sibDropdownOpen ? " is-open" : ""}`}
-                    aria-haspopup="listbox"
-                    aria-expanded={sibDropdownOpen}
-                    title="Jump to any subagent on this board"
-                    onClick={() => setSibDropdownOpen((prev) => !prev)}
-                  >
-                    <span>{siblings.length}</span>
-                    <ChevronIcon size={13} direction={sibDropdownOpen ? "up" : "down"} />
-                  </button>
+            {siblings.length > 1 && (
+              <div class="dv-sib-jump-wrap" ref={sibDropdownRef}>
+                <button
+                  type="button"
+                  class={`dv-sib-jump-btn${sibDropdownOpen ? " is-open" : ""}`}
+                  aria-haspopup="listbox"
+                  aria-expanded={sibDropdownOpen}
+                  title="Jump to any subagent on this board"
+                  onClick={() => setSibDropdownOpen((prev) => !prev)}
+                >
+                  <span>{siblings.length}</span>
+                  <ChevronIcon size={13} direction={sibDropdownOpen ? "up" : "down"} />
+                </button>
 
-                  {sibDropdownOpen && (
-                    <div class="dv-sib-dropdown" role="listbox" aria-label="All subagents">
-                      {siblings.map((sib) => {
-                        const active = sib.nodeId === node.nodeId;
-                        return (
-                          <button
-                            key={sib.nodeId}
-                            type="button"
-                            role="option"
-                            aria-selected={active}
-                            class={`dv-sib-dd-item${active ? " is-active" : ""}`}
-                            onClick={() => {
-                              setSibDropdownOpen(false);
-                              if (!active) onSelectNode(sib.nodeId);
-                            }}
-                          >
-                            <StatusLed
-                              status={sib.status}
-                              activityKind={sib.activity.kind}
-                              size="sm"
-                            />
-                            {renderBrandIcon && renderBrandIcon(sib.brand, 15)}
-                            <span class="dv-sib-dd-handle">@{sib.handle}</span>
-                            {sib.role && (
-                              <span class={`dv-badge dv-badge-role is-${sib.role}`}>
-                                {sib.role === "worker" ? "Worker" : "Reviewer"}
-                              </span>
-                            )}
-                            <span class="dv-sib-dd-model">
-                              {shortModelLabel(sib.model)}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-            </>
-          )}
-        </div>
-
-        {/* Row 2: Strictly single-row static uniform capsules + 28×28 action icons */}
-        <div class="dv-meta-row">
-          <div class="dv-identity">
-            <span
-              class="dv-badge dv-badge-model"
-              title={node.model ?? "Default model"}
-            >
-              {modelBadge}
-            </span>
-
-            {node.role && (
-              <span class={`dv-badge dv-badge-role is-${node.role}`}>
-                {node.role === "worker" ? "Worker" : "Reviewer"}
-              </span>
-            )}
-
-            <span class={`dv-badge dv-badge-mode is-${node.mode}`}>
-              {node.mode === "readonly" ? "Read Only" : "Write"}
-            </span>
-
-            {node.worktree && (
-              <button
-                type="button"
-                class="dv-badge dv-badge-worktree"
-                title={`Isolated worktree: ${node.worktree.path} — click to copy git merge command`}
-                onClick={() => {
-                  const cmd = `git merge --no-ff ${node.worktree!.branch}`;
-                  void copyTextToClipboard(cmd).then((ok) => {
-                    onNotify?.("info", ok ? `Copied: ${cmd}` : cmd);
-                  });
-                }}
-              >
-                <WorktreeBranchIcon size={12} />
-                <span>{node.worktree.branch}</span>
-              </button>
-            )}
-          </div>
-
-          <div class="dv-actions">
-            <button
-              type="button"
-              class={`dv-icon-btn dv-beam-btn${justBeamed ? " is-beamed" : ""}`}
-              onClick={() => onBeamToAgy(node.nodeId)}
-              title={
-                justBeamed
-                  ? "Attached to Antigravity"
-                  : "Attach summary to Antigravity context (/ctx)"
-              }
-              aria-label="Attach summary to Antigravity"
-            >
-              {justBeamed ? (
-                <CheckIcon size={16} />
-              ) : renderBeamIcon ? (
-                renderBeamIcon(16)
-              ) : (
-                <BeamToAgyIcon size={16} />
-              )}
-            </button>
-
-            {onForkNode ? (() => {
-              const otherBoards = boards.filter(
-                (b) => b.boardId !== (currentBoardId || node.boardId),
-              );
-              return (
-                <div class="move-pop-wrap" ref={forkRef}>
-                  <button
-                    type="button"
-                    class="dv-icon-btn"
-                    title="Fork conversation"
-                    aria-label={`Fork @${node.handle}`}
-                    aria-haspopup="menu"
-                    aria-expanded={forkOpen}
-                    onClick={() => setForkOpen((prev) => !prev)}
-                  >
-                    <ForkIcon size={15} />
-                  </button>
-                  {forkOpen ? (
-                    <div class="move-popover" role="menu">
-                      <button
-                        type="button"
-                        class="move-pop-item"
-                        onClick={() => {
-                          setForkOpen(false);
-                          onForkNode(node.nodeId);
-                        }}
-                      >
-                        <ForkIcon size={13} />
-                        <span>This board</span>
-                      </button>
-                      {otherBoards.length > 0 ? (
-                        <div class="move-pop-sep" role="separator" />
-                      ) : null}
-                      {otherBoards.map((b) => (
+                {sibDropdownOpen && (
+                  <div class="dv-sib-dropdown" role="listbox" aria-label="All subagents">
+                    {siblings.map((sib) => {
+                      const active = sib.nodeId === node.nodeId;
+                      return (
                         <button
-                          key={b.boardId}
+                          key={sib.nodeId}
                           type="button"
-                          class="move-pop-item"
+                          role="option"
+                          aria-selected={active}
+                          class={`dv-sib-dd-item${active ? " is-active" : ""}`}
                           onClick={() => {
-                            setForkOpen(false);
-                            onForkNode(node.nodeId, b.boardId);
+                            setSibDropdownOpen(false);
+                            if (!active) onSelectNode(sib.nodeId);
                           }}
                         >
-                          <span>{b.title}</span>
+                          <StatusLed
+                            status={sib.status}
+                            activityKind={sib.activity.kind}
+                            size="sm"
+                          />
+                          {renderBrandIcon && renderBrandIcon(sib.brand, 15)}
+                          <span class="dv-sib-dd-handle">@{sib.handle}</span>
+                          {sib.role && (
+                            <span class={`dv-badge dv-badge-role is-${sib.role}`}>
+                              {sib.role === "worker" ? "Worker" : "Reviewer"}
+                            </span>
+                          )}
+                          <span class="dv-sib-dd-model">
+                            {shortModelLabel(sib.model)}
+                          </span>
                         </button>
-                      ))}
-                      <button
-                        type="button"
-                        class="move-pop-item is-new"
-                        onClick={() => {
-                          setForkOpen(false);
-                          onForkNode(node.nodeId, "__new__");
-                        }}
-                      >
-                        <PlusIcon size={13} />
-                        <span>New board</span>
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })() : null}
-
-            <button
-              type="button"
-              class="dv-icon-btn dv-delete-btn"
-              onClick={() => onDelete(node.nodeId)}
-              aria-label={`Delete @${node.handle}`}
-              title="Delete node from board"
-            >
-              <TrashIcon size={16} />
-            </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-        </div>
-      </header>
+
+          {/* Row 2: Strictly single-row static uniform capsules + 28×28 action icons */}
+          <div class="dv-meta-row">
+            {identityBadgesEl}
+            {actionsEl}
+          </div>
+        </header>
+      )}
 
       <DetailTimeline
         node={node}

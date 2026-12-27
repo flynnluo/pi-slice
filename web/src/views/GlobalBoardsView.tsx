@@ -61,11 +61,54 @@ type PageSlot =
   | { kind: "new" };
 
 const BOARD_ORDER_KEY = "pi-slice-board-order";
-const MINI_HUB_SIZE = 32;
-const MINI_HUB_X = 2;
-const MINI_ROW_H = 44;
-const MINI_ROW_GAP = 6;
-const MINI_PILL_X = 56;
+const MINI_HUB_SIZE = 34;
+const MINI_HUB_X = 8;
+const MINI_HUB_Y = 8;
+const MINI_TRUNK_X = MINI_HUB_X + MINI_HUB_SIZE / 2; // 25px
+const MINI_ROW_H = 54;
+const MINI_ROW_GAP = 10;
+const MINI_PILL_X = 36;
+const MINI_CHILD_INDENT = 16;
+const MINI_LIST_TOP = MINI_HUB_Y + MINI_HUB_SIZE + 12; // 54px
+const MAX_GLOBAL_NODES_PER_BOARD = 4;
+
+interface GroupedMiniNode {
+  node: BoardNodePreview;
+  isChild: boolean;
+  parentIdx: number | null;
+}
+
+function miniTreeElbow(targetY: number, radius = 8): string {
+  const startY = MINI_HUB_Y + MINI_HUB_SIZE;
+  const dy = Math.max(0, targetY - startY);
+  const dx = Math.max(0, MINI_PILL_X - MINI_TRUNK_X);
+  const r = Math.min(radius, dy, dx);
+  if (r < 1) {
+    return `M ${MINI_TRUNK_X.toFixed(1)} ${startY.toFixed(1)} L ${MINI_TRUNK_X.toFixed(1)} ${targetY.toFixed(1)} L ${MINI_PILL_X.toFixed(1)} ${targetY.toFixed(1)}`;
+  }
+  return `M ${MINI_TRUNK_X.toFixed(1)} ${startY.toFixed(1)} L ${MINI_TRUNK_X.toFixed(1)} ${(targetY - r).toFixed(1)} Q ${MINI_TRUNK_X.toFixed(1)} ${targetY.toFixed(1)} ${(MINI_TRUNK_X + r).toFixed(1)} ${targetY.toFixed(1)} L ${MINI_PILL_X.toFixed(1)} ${targetY.toFixed(1)}`;
+}
+
+function miniChildElbow(parentIdx: number, childIdx: number, radius = 7): string {
+  const spineX = MINI_PILL_X + 10;
+  const startY = MINI_LIST_TOP + parentIdx * (MINI_ROW_H + MINI_ROW_GAP) + MINI_ROW_H;
+  const targetX = MINI_PILL_X + MINI_CHILD_INDENT;
+  const targetY = MINI_LIST_TOP + childIdx * (MINI_ROW_H + MINI_ROW_GAP) + MINI_ROW_H / 2;
+  const dy = Math.max(0, targetY - startY);
+  const dx = Math.max(0, targetX - spineX);
+  const r = Math.min(radius, dy, dx);
+  if (r < 1) {
+    return `M ${spineX.toFixed(1)} ${startY.toFixed(1)} L ${spineX.toFixed(1)} ${targetY.toFixed(1)} L ${targetX.toFixed(1)} ${targetY.toFixed(1)}`;
+  }
+  return `M ${spineX.toFixed(1)} ${startY.toFixed(1)} L ${spineX.toFixed(1)} ${(targetY - r).toFixed(1)} Q ${spineX.toFixed(1)} ${targetY.toFixed(1)} ${(spineX + r).toFixed(1)} ${targetY.toFixed(1)} L ${targetX.toFixed(1)} ${targetY.toFixed(1)}`;
+}
+
+function shortenWorkspacePath(cwd: string): string {
+  const norm = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  const m = norm.match(/^\/Users\/[^/]+(\/.*)?$/);
+  if (m) return `~${m[1] ?? ""}`;
+  return norm;
+}
 
 function readSavedOrder(): string[] {
   try {
@@ -86,11 +129,6 @@ function writeSavedOrder(ids: string[]): void {
   } catch {
     // Sandboxed iframe may disable localStorage
   }
-}
-
-function folderLabel(cwd: string): string {
-  const parts = cwd.replace(/\\/g, "/").split("/").filter(Boolean);
-  return parts[parts.length - 1] ?? "";
 }
 
 function formatRelativeTime(ts: number, now: number): string {
@@ -158,30 +196,46 @@ function compactNodeTail(node: BoardNodePreview): { text: string | null; cls: st
 }
 
 function groupBoardNodes(nodes: BoardNodePreview[]): {
-  agy: BoardNodePreview[];
-  direct: BoardNodePreview[];
+  agy: GroupedMiniNode[];
+  direct: GroupedMiniNode[];
 } {
   const byId = new Map<string, BoardNodePreview>();
   for (const n of nodes) byId.set(n.nodeId, n);
 
-  const agy: BoardNodePreview[] = [];
-  const direct: BoardNodePreview[] = [];
+  const childrenByParent = new Map<string, BoardNodePreview[]>();
+  const agyRoots: BoardNodePreview[] = [];
+  const directRoots: BoardNodePreview[] = [];
+
   for (const n of nodes) {
-    let root: BoardNodePreview = n;
-    let guard = 0;
-    while (root.parent.kind === "node" && guard < 8) {
-      const p = byId.get(root.parent.id);
-      if (!p) break;
-      root = p;
-      guard += 1;
+    if (n.parent.kind === "node" && byId.has(n.parent.id)) {
+      const list = childrenByParent.get(n.parent.id) ?? [];
+      list.push(n);
+      childrenByParent.set(n.parent.id, list);
+      continue;
     }
-    if (root.parent.kind === "direct") {
-      direct.push(n);
+    if (n.parent.kind === "direct") {
+      directRoots.push(n);
     } else {
-      agy.push(n);
+      agyRoots.push(n);
     }
   }
-  return { agy, direct };
+
+  const flattenTree = (roots: BoardNodePreview[]): GroupedMiniNode[] => {
+    const out: GroupedMiniNode[] = [];
+    for (const root of roots) {
+      const pIdx = out.length;
+      out.push({ node: root, isChild: false, parentIdx: null });
+      const kids = childrenByParent.get(root.nodeId);
+      if (kids) {
+        for (const kid of kids) {
+          out.push({ node: kid, isChild: true, parentIdx: pIdx });
+        }
+      }
+    }
+    return out;
+  };
+
+  return { agy: flattenTree(agyRoots), direct: flattenTree(directRoots) };
 }
 
 function buildPages(ordered: BoardListEntry[]): PageSlot[][] {
@@ -226,7 +280,7 @@ function MiniGroup({
 }: {
   kind: "agy" | "direct";
   boardId: string;
-  nodes: BoardNodePreview[];
+  nodes: GroupedMiniNode[];
   now: number;
   draggingNodeId: string | null;
   isDropHighlight: boolean;
@@ -238,18 +292,28 @@ function MiniGroup({
   onBranchDrop: (e: DragEvent) => void;
 }): JSX.Element {
   const slotCount = nodes.length;
-  const totalH = Math.max(
-    MINI_HUB_SIZE,
-    slotCount * MINI_ROW_H + Math.max(0, slotCount - 1) * MINI_ROW_GAP,
-  );
-  const hubY = (totalH - MINI_HUB_SIZE) / 2;
-  const hubRightX = MINI_HUB_X + MINI_HUB_SIZE;
-  const hubMidY = hubY + MINI_HUB_SIZE / 2;
+  const listH = slotCount * MINI_ROW_H + Math.max(0, slotCount - 1) * MINI_ROW_GAP;
+  const totalH = MINI_LIST_TOP + listH + 4;
 
-  const hasActive = nodes.some((n) => isActiveStatus(n.status));
+  const hasActive = nodes.some((entry) => isActiveStatus(entry.node.status));
   const hasStreaming = nodes.some(
-    (n) => n.status === "running" && n.activityKind === "streaming",
+    (entry) =>
+      entry.node.status === "running" && entry.node.activityKind === "streaming",
   );
+
+  const edgeItems = nodes.map((entry, idx) => {
+    const n = entry.node;
+    const ty = MINI_LIST_TOP + idx * (MINI_ROW_H + MINI_ROW_GAP) + MINI_ROW_H / 2;
+    const d =
+      entry.isChild && entry.parentIdx !== null
+        ? miniChildElbow(entry.parentIdx, idx, 7)
+        : miniTreeElbow(ty, 8);
+    const isAct = isActiveStatus(n.status);
+    const isStream = n.status === "running" && n.activityKind === "streaming";
+    const color = statusOpticColor(n.status, n.activityKind);
+    const delaySec = -((idx * 0.55) % 3.8).toFixed(2);
+    return { node: n, d, isAct, isStream, color, delaySec };
+  });
 
   return (
     <div
@@ -260,49 +324,86 @@ function MiniGroup({
     >
       <svg
         class="gb-mini-svg"
-        width={MINI_PILL_X}
+        width={MINI_PILL_X + MINI_CHILD_INDENT}
         height={totalH}
-        viewBox={`0 0 ${MINI_PILL_X} ${totalH}`}
+        viewBox={`0 0 ${MINI_PILL_X + MINI_CHILD_INDENT} ${totalH}`}
         aria-hidden="true"
       >
-        {nodes.map((n, idx) => {
-          const ty = idx * (MINI_ROW_H + MINI_ROW_GAP) + MINI_ROW_H / 2;
-          const dx = (MINI_PILL_X - hubRightX) * 0.55;
-          const d = `M ${hubRightX} ${hubMidY.toFixed(1)} C ${(hubRightX + dx).toFixed(1)} ${hubMidY.toFixed(1)}, ${(MINI_PILL_X - dx).toFixed(1)} ${ty.toFixed(1)}, ${MINI_PILL_X} ${ty.toFixed(1)}`;
-          const isAct = isActiveStatus(n.status);
-          const color = statusOpticColor(n.status, n.activityKind);
-          return (
-            <path
-              key={n.nodeId}
-              d={d}
-              class={`gb-mini-edge${isAct ? " is-active" : ""}`}
-              style={isAct ? ({ stroke: color } as JSX.CSSProperties) : undefined}
-            />
-          );
-        })}
+        {edgeItems.map((e) => (
+          <path
+            key={e.node.nodeId}
+            d={e.d}
+            class={`gb-mini-edge${e.isAct ? " is-active" : ""}`}
+            style={e.isAct ? ({ stroke: e.color } as JSX.CSSProperties) : undefined}
+          />
+        ))}
       </svg>
+
+      {hasActive ? (
+        <div class="gb-beam-layer" aria-hidden="true">
+          {edgeItems
+            .filter((e) => e.isAct)
+            .map((e) => (
+              <>
+                <span
+                  key={`gc-${e.node.nodeId}`}
+                  class="gb-beam-comet is-p1"
+                  style={
+                    {
+                      "--gb-beam-color": e.color,
+                      "--gb-beam-delay": `${e.delaySec}s`,
+                      offsetPath: `path("${e.d}")`,
+                    } as JSX.CSSProperties
+                  }
+                />
+                {e.isStream ? (
+                  <span
+                    key={`gc-${e.node.nodeId}-p2`}
+                    class="gb-beam-comet is-p2"
+                    style={
+                      {
+                        "--gb-beam-color": e.color,
+                        "--gb-beam-delay": `${e.delaySec}s`,
+                        offsetPath: `path("${e.d}")`,
+                      } as JSX.CSSProperties
+                    }
+                  />
+                ) : null}
+              </>
+            ))}
+        </div>
+      ) : null}
 
       <div
         class={`gb-mini-hub is-${kind}${hasActive ? " is-active" : ""}${hasStreaming ? " is-streaming" : ""}`}
-        style={{ left: `${MINI_HUB_X}px`, top: `${hubY}px` }}
+        style={{ left: `${MINI_HUB_X}px`, top: `${MINI_HUB_Y}px` }}
         title={kind === "agy" ? "AGY" : "Pi"}
         aria-label={kind === "agy" ? "AGY" : "Pi"}
       >
         <span class="gb-mini-hub-halo" aria-hidden="true" />
-        {hasActive ? <span class="gb-mini-hub-wave" aria-hidden="true" /> : null}
+        {hasActive ? (
+          <>
+            <span class="gb-mini-hub-wave gb-mini-hub-wave-a" aria-hidden="true" />
+            <span class="gb-mini-hub-wave gb-mini-hub-wave-b" aria-hidden="true" />
+          </>
+        ) : null}
         <span class="gb-mini-hub-core" aria-hidden="true" />
         <span class="gb-mini-hub-rim" aria-hidden="true" />
         <span class="gb-mini-hub-icon">
           {kind === "agy" ? (
-            <AntigravityHubIcon size={18} />
+            <AntigravityHubIcon size={20} />
           ) : (
-            <DirectHubIcon size={18} />
+            <DirectHubIcon size={20} />
           )}
         </span>
       </div>
 
-      <div class="gb-mini-list" style={{ left: `${MINI_PILL_X}px` }}>
-        {nodes.map((node) => {
+      <div
+        class="gb-mini-list"
+        style={{ left: `${MINI_PILL_X}px`, top: `${MINI_LIST_TOP}px` }}
+      >
+        {nodes.map((entry) => {
+          const node = entry.node;
           const act = isActiveStatus(node.status);
           const isDragging = draggingNodeId === node.nodeId;
           const modelLabel = shortModelName(node.model);
@@ -311,7 +412,7 @@ function MiniGroup({
           const modeLabel = node.mode === "write" ? "Write" : "Read Only";
           const timeLabel = act
             ? formatDurationCompact((now - (node.startedAt ?? node.updatedAt)) / 1000)
-            : formatRelativeTime(node.updatedAt, now);
+            : formatRelativeTime(node.finishedAt ?? node.updatedAt, now);
           const tail = compactNodeTail(node);
           const optic = statusOpticColor(node.status, node.activityKind);
           return (
@@ -319,10 +420,12 @@ function MiniGroup({
               key={node.nodeId}
               type="button"
               draggable={true}
-              class={`gb-node-card${act ? " is-active" : ""}${isDragging ? " is-dragging" : ""}`}
+              class={`gb-node-card${entry.isChild ? " is-child" : ""}${act ? " is-active" : ""}${isDragging ? " is-dragging" : ""}`}
               style={
                 {
                   height: `${MINI_ROW_H}px`,
+                  marginLeft: entry.isChild ? `${MINI_CHILD_INDENT}px` : undefined,
+                  width: entry.isChild ? `calc(100% - ${MINI_CHILD_INDENT}px)` : "100%",
                   "--gb-optic": optic,
                 } as JSX.CSSProperties
               }
@@ -343,7 +446,7 @@ function MiniGroup({
                 onOpenNode(boardId, node.nodeId);
               }}
             >
-              <BrandIcon brand={node.brand} size={17} className="gb-node-icon" />
+              <BrandIcon brand={node.brand} size={19} className="gb-node-icon" />
               <div class="gb-node-body">
                 <div class="gb-node-top">
                   <span class="gb-node-handle">@{node.handle}</span>
@@ -359,11 +462,13 @@ function MiniGroup({
                   />
                 </div>
                 <div class="gb-node-meta">
-                  <span class="gb-node-model">{modelLabel}</span>
-                  {thinkingTag ? <span class="gb-node-sep">· {thinkingTag}</span> : null}
+                  <span class="gb-node-meta-left">
+                    <span class="gb-node-model">{modelLabel}</span>
+                    {thinkingTag ? <span class="gb-node-sep">· {thinkingTag}</span> : null}
+                  </span>
                   {tail.text ? (
                     <span class={`gb-node-tail${tail.cls ? ` ${tail.cls}` : ""}`}>
-                      · {tail.text}
+                      {tail.text}
                     </span>
                   ) : null}
                 </div>
@@ -642,11 +747,17 @@ export function GlobalBoardsView({
       dropTarget?.boardId === board.boardId &&
       dropTarget.parent === null &&
       canDropNode(board.boardId, null, altPressed);
-    const nodes = board.nodes ?? [];
-    const { agy, direct } = groupBoardNodes(nodes);
-    const folder = folderLabel(board.workspaceCwd);
-    const showFolder =
-      folder.length > 0 && folder.toLowerCase() !== board.title.trim().toLowerCase();
+    const allNodes = board.nodes ?? [];
+    const sorted = [...allNodes].sort((a, b) => {
+      const aAct = isActiveStatus(a.status) ? 1 : 0;
+      const bAct = isActiveStatus(b.status) ? 1 : 0;
+      if (aAct !== bAct) return bAct - aAct;
+      return b.updatedAt - a.updatedAt;
+    });
+    const visibleNodes = sorted.slice(0, MAX_GLOBAL_NODES_PER_BOARD);
+    const overflowNodes = sorted.slice(MAX_GLOBAL_NODES_PER_BOARD);
+    const nodes = allNodes;
+    const { agy, direct } = groupBoardNodes(visibleNodes);
     const updatedLabel = formatRelativeTime(board.updatedAt, now);
 
     return (
@@ -805,9 +916,7 @@ export function GlobalBoardsView({
           </div>
         </div>
 
-        {showFolder ? <div class="gb-card-folder">{folder}</div> : null}
-
-        <div class="gb-mini-topo">
+        <div class={`gb-mini-topo${agy.length > 0 && direct.length > 0 ? " is-dual-hub" : ""}`}>
           {agy.length === 0 && direct.length === 0 ? (
             <div class="gb-empty-board">
               {drag ? "Drop to assign hub below" : "No agents yet"}
@@ -874,9 +983,32 @@ export function GlobalBoardsView({
                   onBranchDrop={(e) => executeNodeDrop(board.boardId, "direct", e)}
                 />
               ) : null}
+              {overflowNodes.length > 0 ? (
+                <button
+                  type="button"
+                  class="gb-overflow-pill"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectBoard(board.boardId);
+                  }}
+                >
+                  <span class="gb-overflow-icons">
+                    {overflowNodes.slice(0, 4).map((n) => (
+                      <BrandIcon key={n.nodeId} brand={n.brand} size={12} />
+                    ))}
+                  </span>
+                  <span class="gb-overflow-count">+{overflowNodes.length} more</span>
+                </button>
+              ) : null}
             </>
           )}
         </div>
+
+        {!isCardHoveredByDrag && board.workspaceCwd ? (
+          <div class="gb-card-footer" title={board.workspaceCwd}>
+            {shortenWorkspacePath(board.workspaceCwd)}
+          </div>
+        ) : null}
 
         {/* Bottom split dock: explicitly pick AGY or Pi on any board (including empty & same-board reparenting) */}
         {isCardHoveredByDrag && drag ? (

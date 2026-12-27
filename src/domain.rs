@@ -302,6 +302,8 @@ pub struct AgentNodeSummary {
     pub interventions: Vec<String>,
     pub context_from: Vec<String>,
     pub started_at: Option<i64>,
+    #[serde(default)]
+    pub finished_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
     pub token_total: u64,
@@ -368,6 +370,8 @@ pub struct BoardNodePreview {
     pub activity_summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_pct: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

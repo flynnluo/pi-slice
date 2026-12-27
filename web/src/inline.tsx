@@ -18,6 +18,8 @@ import type {
   UiEventsResponse,
 } from "./types";
 
+type InlineToolKind = "subagents" | "wait" | "interact";
+
 interface InlineRow {
   key: string;
   nodeId?: string;
@@ -29,6 +31,7 @@ interface InlineRow {
   activityKind: LiveActivityKind;
   activityText: string;
   startedAt: number | null;
+  finishedAt: number | null;
   updatedAt: number;
 }
 
@@ -122,13 +125,13 @@ function formatCompactPhase(node: AgentNodeSummary): string {
   if (kind === "tool") {
     const cleaned = cleanPreviewText(node.activity.summary || "");
     if (!cleaned) return "Running tool…";
-    const short = cleaned.length > 26 ? `${cleaned.slice(0, 25)}…` : cleaned;
-    return short;
+    return cleaned.length > 26 ? `${cleaned.slice(0, 25)}…` : cleaned;
   }
   return "Thinking…";
 }
 
 function nodeToRow(node: AgentNodeSummary): InlineRow {
+  const running = isRunning(node.status);
   return {
     key: node.nodeId,
     nodeId: node.nodeId,
@@ -140,6 +143,7 @@ function nodeToRow(node: AgentNodeSummary): InlineRow {
     activityKind: node.activity.kind,
     activityText: formatCompactPhase(node),
     startedAt: node.startedAt ?? node.createdAt,
+    finishedAt: node.finishedAt ?? (!running ? node.updatedAt : null),
     updatedAt: node.updatedAt,
   };
 }
@@ -152,9 +156,13 @@ function InlineStepsApp() {
   const targetNodeIdsRef = useRef<Set<string>>(new Set());
   const startTimeRef = useRef<number>(Date.now());
   const userToggledRef = useRef<boolean>(false);
+  const toolResultReceivedRef = useRef<boolean>(false);
+  const shouldStopPollingRef = useRef<boolean>(false);
 
   const [rows, setRows] = useState<InlineRow[]>([]);
-  const [settled, setSettled] = useState<boolean>(false);
+  const [toolKind, setToolKind] = useState<InlineToolKind>("subagents");
+  const [interactAction, setInteractAction] = useState<string | null>(null);
+  const [toolResultReceived, setToolResultReceived] = useState<boolean>(false);
   const [expanded, setExpanded] = useState<boolean>(true);
   const [now, setNow] = useState<number>(() => Date.now());
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
@@ -162,17 +170,41 @@ function InlineStepsApp() {
   const hintTimerRef = useRef<number | null>(null);
   const focusTimerRef = useRef<number | null>(null);
 
+  const hasRunning = rows.some((r) => isRunning(r.status));
+  const shouldTickClock =
+    hasRunning || (!toolResultReceived && rows.length === 0);
+
+  // Stop background polling strictly when BOTH tool result arrived AND all tracked rows settled.
   useEffect(() => {
-    if (settled) return;
+    const done = toolResultReceived && !hasRunning;
+    shouldStopPollingRef.current = done;
+    if (done && !userToggledRef.current) {
+      setExpanded(false);
+    }
+  }, [toolResultReceived, hasRunning]);
+
+  // Synchronized 1s clock + immediate visibilitychange catch-up (no 3s throttle jumps).
+  useEffect(() => {
+    if (!shouldTickClock) return;
+    setNow(Date.now());
     const t = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, [settled]);
+    const onVis = () => {
+      if (document.visibilityState === "visible") {
+        setNow(Date.now());
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [shouldTickClock]);
 
   useEffect(() => {
     let disposed = false;
     let cursor = 0;
 
-    const app = new McpHostClient({ name: "Pi Slice Inline", version: "0.1.5" }, {}, { autoResize: true });
+    const app = new McpHostClient({ name: "Pi Slice Inline", version: "0.1.8" }, {}, { autoResize: true });
     appRef.current = app;
 
     const applyHostCtx = (ctx: ReturnType<McpHostClient["getHostContext"]>) => {
@@ -197,7 +229,6 @@ function InlineStepsApp() {
         );
         if (byHandle.length > 0) filtered = byHandle;
       } else {
-        // Show most recently created/active nodes when no explicit handle filter
         const active = allNodes.filter((n) => isRunning(n.status));
         filtered = active.length > 0 ? active : allNodes.slice(-4);
       }
@@ -218,10 +249,14 @@ function InlineStepsApp() {
         workspaceCwdRef.current = rec.workspace_cwd.trim();
       }
       startTimeRef.current = Date.now();
-      setSettled(false);
+      toolResultReceivedRef.current = false;
+      shouldStopPollingRef.current = false;
+      setToolResultReceived(false);
       if (!userToggledRef.current) setExpanded(true);
 
       if (Array.isArray(rec.tasks)) {
+        setToolKind("subagents");
+        setInteractAction(null);
         const seedRows: InlineRow[] = [];
         targetHandlesRef.current.clear();
         rec.tasks.forEach((rawTask, idx) => {
@@ -243,6 +278,7 @@ function InlineStepsApp() {
           if (explicitName) {
             targetHandlesRef.current.add(explicitName.toLowerCase());
           }
+          const tNow = Date.now();
           seedRows.push({
             key: `seed-${idx}-${handle}`,
             handle,
@@ -252,18 +288,31 @@ function InlineStepsApp() {
             status: "spawning",
             activityKind: "thinking",
             activityText: "Starting…",
-            startedAt: Date.now(),
-            updatedAt: Date.now(),
+            startedAt: tNow,
+            finishedAt: null,
+            updatedAt: tNow,
           });
         });
         if (seedRows.length > 0) {
           setRows(seedRows);
         }
-      } else if (Array.isArray(rec.targets)) {
+      } else if (typeof rec.target === "string" && typeof rec.action === "string") {
+        setToolKind("interact");
+        setInteractAction(rec.action.trim().toLowerCase());
+        const target = rec.target.trim().replace(/^@+/, "");
         targetHandlesRef.current.clear();
-        for (const t of rec.targets) {
-          if (typeof t === "string" && t.trim()) {
-            targetHandlesRef.current.add(t.trim().replace(/^@+/, "").toLowerCase());
+        if (target) {
+          targetHandlesRef.current.add(target.toLowerCase());
+        }
+      } else {
+        setToolKind("wait");
+        setInteractAction(null);
+        targetHandlesRef.current.clear();
+        if (Array.isArray(rec.targets)) {
+          for (const t of rec.targets) {
+            if (typeof t === "string" && t.trim()) {
+              targetHandlesRef.current.add(t.trim().replace(/^@+/, "").toLowerCase());
+            }
           }
         }
       }
@@ -272,25 +321,47 @@ function InlineStepsApp() {
     app.ontoolresult = (result) => {
       if (disposed) return;
       const parsed = parseJsonToolResult<{
+        tool?: string;
+        action?: string;
         boardId?: string;
         waited?: boolean;
+        node?: AgentNodeSummary;
         nodes?: AgentNodeSummary[];
       }>(result);
       if (parsed?.boardId) {
         boardIdRef.current = parsed.boardId;
       }
-      if (Array.isArray(parsed?.nodes) && parsed.nodes.length > 0) {
-        targetNodeIdsRef.current = new Set(parsed.nodes.map((n) => n.nodeId));
-        setRows(parsed.nodes.map(nodeToRow));
-        const allDone = parsed.nodes.every((n) => !isRunning(n.status));
-        if (allDone || parsed.waited !== false) {
-          setSettled(true);
+      if (parsed?.tool === "pi_wait") {
+        setToolKind("wait");
+      } else if (parsed?.tool === "pi_interact") {
+        setToolKind("interact");
+        if (typeof parsed.action === "string") {
+          setInteractAction(parsed.action);
+        }
+      } else if (parsed?.tool === "pi_subagent") {
+        setToolKind("subagents");
+      }
+
+      const resultNodes = Array.isArray(parsed?.nodes) && parsed.nodes.length > 0
+        ? parsed.nodes
+        : parsed?.node
+          ? [parsed.node]
+          : [];
+
+      toolResultReceivedRef.current = true;
+      setToolResultReceived(true);
+
+      if (resultNodes.length > 0) {
+        targetNodeIdsRef.current = new Set(resultNodes.map((n) => n.nodeId));
+        setRows(resultNodes.map(nodeToRow));
+        const allDone = resultNodes.every((n) => !isRunning(n.status));
+        if (allDone) {
+          shouldStopPollingRef.current = true;
           if (!userToggledRef.current) {
             setExpanded(false);
           }
         }
       } else {
-        setSettled(true);
         if (!userToggledRef.current) {
           setExpanded(false);
         }
@@ -336,7 +407,7 @@ function InlineStepsApp() {
 
       await bootstrap();
 
-      while (!disposed) {
+      while (!disposed && !shouldStopPollingRef.current) {
         try {
           const res = await app.callServerTool({
             name: "ui_events",
@@ -349,6 +420,7 @@ function InlineStepsApp() {
           });
           const evRes = parseJsonToolResult<UiEventsResponse>(res);
           if (!evRes || disposed) {
+            if (shouldStopPollingRef.current) break;
             await new Promise((r) => window.setTimeout(r, 1500));
             continue;
           }
@@ -375,6 +447,7 @@ function InlineStepsApp() {
             syncNodes(Array.from(nodeMap.values()));
           }
         } catch {
+          if (shouldStopPollingRef.current) break;
           await new Promise((r) => window.setTimeout(r, 2000));
         }
       }
@@ -440,21 +513,46 @@ function InlineStepsApp() {
     rows.length > 0
       ? Math.min(...rows.map((r) => r.startedAt ?? startTimeRef.current))
       : startTimeRef.current;
-  const maxEnd = settled && rows.length > 0
-    ? Math.max(...rows.map((r) => r.updatedAt))
-    : now;
-  const overallElapsedSec = Math.max(1, Math.round((maxEnd - minStarted) / 1000));
+  const maxEnd = hasRunning
+    ? now
+    : rows.length > 0
+      ? Math.max(...rows.map((r) => r.finishedAt ?? r.updatedAt))
+      : toolResultReceived
+        ? minStarted
+        : now;
+  const overallElapsedSec = Math.max(0, Math.floor((maxEnd - minStarted) / 1000));
+  const elapsedLabel = formatDurationSec(overallElapsedSec);
 
-  const summaryText =
-    totalCount === 0
-      ? settled
-        ? "Pi Subagents settled"
-        : "Dispatching Pi Subagents…"
-      : activeCount > 0
-        ? `Pi Subagents · ${doneCount}/${totalCount} done · ${formatDurationSec(overallElapsedSec)}`
-        : hasErrors
-          ? `Pi Subagents · ${doneCount}/${totalCount} finished with error · ${formatDurationSec(overallElapsedSec)}`
-          : `Pi Subagents · ${totalCount}/${totalCount} done · ${formatDurationSec(overallElapsedSec)}`;
+  let summaryText = "";
+  if (toolKind === "wait") {
+    if (totalCount === 0) {
+      summaryText = toolResultReceived ? "Wait · settled" : "Waiting…";
+    } else if (activeCount > 0) {
+      summaryText = `Wait · ${doneCount}/${totalCount} done · ${elapsedLabel}`;
+    } else if (hasErrors) {
+      summaryText = `Wait · ${doneCount}/${totalCount} finished with error · ${elapsedLabel}`;
+    } else {
+      summaryText = `Wait · ${totalCount}/${totalCount} done · ${elapsedLabel}`;
+    }
+  } else if (toolKind === "interact") {
+    if (totalCount === 1) {
+      summaryText = `@${rows[0].handle} · ${elapsedLabel}`;
+    } else if (totalCount > 1) {
+      summaryText = `Interact · ${doneCount}/${totalCount} done · ${elapsedLabel}`;
+    } else {
+      summaryText = `Interact · ${interactAction ?? (toolResultReceived ? "done" : "running")}`;
+    }
+  } else {
+    if (totalCount === 0) {
+      summaryText = toolResultReceived ? "Subagents settled" : "Dispatching Subagents…";
+    } else if (activeCount > 0) {
+      summaryText = `Subagents · ${doneCount}/${totalCount} done · ${elapsedLabel}`;
+    } else if (hasErrors) {
+      summaryText = `Subagents · ${doneCount}/${totalCount} finished with error · ${elapsedLabel}`;
+    } else {
+      summaryText = `Subagents · ${totalCount}/${totalCount} done · ${elapsedLabel}`;
+    }
+  }
 
   return (
     <div class="inline-steps">
@@ -492,21 +590,24 @@ function InlineStepsApp() {
             const running = isRunning(row.status);
             const isCleanDone =
               row.status === "idle" || row.status === "hibernated";
+            const rowEnd = running ? now : (row.finishedAt ?? row.updatedAt);
             const rowElapsed =
               row.startedAt != null
-                ? formatDurationSec(((running ? now : row.updatedAt) - row.startedAt) / 1000)
+                ? formatDurationSec((rowEnd - row.startedAt) / 1000)
                 : "";
             const modelSpec =
               row.thinking && row.thinking !== "off"
                 ? `${shortModel(row.model)}:${row.thinking}`
                 : shortModel(row.model);
+            const showActivity =
+              running || row.status === "error" || row.status === "aborted";
 
             return (
               <button
                 key={row.key}
                 type="button"
                 role="listitem"
-                class={`inline-step-row${row.status === "error" ? " is-error" : ""}${focusedKey === row.key ? " is-focused" : ""}`}
+                class={`inline-step-row${row.status === "error" ? " is-error" : ""}${row.status === "aborted" ? " is-aborted" : ""}${focusedKey === row.key ? " is-focused" : ""}`}
                 title={`Focus @${row.handle} in Pi Slice`}
                 onClick={() => openPanel(row.key, row.nodeId, row.handle)}
               >
@@ -529,14 +630,16 @@ function InlineStepsApp() {
                 <span class="inline-step-main">
                   <span class="inline-step-handle">@{row.handle}</span>
                   <span class="inline-step-model">{modelSpec}</span>
-                  {row.activityText ? (
-                    <span class="inline-step-activity">{row.activityText}</span>
-                  ) : null}
                 </span>
 
-                {rowElapsed ? (
-                  <span class="inline-step-time">{rowElapsed}</span>
-                ) : null}
+                <span class="inline-step-right">
+                  {showActivity && row.activityText ? (
+                    <span class="inline-step-activity">{row.activityText}</span>
+                  ) : null}
+                  {rowElapsed ? (
+                    <span class="inline-step-time">{rowElapsed}</span>
+                  ) : null}
+                </span>
               </button>
             );
           })}

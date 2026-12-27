@@ -401,6 +401,7 @@ impl PiEventReducer {
         events.extend(self.finalize_streaming_items(now, error.as_deref()));
 
         node.status = status;
+        node.finished_at = Some(now);
         node.updated_at = now;
         if let Some(err) = error {
             node.last_error = Some(err.clone());
@@ -497,9 +498,13 @@ impl PiEventReducer {
     ) -> Vec<BoardEvent> {
         let now = util::now_ms();
         node.status = NodeStatus::Running;
-        let is_fresh_agent_start = event_type == "agent_start" || node.started_at.is_none();
-        if is_fresh_agent_start {
+        let should_set_start = node.started_at.is_none() || node.finished_at.is_some();
+        let is_fresh_agent_start = event_type == "agent_start" || should_set_start;
+        if should_set_start {
             node.started_at = Some(now);
+        }
+        if is_fresh_agent_start {
+            node.finished_at = None;
             node.last_error = None;
             self.has_turn_error = false;
             self.latest_assistant_text.clear();
@@ -1721,6 +1726,7 @@ impl PiEventReducer {
             node.activity = LiveActivity::settled(settled_summary, now);
         }
 
+        node.finished_at = Some(now);
         node.updated_at = now;
         self.active_assistant_item_id = None;
         self.active_text_block_idx = None;
@@ -2254,6 +2260,7 @@ mod tests {
             interventions: vec![],
             context_from: vec![],
             started_at: None,
+            finished_at: None,
             created_at: 1,
             updated_at: 1,
             token_total: 0,
@@ -2575,5 +2582,30 @@ mod tests {
         assert_eq!(node.token_total, 142);
         assert_eq!(node.context_pct, Some(14.5));
         assert_eq!(evs.len(), 1);
+    }
+
+    #[test]
+    fn timer_preserves_spawn_start_freezes_finished_at_and_resets_next_turn() {
+        let mut node = sample_node();
+        node.status = NodeStatus::Spawning;
+        node.started_at = Some(12_345);
+        node.finished_at = None;
+        let mut reducer = PiEventReducer::new("board-1", "node-1");
+
+        // agent_start must NOT overwrite an already-set dispatch started_at
+        reducer.apply_rpc_event(&json!({"type": "agent_start"}), &mut node);
+        assert_eq!(node.started_at, Some(12_345));
+        assert_eq!(node.finished_at, None);
+
+        // agent_settled freezes finished_at
+        reducer.apply_rpc_event(&json!({"type": "agent_settled", "aborted": false}), &mut node);
+        assert_eq!(node.status, NodeStatus::Idle);
+        let frozen = node.finished_at.expect("finished_at must be set on agent_settled");
+        assert!(frozen >= 12_345);
+
+        // Starting a subsequent turn after settlement resets started_at and clears finished_at
+        reducer.apply_rpc_event(&json!({"type": "agent_start"}), &mut node);
+        assert_eq!(node.finished_at, None);
+        assert!(node.started_at.unwrap_or(0) >= frozen);
     }
 }

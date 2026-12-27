@@ -121,6 +121,7 @@ impl BoardManager {
                     let was_active = node.status.is_active();
                     node.status = NodeStatus::Hibernated;
                     if was_active {
+                        node.finished_at.get_or_insert(now);
                         node.activity = LiveActivity::settled("Hibernated after restart", now);
                     }
                     node.updated_at = now;
@@ -188,6 +189,7 @@ impl BoardManager {
                         activity_kind: n.activity.kind,
                         activity_summary: util::truncate_chars(n.activity.summary.trim(), 80),
                         started_at: n.started_at,
+                        finished_at: n.finished_at,
                         context_pct: n.context_pct,
                         decode_tps: n.decode_tps,
                         updated_at: n.updated_at,
@@ -1025,6 +1027,7 @@ mod tests {
             interventions: Vec::new(),
             context_from: Vec::new(),
             started_at: Some(now),
+            finished_at: None,
             created_at: now,
             updated_at: now,
             token_total: 0,

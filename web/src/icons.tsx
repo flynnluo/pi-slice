@@ -835,6 +835,22 @@ export function StopIcon({ size = 16, className }: IconProps): JSX.Element {
   );
 }
 
+/** Fuller stop square proportioned to match Antigravity's native circular composer stop button */
+export function ComposerStopIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="currentColor"
+      class={className}
+      aria-hidden="true"
+    >
+      <rect x="4" y="4" width="16" height="16" rx="3" />
+    </svg>
+  );
+}
+
 export function TrashIcon({ size = 16, className }: IconProps): JSX.Element {
   return (
     <svg
@@ -907,11 +923,11 @@ export function ChevronIcon({
 }: ChevronIconProps): JSX.Element {
   const rotation =
     direction === "up"
-      ? "rotate(180)"
+      ? "rotate(180deg)"
       : direction === "left"
-        ? "rotate(90)"
+        ? "rotate(90deg)"
         : direction === "right"
-          ? "rotate(-90)"
+          ? "rotate(-90deg)"
           : undefined;
 
   return (

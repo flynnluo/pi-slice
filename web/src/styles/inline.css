@@ -66,12 +66,6 @@ body {
   color: var(--text-primary);
 }
 
-.inline-steps-meta {
-  color: var(--text-tertiary);
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-}
-
 .inline-steps-chevron {
   color: var(--text-tertiary);
   transition: transform var(--dur-fast) var(--ease-spring);
@@ -168,12 +162,22 @@ body {
   font-family: var(--font-code);
   font-size: 11px;
   color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  flex-shrink: 0;
+}
+
+.inline-step-right {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-left: auto;
+  max-width: 50%;
 }
 
 .inline-step-activity {
-  flex: 1 1 auto;
   min-width: 0;
   font-size: 11.5px;
   color: var(--text-secondary);
@@ -184,6 +188,10 @@ body {
 
 .inline-step-row.is-error .inline-step-activity {
   color: var(--led-red);
+}
+
+.inline-step-row.is-aborted .inline-step-activity {
+  color: var(--led-orange);
 }
 
 .inline-step-time {

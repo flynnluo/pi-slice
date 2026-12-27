@@ -346,6 +346,7 @@ impl PiProcessPool {
                 .push_user_item(message, &images, &mut slot.summary);
             slot.summary.status = NodeStatus::Running;
             slot.summary.started_at = Some(now);
+            slot.summary.finished_at = None;
             slot.summary.last_error = None;
             slot.summary.activity = LiveActivity::new("thinking", "Sending prompt…", now);
             slot.summary.updated_at = now;
@@ -368,6 +369,7 @@ impl PiProcessPool {
                         let mut slot = slot_arc.lock().await;
                         let now = util::now_ms();
                         slot.summary.status = NodeStatus::Idle;
+                        slot.summary.finished_at = Some(now);
                         slot.summary.activity = LiveActivity::settled("Command handled", now);
                         slot.summary.updated_at = now;
                         slot.last_used_at = Instant::now();
@@ -1072,6 +1074,7 @@ impl PiProcessPool {
                 let mut slot = slot_arc.lock().await;
                 slot.runner_gen = self.runner_gen_counter.fetch_add(1, Ordering::Relaxed);
                 slot.summary.status = NodeStatus::Aborted;
+                slot.summary.finished_at = Some(util::now_ms());
                 slot.notify_settled();
                 (slot.runner.take(), slot.event_task.take())
             };
@@ -1214,6 +1217,10 @@ impl PiProcessPool {
             let mut slot = slot_arc.lock().await;
             let now = util::now_ms();
             slot.summary.status = NodeStatus::Spawning;
+            if slot.summary.started_at.is_none() || slot.summary.finished_at.is_some() {
+                slot.summary.started_at = Some(now);
+                slot.summary.finished_at = None;
+            }
             slot.summary.activity = LiveActivity::new(
                 "thinking",
                 if was_hibernated {
@@ -1886,6 +1893,7 @@ mod tests {
             interventions: vec![],
             context_from: vec![],
             started_at: None,
+            finished_at: None,
             created_at: 1,
             updated_at: 1,
             token_total: 0,

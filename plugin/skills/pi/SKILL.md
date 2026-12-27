@@ -7,7 +7,7 @@ description: >-
   specific models (gemini, gpt, deepseek, claude, qwen, kimi, grok).
 ---
 
-# Pi Slice Subagent Orchestration (`v0.1.7`)
+# Pi Slice Subagent Orchestration (`v0.1.8`)
 
 Pi Slice connects Antigravity to local `pi` (`@earendil-works/pi-coding-agent --mode rpc`) sessions through conversation-scoped boards and five model-facing MCP tools.
 
@@ -19,7 +19,7 @@ Pi Slice connects Antigravity to local `pi` (`@earendil-works/pi-coding-agent --
    - `reviewer` (default): `mode: "readonly"`, `thinking: "high"` — read-only code review, analysis, and planning.
    - `worker`: `mode: "write"`, `thinking: "high"` — file edits, builds, and test execution.
 4. **Parallel `worker` isolation**: Set `isolated: true` on parallel `worker` tasks that might touch overlapping files so each runs in a dedicated ephemeral `git worktree`.
-5. **No polling loops**: `pi_subagent` defaults to `wait: true` (`timeout_seconds: 90`). When dispatching asynchronously (`wait: false`), await settlement with `pi_wait`.
+5. **No polling loops**: `pi_subagent` defaults to `wait: true` (`timeout_seconds: 240`). When dispatching asynchronously (`wait: false`), await settlement with `pi_wait`.
 
 ## Model Tool Reference
 
@@ -47,7 +47,7 @@ Spawns 1 to 6 parallel subagents on the conversation board.
       }
     ],
     "wait": true,
-    "timeout_seconds": 90
+    "timeout_seconds": 240
   }
   ```
 - Nodes receive automatic model-family `@handle` names (`@gpt`, `@gemini`, `@deepseek`, `@claude`, `@qwen`, `@kimi`, `@grok`, `@llama`) unless `name` is specified.

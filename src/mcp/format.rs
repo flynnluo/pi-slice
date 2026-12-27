@@ -36,12 +36,17 @@ pub fn format_settled_node(
     };
 
     let elapsed_secs = match node.started_at {
-        Some(start) if node.updated_at >= start => {
-            let secs = (node.updated_at - start) as f64 / 1000.0;
-            if secs < 10.0 {
-                format!("{secs:.1}s")
+        Some(start) => {
+            let end = node.finished_at.unwrap_or(node.updated_at);
+            if end >= start {
+                let secs = (end - start) as f64 / 1000.0;
+                if secs < 10.0 {
+                    format!("{secs:.1}s")
+                } else {
+                    format!("{}s", secs.round() as i64)
+                }
             } else {
-                format!("{}s", secs.round() as i64)
+                "0s".to_string()
             }
         }
         _ => "0s".to_string(),
@@ -514,6 +519,7 @@ mod tests {
             interventions: Vec::new(),
             context_from: Vec::new(),
             started_at: Some(10_000),
+            finished_at: None,
             created_at: 9_000,
             updated_at: 15_200,
             token_total: 1200,
