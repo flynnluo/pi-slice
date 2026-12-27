@@ -67,7 +67,7 @@ const MINI_HUB_Y = 8;
 const MINI_TRUNK_X = MINI_HUB_X + MINI_HUB_SIZE / 2; // 25px
 const MINI_ROW_H = 54;
 const MINI_ROW_GAP = 10;
-const MINI_PILL_X = 36;
+const MINI_PILL_X = 42;
 const MINI_CHILD_INDENT = 16;
 const MINI_LIST_TOP = MINI_HUB_Y + MINI_HUB_SIZE + 12; // 54px
 const MAX_GLOBAL_NODES_PER_BOARD = 4;
@@ -154,21 +154,40 @@ function formatDurationCompact(sec: number): string {
   return `${h}h ${m % 60}m`;
 }
 
-function compactNodeTail(node: BoardNodePreview): { text: string | null; cls: string } {
+function compactNodeTail(node: BoardNodePreview): {
+  text: string | null;
+  shortText: string | null;
+  cls: string;
+} {
   const active = isActiveStatus(node.status);
   if (active) {
     const hasTps = node.decodeTps != null && node.decodeTps > 0;
     const hasCtx = node.contextPct != null && Number.isFinite(node.contextPct);
-    if (node.status === "spawning") return { text: "Starting…", cls: "is-live" };
-    if (node.status === "compacting") return { text: "Compacting…", cls: "is-live" };
+    const metricText =
+      node.activityKind === "streaming" && hasTps
+        ? `${Math.round(node.decodeTps!)} tok/s`
+        : hasCtx
+          ? `${Math.round(node.contextPct!)}% ctx`
+          : null;
+    if (node.status === "spawning") {
+      return { text: "Starting…", shortText: metricText, cls: "is-live" };
+    }
+    if (node.status === "compacting") {
+      return { text: "Compacting…", shortText: metricText, cls: "is-live" };
+    }
     if (node.activityKind === "streaming") {
       return {
         text: hasTps ? `Responding · ${Math.round(node.decodeTps!)} tok/s` : "Responding…",
+        shortText: metricText,
         cls: "is-live",
       };
     }
-    if (node.activityKind === "bash") return { text: "Running shell…", cls: "is-live" };
-    if (node.activityKind === "peer") return { text: "Syncing peer…", cls: "is-live" };
+    if (node.activityKind === "bash") {
+      return { text: "Running shell…", shortText: metricText, cls: "is-live" };
+    }
+    if (node.activityKind === "peer") {
+      return { text: "Syncing peer…", shortText: metricText, cls: "is-live" };
+    }
     if (node.activityKind === "tool") {
       const cleaned = (node.activitySummary || "")
         .replace(/`/g, "")
@@ -180,19 +199,23 @@ function compactNodeTail(node: BoardNodePreview): { text: string | null; cls: st
           ? `${cleaned.slice(0, 21)}…`
           : cleaned
         : "Running tool…";
-      return { text: short, cls: "is-live" };
+      return { text: short, shortText: metricText, cls: "is-live" };
     }
     return {
       text: hasCtx ? `Thinking · ${Math.round(node.contextPct!)}% ctx` : "Thinking…",
+      shortText: metricText,
       cls: "is-live",
     };
   }
-  if (node.status === "error") return { text: "Error", cls: "is-err" };
-  if (node.status === "aborted") return { text: "Aborted", cls: "is-warn" };
-  if (node.contextPct != null && Number.isFinite(node.contextPct)) {
-    return { text: `${Math.round(node.contextPct)}% ctx`, cls: "" };
+  if (node.status === "error") return { text: "Error", shortText: "Error", cls: "is-err" };
+  if (node.status === "aborted") {
+    return { text: "Aborted", shortText: "Aborted", cls: "is-warn" };
   }
-  return { text: null, cls: "" };
+  if (node.contextPct != null && Number.isFinite(node.contextPct)) {
+    const label = `${Math.round(node.contextPct)}% ctx`;
+    return { text: label, shortText: label, cls: "" };
+  }
+  return { text: null, shortText: null, cls: "" };
 }
 
 function groupBoardNodes(nodes: BoardNodePreview[]): {
@@ -239,10 +262,10 @@ function groupBoardNodes(nodes: BoardNodePreview[]): {
 }
 
 function buildPages(ordered: BoardListEntry[]): PageSlot[][] {
-  if (ordered.length <= 3) {
-    return [[...ordered.map((board): PageSlot => ({ kind: "board", board })), { kind: "new" }]];
+  if (ordered.length === 0) {
+    return [[{ kind: "new" }]];
   }
-  if (ordered.length === 4) {
+  if (ordered.length <= 4) {
     return [ordered.map((board): PageSlot => ({ kind: "board", board }))];
   }
   // Hybrid stacked horizontal pagination:
@@ -390,7 +413,7 @@ function MiniGroup({
           {kind === "agy" ? (
             <AntigravityHubIcon size={20} />
           ) : (
-            <DirectHubIcon size={20} />
+            <DirectHubIcon size={18} />
           )}
         </span>
       </div>
@@ -443,7 +466,7 @@ function MiniGroup({
                 onOpenNode(boardId, node.nodeId);
               }}
             >
-              <BrandIcon brand={node.brand} size={19} className="gb-node-icon" />
+              <BrandIcon brand={node.brand} size={15} className="gb-node-icon" />
               <div class="gb-node-body">
                 <div class="gb-node-top">
                   <span class="gb-node-handle">@{node.handle}</span>
@@ -451,7 +474,7 @@ function MiniGroup({
                     {modeLabel}
                   </span>
                   <span class="gb-node-spacer" />
-                  <span class="gb-node-time">{timeLabel}</span>
+                  <span class={`gb-node-time${act ? " is-live" : " is-settled"}`}>{timeLabel}</span>
                   <StatusLed
                     status={node.status}
                     activityKind={node.activityKind}
@@ -465,7 +488,16 @@ function MiniGroup({
                   </span>
                   {tail.text ? (
                     <span class={`gb-node-tail${tail.cls ? ` ${tail.cls}` : ""}`}>
-                      {tail.text}
+                      {tail.shortText !== tail.text ? (
+                        <>
+                          <span class="gb-node-tail-full">{tail.text}</span>
+                          {tail.shortText ? (
+                            <span class="gb-node-tail-short">{tail.shortText}</span>
+                          ) : null}
+                        </>
+                      ) : (
+                        tail.text
+                      )}
                     </span>
                   ) : null}
                 </div>
@@ -610,7 +642,7 @@ export function GlobalBoardsView({
 
   const totalActive = boards.reduce((sum, b) => sum + b.runningCount, 0);
   const emptyCount = boards.filter((b) => b.nodeCount === 0).length;
-  const showInlineNewCard = orderedBoards.length <= 3;
+  const showInlineNewCard = orderedBoards.length === 0;
 
   const commitRename = (boardId: string) => {
     const cleaned = renameDraft.trim();
@@ -1130,13 +1162,20 @@ export function GlobalBoardsView({
           ref={viewportRef}
           onScroll={handleViewportScroll}
         >
-          {pages.map((slots, pageIdx) => (
+          {pages.map((slots, pageIdx) => {
+            const gridCountClass =
+              slots.length === 1 && slots[0].kind === "board"
+                ? " is-count-1"
+                : slots.length === 2
+                  ? " is-count-2"
+                  : " is-count-many";
+            return (
             <section
               key={`page-${pageIdx}`}
               class="gb-page"
               aria-label={`Boards page ${pageIdx + 1}`}
             >
-              <div class="gb-grid">
+              <div class={`gb-grid${gridCountClass}`}>
                 {slots.map((slot) => {
                   if (slot.kind === "board") {
                     return renderBoardCard(slot.board);
@@ -1236,7 +1275,8 @@ export function GlobalBoardsView({
                 })}
               </div>
             </section>
-          ))}
+            );
+          })}
         </div>
       </div>
 

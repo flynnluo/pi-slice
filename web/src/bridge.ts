@@ -171,7 +171,7 @@ export async function connectApp(
     };
   }
 
-  const app = new McpHostClient({ name: "Pi Slice", version: "0.1.9" }, {}, { autoResize: false });
+  const app = new McpHostClient({ name: "Pi Slice", version: "0.2.0" }, {}, { autoResize: false });
   appInstance = app;
 
   // Register notification handlers BEFORE connect() so initial host events are never missed.

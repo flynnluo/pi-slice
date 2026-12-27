@@ -846,7 +846,7 @@ export function ComposerStopIcon({ size = 16, className }: IconProps): JSX.Eleme
       class={className}
       aria-hidden="true"
     >
-      <rect x="4" y="4" width="16" height="16" rx="3" />
+      <rect x="5.5" y="5.5" width="13" height="13" rx="2.4" />
     </svg>
   );
 }

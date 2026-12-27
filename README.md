@@ -5,7 +5,7 @@
 <p>Standalone Antigravity multi-provider subagent workbench and native <code>pi</code> (<code>--mode rpc</code>) side-pane CLI.</p>
 
 <p>
-  <a href="https://github.com/flynnluo/pi-slice/tags"><img alt="Release v0.1.9" src="https://img.shields.io/badge/release-v0.1.9-0f172a?style=flat-square" /></a>
+  <a href="https://github.com/flynnluo/pi-slice/tags"><img alt="Release v0.2.0" src="https://img.shields.io/badge/release-v0.2.0-0f172a?style=flat-square" /></a>
   <a href="LICENSE"><img alt="License MITNC-1.1" src="https://img.shields.io/badge/license-MITNC--1.1-dc2626?style=flat-square" /></a>
   <img alt="Rust 2021" src="https://img.shields.io/badge/rust-edition%202021-334155?style=flat-square" />
 </p>
@@ -16,10 +16,10 @@
 
 ### Highlights
 
-- **Conversation-scoped boards** — Isolated persistent boards per Antigravity `conversation_id` with automatic `pending` board claiming, real-time global `BoardsUpdated` sync with smart auto-follow, an async `tokio` LRU warm subprocess pool, transparent idle hibernation with `--session <jsonl>` wake-up, and cross-board move (drag-to-dock, card/detail menu, or `/move`).
+- **Conversation-scoped boards &amp; Global wall** — Isolated persistent boards per Antigravity `conversation_id` with automatic `pending` board claiming, real-time global `BoardsUpdated` sync with smart auto-follow, an async `tokio` LRU warm subprocess pool, transparent idle hibernation with `--session <jsonl>` wake-up, and a paged 2×2 Global multi-board topology wall (`@container`-responsive spine-tree cards, drag-to-move / `⌥`-drag-to-fork with explicit AGY/Pi target dock, and board drag-reorder).
 - **Two built-in roles &amp; isolation** — `reviewer` (`readonly`, `high`) and `worker` (`write`, `high`), with optional `isolated: true` ephemeral `git worktree` sandboxes and scoped single-line diff summaries for parallel overlapping edits.
-- **Native MCP App workbench** — Side-pane / global workbench (`ui://pi-slice/app.html`) and transparent Task-style inline steps card (`ui://pi-slice/inline.html`) featuring a left-to-right fan-out relationship topology (compact hub badges, 48px two-line micro-cards, 4-slot physical stacked deck, organic multi-mode SVG beams), 5-color semantic LEDs, live-activity cards, editorial `DetailView`, LCS `<DiffView />`, and History cascade delete with `Fork` &amp; `Adopt`.
-- **Pure CLI slash composer** — Built-in `/model`, instant-save `/scoped-models`, `/tree`, `/session`, `/diff`, `/fork`, `/export`, `/reload`, and `/move`, plus discovery of local `pi` skills and prompt templates.
+- **Native MCP App workbench** — Zero-dependency SEP-1865 bridge serving the side-pane / global workbench (`ui://pi-slice/app.html`) and transparent Task-style inline steps card (`ui://pi-slice/inline.html`), featuring a centered adaptive LR topology (hub-click collapse, pure-GPU tidal rounded-square mist breathing, multi-particle `offset-path` comets, focus dimming), zero-shift overlay actions, widescreen dual-domain Overview &amp; Master-Detail split rail, AGY-native `DetailView` reading (nested Markdown lists, scrollable tables, cross-turn exploration rail, grep-first tool summaries), synced frozen-duration inline timers, 5-color semantic LEDs, LCS `<DiffView />`, and History cascade delete with `Fork` &amp; `Adopt`.
+- **Pure CLI slash composer &amp; native auth** — Grouped `/` command palette (`/model`, instant-save `/scoped-models`, `/thinking`, `/mode`, `/spawn`, `/fork`, `/tree`, `/session`, `/diff`, `/resume`, `/new`, `/compact`, `/stop`, `/name`, `/move`, `/delete`, `/clear`, `/ctx`, `/global`, `/login`, `/logout`), local `pi` skills &amp; prompt template discovery, and full keyboard flow (`/` quick-focus in Overview &amp; Detail, `⌘↑/↓` timeline jump, `⌥↑/↓` sibling switching, `⌘K` History).
 - **Peer relay &amp; zero-spam handoff** — Route A `context_from` upstream relay and Route B parent-child IPC socket (`max_peer_hops = 4`), concise settled English summaries on AGY-invoked calls, and manual Beam-to-AGY collapsed pill docking (`updateModelContext`).
 
 ### Quick Start
@@ -44,16 +44,16 @@ npm install && make check && make install
 | `pi_wait` | Await settlement of specified targets or all active nodes and return concise summaries |
 | `pi_query` | Inspect `board`, `inspect` raw transcripts/diffs, list `models`, browse `history`, or `pull_session` (`fork` / `adopt`) |
 
-App-only MCP tools (`ui_bootstrap`, `ui_events`, `ui_dispatch`) drive the two SEP-1865 UI resources: `ui://pi-slice/app.html` (`aux_pane` / `global`) and `ui://pi-slice/inline.html` (bound to `pi_subagent` and `pi_wait`).
+App-only MCP tools (`ui_bootstrap`, `ui_events`, `ui_dispatch`) drive the two SEP-1865 UI resources: `ui://pi-slice/app.html` (`aux_pane` / `global`) and `ui://pi-slice/inline.html` (bound to `pi_subagent`, `pi_wait`, and `pi_interact`).
 
 </details>
 
 <details>
 <summary><b>Architecture &amp; verification</b></summary>
 
-- **Rust async engine (`src/`)** — Stdio MCP server (`src/mcp/`), board storage, archive scanning, and `git worktree` isolation (`src/board/`), `tokio` subprocess pool &amp; event bus (`src/engine/`), parent-child peer IPC bridge (`src/peer/`), model catalog with real per-model `thinkingLevelMap` cache (`src/catalog.rs`), and `PreInvocation` hook (`src/hook.rs`).
-- **Preact UI bundles (`web/`)** — Single-file offline HTML bundles compiled by `esbuild` with host theme variable mapping: `dist/app.html` (`<= 1 MiB`) and `dist/inline.html` (`<= 512 KiB`).
-- **Verification gates (`make check`)** — Checks version sync across `Cargo.toml`, `plugin/plugin.json`, and `web/package.json`, validates `src/peer/peer_bridge.mjs` syntax, runs TypeScript typecheck, enforces bundle budgets, and executes all unit tests plus 11 end-to-end integration gates in `tests/e2e.rs`.
+- **Rust async engine (`src/`)** — Stdio MCP server (`src/mcp/`), board storage, archive scanning, and `git worktree` isolation (`src/board/`), `tokio` subprocess pool &amp; event bus (`src/engine/`), native provider auth bridge (`src/auth/`), parent-child peer IPC bridge (`src/peer/`), model catalog with real per-model `thinkingLevelMap` cache (`src/catalog.rs`), and `PreInvocation` hook (`src/hook.rs`).
+- **Preact UI bundles (`web/`)** — Zero-dependency SEP-1865 host bridge compiled into single-file offline HTML bundles by `esbuild` with host theme variable mapping: `dist/app.html` (`<= 1 MiB`) and `dist/inline.html` (`<= 512 KiB`).
+- **Verification gates (`make check`)** — Checks version sync across `Cargo.toml`, `plugin/plugin.json`, and `web/package.json`, validates `src/peer/peer_bridge.mjs` and `src/auth/auth_bridge.mjs` syntax, runs TypeScript typecheck, enforces bundle budgets, and executes all unit tests plus 11 end-to-end integration gates in `tests/e2e.rs`.
 
 </details>
 
@@ -66,7 +66,7 @@ pi-slice/
 ├── Cargo.toml          # Standalone Rust crate & release profile
 ├── Makefile            # web, build, check, install, clean targets
 ├── plugin/             # Antigravity manifest, mcp_config, hooks, rules, skill, logo
-├── src/                # Rust engine (board, engine, mcp, peer, catalog, hook)
+├── src/                # Rust engine (auth, board, engine, mcp, peer, catalog, hook)
 ├── web/                # Preact + @preact/signals workbench & inline steps UI
 └── tests/              # End-to-end verification suite (11 gates)
 ```

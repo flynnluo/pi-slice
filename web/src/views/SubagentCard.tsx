@@ -89,17 +89,26 @@ function compactDiffStat(raw: string | null | undefined): string | null {
 
 /** Client-side Markdown stripper so even older persisted summaries render cleanly. */
 function cleanPreviewText(raw: string): string {
-  return raw
+  const cleaned = raw
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/(?:^|\s)#{1,6}\s+/g, " ")
-    .replace(/(?:^|\s)(?:-{3,}|\*{3,}|_{3,})(?=\s|$)/g, " ")
-    .replace(/^\s*[-*>]\s+/gm, "")
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+    .replace(/^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$/gm, "")
+    .replace(/^[ \t]*[-*>][ \t]+/gm, "")
     .replace(/\*\*/g, "")
     .replace(/__/g, "")
-    .replace(/`/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/`/g, "");
+  const lines = cleaned
+    .split(/\r?\n+/)
+    .map((l) => l.replace(/[ \t]+/g, " ").trim())
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+  let out = lines[0];
+  for (let i = 1; i < lines.length; i += 1) {
+    const sep = /[.!?。！？:：;；—–-]$/.test(out) ? " " : " — ";
+    out += sep + lines[i];
+  }
+  return out.replace(/\s+/g, " ").trim();
 }
 
 async function copyBranchMergeCmd(branch: string): Promise<void> {
@@ -179,6 +188,8 @@ export function SubagentCard({
   const visibleFiles = node.touchedFiles.slice(0, 4);
   const extraFileCount = Math.max(0, node.touchedFiles.length - visibleFiles.length);
   const diffSummary = compactDiffStat(node.diffStat);
+  const pinnedActionCount =
+    (active ? 1 : 0) + (canDockToAgy && justBeamed ? 1 : 0);
 
   const handleCardKeyDown = (e: KeyboardEvent) => {
     if (e.target !== e.currentTarget) return;
@@ -190,7 +201,7 @@ export function SubagentCard({
 
   return (
     <article
-      class={`subagent-card${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isHighlighted ? " is-highlighted" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
+      class={`subagent-card${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isHighlighted ? " is-highlighted" : ""}${forkOpen ? " has-menu-open" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
       style={{ "--card-brand": brandColor } as JSX.CSSProperties}
       role="button"
       tabIndex={0}
@@ -209,7 +220,7 @@ export function SubagentCard({
       {/* Row 1: Bare True-Color Brand Icon, Bright @handle, LED, Semantic Role Pill, Timer & Smart-Reveal Actions */}
       <div class="card-header">
         <div class="card-identity">
-          <BrandIcon brand={node.brand} size={20} className="card-brand-icon" />
+          <BrandIcon brand={node.brand} size={16} className="card-brand-icon" />
 
           <span class="card-handle">@{node.handle}</span>
 
@@ -230,7 +241,9 @@ export function SubagentCard({
           </span>
         </div>
 
-        <div class="card-right-slot">
+        <div
+          class={`card-right-slot${pinnedActionCount === 2 ? " has-pin-2" : pinnedActionCount === 1 ? " has-pin-1" : ""}`}
+        >
           <span class={`card-timer${active ? " is-live" : ""}`}>
             {active
               ? formatElapsed(node.startedAt ?? node.createdAt, now)
@@ -469,7 +482,13 @@ export function SubagentCard({
         <p class="card-brief">{brief}</p>
       ) : node.status === "aborted" ? (
         <div class="card-aborted-line">Aborted before completion.</div>
-      ) : null}
+      ) : (
+        <p class="card-empty-hint">
+          {node.status === "hibernated"
+            ? "Sleeping — send a message to wake"
+            : "Ready — send a message to start"}
+        </p>
+      )}
 
       {/* Row 4: Touched Files & Diff Stat Footer */}
       {visibleFiles.length > 0 ||

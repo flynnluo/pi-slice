@@ -17,12 +17,13 @@
 }
 
 .subagent-card {
+  --card-surface: var(--bg-secondary);
   position: relative;
   width: 100%;
   padding: 12px 13px;
   border-radius: 12px;
   border: 1px solid var(--border-secondary);
-  background: var(--bg-secondary);
+  background: var(--card-surface);
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -41,9 +42,10 @@
 }
 
 .ov-section-label {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
   padding: 0 2px;
   font-size: 11px;
   font-weight: 500;
@@ -51,10 +53,43 @@
   font-variant-numeric: tabular-nums;
 }
 
+.ov-section-label::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  margin-left: 4px;
+  background: linear-gradient(
+    to right,
+    var(--border-secondary) 0%,
+    var(--border-secondary) 72%,
+    transparent 100%
+  );
+}
+
+.card-empty-hint {
+  margin: 0;
+  padding-left: 24px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-tertiary);
+  opacity: 0.72;
+}
+
 .ov-section-count {
-  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
-  opacity: 0.85;
 }
 
 .move-pop-wrap {
@@ -115,12 +150,13 @@
 
 .subagent-card:hover,
 .subagent-card.is-highlighted {
+  --card-surface: color-mix(in srgb, var(--bg-tertiary) 62%, var(--bg-secondary));
   border-color: color-mix(
     in srgb,
     var(--card-brand, var(--border-primary)) 46%,
     var(--border-primary)
   );
-  background: color-mix(in srgb, var(--bg-tertiary) 62%, var(--bg-secondary));
+  background: var(--card-surface);
 }
 
 /* Subtle top-edge status sheen & border tint for active / error states */
@@ -131,7 +167,7 @@
       color-mix(in srgb, var(--led-yellow) 9%, transparent) 0%,
       transparent 72%
     ),
-    var(--bg-secondary);
+    var(--card-surface);
   border-color: color-mix(in srgb, var(--led-yellow) 26%, var(--border-secondary));
 }
 
@@ -142,7 +178,7 @@
       color-mix(in srgb, var(--led-green) 10%, transparent) 0%,
       transparent 72%
     ),
-    var(--bg-secondary);
+    var(--card-surface);
   border-color: color-mix(in srgb, var(--led-green) 28%, var(--border-secondary));
 }
 
@@ -153,7 +189,7 @@
       color-mix(in srgb, var(--led-red) 10%, transparent) 0%,
       transparent 72%
     ),
-    var(--bg-secondary);
+    var(--card-surface);
   border-color: color-mix(in srgb, var(--led-red) 38%, var(--border-secondary));
 }
 
@@ -169,7 +205,7 @@
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
-  min-height: 24px;
+  height: 24px;
 }
 
 .card-identity {
@@ -248,6 +284,15 @@
   justify-content: flex-end;
   gap: 4px;
   flex-shrink: 0;
+  height: 24px;
+}
+
+.card-right-slot.has-pin-1 {
+  padding-right: 30px;
+}
+
+.card-right-slot.has-pin-2 {
+  padding-right: 58px;
 }
 
 .card-timer {
@@ -263,26 +308,28 @@
   font-weight: 600;
 }
 
-.subagent-card:hover .card-timer:not(.is-live),
-.subagent-card:focus-within .card-timer:not(.is-live) {
+.subagent-card:hover .card-timer,
+.subagent-card:focus-within .card-timer,
+.subagent-card.has-menu-open .card-timer {
   opacity: 0;
 }
 
 .card-actions {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   gap: 2px;
   opacity: 0;
   pointer-events: none;
-  position: absolute;
-  right: 0;
   transition: opacity var(--dur-fast) ease;
 }
 
 .card-actions.is-active-only,
 .card-actions.is-beamed-pin,
 .card-actions.is-menu-open {
-  position: static;
   opacity: 1;
   pointer-events: auto;
 }
@@ -304,7 +351,8 @@
 .card-actions.is-menu-open {
   opacity: 1;
   pointer-events: auto;
-  position: static;
+  padding-left: 16px;
+  background: linear-gradient(90deg, transparent 0%, var(--card-surface) 16px);
 }
 
 .subagent-card:hover .card-actions > *,
@@ -313,17 +361,12 @@
   display: inline-flex;
 }
 
-.subagent-card:hover .card-timer:not(.is-live),
-.subagent-card:focus-within .card-timer:not(.is-live) {
-  display: none;
-}
-
 .card-action-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border-radius: 7px;
   border: 1px solid transparent;
@@ -370,7 +413,7 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
-  padding-left: 28px;
+  padding-left: 24px;
   font-size: 11.5px;
   color: var(--text-tertiary);
   white-space: nowrap;
@@ -455,7 +498,7 @@
   gap: 6px;
   min-height: 24px;
   padding: 5px 10px;
-  margin-left: 28px;
+  margin-left: 24px;
   border-radius: 7px;
   background: color-mix(in srgb, var(--text-primary) 4.5%, transparent);
   border: 1px solid color-mix(in srgb, var(--border-secondary) 68%, transparent);
@@ -486,7 +529,7 @@
 
 .card-brief {
   margin: 0;
-  padding-left: 28px;
+  padding-left: 24px;
   font-size: 12.5px;
   line-height: 1.48;
   color: var(--text-secondary);
@@ -505,7 +548,7 @@
 
 .card-conclusion {
   margin: 0;
-  padding-left: 28px;
+  padding-left: 24px;
   font-size: 12.5px;
   line-height: 1.48;
   color: var(--text-secondary);
@@ -517,7 +560,7 @@
 }
 
 .card-error-line {
-  margin-left: 28px;
+  margin-left: 24px;
   padding: 5px 9px;
   border-radius: 7px;
   background: var(--bg-danger);
@@ -530,7 +573,7 @@
 }
 
 .card-aborted-line {
-  padding-left: 28px;
+  padding-left: 24px;
   font-size: 11.5px;
   color: var(--text-warning);
 }
@@ -542,7 +585,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
-  padding-left: 28px;
+  padding-left: 24px;
   padding-top: 2px;
 }
 

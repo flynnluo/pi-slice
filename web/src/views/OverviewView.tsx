@@ -285,7 +285,7 @@ export function OverviewView({
                     }}
                   >
                     <AntigravityHubIcon size={14} />
-                    <DirectHubIcon size={14} />
+                    <DirectHubIcon size={13} />
                     <span class="rel-graph-expand-meta">
                       · {activeCount > 0 ? `${activeCount} active` : `${ids.length} agents`}
                     </span>
@@ -340,6 +340,7 @@ export function OverviewView({
             <div class="overview-single-graph">
               <RelationshipGraph onSelectNode={onSelectNode} />
             </div>
+            {!isGraphCollapsed ? <div class="ov-topo-sep" aria-hidden="true" /> : null}
             <section class="subagent-list is-grid" aria-label="Subagents on this board">
               {ids.map(renderCard)}
             </section>
@@ -359,16 +360,19 @@ export function OverviewView({
                 </section>
                 <section class="subagent-list" aria-label="Pi sessions">
                   <div class="ov-section-label" title="Pi" aria-label={`Pi ${piIds.length}`}>
-                    <DirectHubIcon size={14} />
+                    <DirectHubIcon size={13} />
                     <span class="ov-section-count">{piIds.length}</span>
                   </div>
                   {piIds.map(renderCard)}
                 </section>
               </div>
             ) : (
-              <section class="subagent-list" aria-label="Subagents on this board">
-                {ids.map(renderCard)}
-              </section>
+              <>
+                {!isGraphCollapsed ? <div class="ov-topo-sep" aria-hidden="true" /> : null}
+                <section class="subagent-list" aria-label="Subagents on this board">
+                  {ids.map(renderCard)}
+                </section>
+              </>
             )}
           </div>
         )}

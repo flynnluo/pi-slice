@@ -495,16 +495,34 @@ function derivePalette(
     return { open: false, mode: "spawn", items: [] };
   }
 
-  // Root slash command picker (built-in commands + discovered local pi skills & prompts)
+  // Root slash command picker (name & alias match only, ranked exact > prefix > alias > substring)
   if (!text.includes(" ")) {
     const q = text.toLowerCase();
-    const builtinItems: PaletteItem[] = SLASH_COMMANDS.filter(
-      (cmd) =>
-        cmd.name.startsWith(q) ||
-        cmd.aliases.some((al) => al.startsWith(q)) ||
-        cmd.description.toLowerCase().includes(q.slice(1)) ||
-        (cmd.name === "/name" && !activeNode && "board".includes(q.slice(1))),
-    ).map((command) => ({
+    const qRaw = q.slice(1);
+
+    const builtinRanked = SLASH_COMMANDS.map((cmd, idx) => {
+      if (qRaw.length === 0) return { cmd, idx, rank: 0 };
+      const name = cmd.name.toLowerCase();
+      const aliases = cmd.aliases.map((al) => al.toLowerCase());
+      let rank = -1;
+      if (name === q || aliases.some((al) => al === q)) {
+        rank = 0;
+      } else if (name.startsWith(q)) {
+        rank = 1;
+      } else if (aliases.some((al) => al.startsWith(q))) {
+        rank = 2;
+      } else if (
+        name.slice(1).includes(qRaw) ||
+        aliases.some((al) => al.slice(1).includes(qRaw))
+      ) {
+        rank = 3;
+      }
+      return { cmd, idx, rank };
+    })
+      .filter((item) => item.rank >= 0)
+      .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx));
+
+    const builtinItems: PaletteItem[] = builtinRanked.map(({ cmd: command }) => ({
       kind: "command",
       id: `cmd-${command.name}`,
       command:
@@ -518,18 +536,25 @@ function derivePalette(
           : command,
     }));
 
-    const localItems: PaletteItem[] = piCommands
-      .filter(
-        (pc) =>
-          pc.name.toLowerCase().includes(q.slice(1)) ||
-          pc.description.toLowerCase().includes(q.slice(1)),
-      )
-      .slice(0, 16)
-      .map((entry) => ({
-        kind: "pi_command",
-        id: `pi-cmd-${entry.name}`,
-        entry,
-      }));
+    const localRanked = piCommands
+      .map((entry, idx) => {
+        if (qRaw.length === 0) return { entry, idx, rank: 0 };
+        const name = entry.name.toLowerCase();
+        let rank = -1;
+        if (name === qRaw) rank = 0;
+        else if (name.startsWith(qRaw)) rank = 1;
+        else if (name.includes(qRaw)) rank = 2;
+        return { entry, idx, rank };
+      })
+      .filter((item) => item.rank >= 0)
+      .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+      .slice(0, 16);
+
+    const localItems: PaletteItem[] = localRanked.map(({ entry }) => ({
+      kind: "pi_command",
+      id: `pi-cmd-${entry.name}`,
+      entry,
+    }));
 
     const items = [...builtinItems, ...localItems];
     return { open: items.length > 0, mode: "command", items };
@@ -2209,12 +2234,12 @@ export function CliComposer({
     }
 
     if (palette.open && palette.items.length > 0) {
-      if (e.key === "ArrowDown") {
+      if (e.key === "ArrowDown" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         setSelectedIndex((prev) => (prev + 1) % palette.items.length);
         return;
       }
-      if (e.key === "ArrowUp") {
+      if (e.key === "ArrowUp" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         setSelectedIndex((prev) => (prev - 1 + palette.items.length) % palette.items.length);
         return;
@@ -2329,7 +2354,12 @@ export function CliComposer({
     }
 
     // Multiline-aware prompt history navigation
-    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+    if (
+      (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey
+    ) {
       const ta = textareaRef.current;
       const hist = historyRef.current;
       if (ta && hist.length > 0 && ta.selectionStart === ta.selectionEnd) {

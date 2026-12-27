@@ -501,14 +501,31 @@ pub fn clean_markdown_snippet(raw: &str, max_chars: usize) -> String {
             .replace("**", "")
             .replace("__", "")
             .replace('`', "");
+        let mut line_buf = String::new();
         for token in plain.split_whitespace() {
             if token.len() >= 3 && token.chars().all(|c| matches!(c, '-' | '*')) {
                 continue;
             }
-            if !cleaned.is_empty() {
-                cleaned.push(' ');
+            if !line_buf.is_empty() {
+                line_buf.push(' ');
             }
-            cleaned.push_str(token);
+            line_buf.push_str(token);
+        }
+        if !line_buf.is_empty() {
+            if !cleaned.is_empty() {
+                let ends_terminal = cleaned.chars().last().is_some_and(|c| {
+                    matches!(
+                        c,
+                        '.' | '!' | '?' | '。' | '！' | '？' | ':' | '：' | ';' | '；' | '—' | '–' | '-'
+                    )
+                });
+                if ends_terminal {
+                    cleaned.push(' ');
+                } else {
+                    cleaned.push_str(" — ");
+                }
+            }
+            cleaned.push_str(&line_buf);
         }
         if cleaned.chars().count() >= max_chars.saturating_add(16) {
             break;
@@ -777,11 +794,15 @@ mod tests {
                 "### 3. **Audit** (`src/lib.rs`) --- see [docs](https://example.com)\n```\ncode\n```",
                 80
             ),
-            "3. Audit (src/lib.rs) see docs code"
+            "3. Audit (src/lib.rs) see docs — code"
         );
         assert_eq!(
             clean_markdown_snippet("# Summary\n---\n__Done__ with `foo`", 80),
-            "Summary Done with foo"
+            "Summary — Done with foo"
+        );
+        assert_eq!(
+            clean_markdown_snippet("Done.\nNext line", 80),
+            "Done. Next line"
         );
     }
 

@@ -151,10 +151,33 @@
 
 @media (min-width: 700px) {
   .gb-page {
-    overflow-y: hidden;
+    overflow-y: auto;
   }
 
-  .gb-grid {
+  .gb-grid.is-count-1 {
+    max-width: 920px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    height: auto;
+  }
+
+  .gb-grid.is-count-1 .gb-card {
+    min-height: 260px;
+    height: auto;
+  }
+
+  .gb-grid.is-count-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto;
+    height: auto;
+  }
+
+  .gb-grid.is-count-2 .gb-card {
+    min-height: 280px;
+    height: auto;
+  }
+
+  .gb-grid.is-count-many {
     height: 100%;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: repeat(2, minmax(0, 1fr));
@@ -372,7 +395,7 @@
   scrollbar-color: var(--border-primary) transparent;
 }
 
-@container (min-width: 520px) {
+@container (min-width: 620px) {
   .gb-mini-topo.is-dual-hub {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -395,11 +418,36 @@
 
 .gb-mini-group {
   position: relative;
+  container-type: inline-size;
   width: 100%;
   min-width: 0;
   border-radius: 10px;
   overflow: visible;
   transition: box-shadow 140ms ease, background-color 140ms ease;
+}
+
+.gb-mini-topo:not(.is-dual-hub) .gb-mini-list {
+  right: auto;
+  width: min(calc(100% - 42px), 400px);
+}
+
+@container (max-width: 339px) {
+  .gb-node-time.is-settled {
+    display: none;
+  }
+
+  .gb-node-tail-full {
+    display: none;
+  }
+
+  .gb-node-tail-short {
+    display: inline;
+  }
+
+  .gb-node-card {
+    padding: 7px 10px 7px 9px;
+    gap: 8px;
+  }
 }
 
 .gb-mini-group.is-branch-move {
@@ -699,7 +747,7 @@
 
 .gb-overflow-pill {
   align-self: flex-start;
-  margin-left: 36px;
+  margin-left: 42px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -885,6 +933,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.gb-node-tail-short {
+  display: none;
+}
+
 .gb-node-tail.is-live {
   color: var(--text-secondary);
 }
@@ -952,7 +1004,7 @@
   text-align: left;
   cursor: pointer;
   z-index: 1;
-  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, transform var(--dur-fast) ease;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
 }
 
 .gb-deck-card::before,
@@ -983,7 +1035,7 @@
 
 .gb-deck-card:hover {
   border-color: color-mix(in srgb, var(--accent-solid) 45%, var(--border-primary));
-  transform: translateY(-1px);
+  background: color-mix(in srgb, var(--bg-tertiary) 45%, var(--bg-secondary));
 }
 
 .gb-deck-thumbs {

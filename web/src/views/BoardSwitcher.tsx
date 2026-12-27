@@ -139,12 +139,6 @@ export function BoardSwitcher({
         onClick={() => setOpen((prev) => !prev)}
       >
         <span class="board-switcher-label">{triggerLabel}</span>
-        {activeBoard && activeBoard.runningCount > 0 ? (
-          <span
-            class="pi-led pi-led-sm is-streaming"
-            title={`${activeBoard.runningCount} running`}
-          />
-        ) : null}
         <ChevronIcon size={13} direction={open ? "up" : "down"} />
       </button>
 

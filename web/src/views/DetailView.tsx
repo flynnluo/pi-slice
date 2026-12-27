@@ -1160,12 +1160,10 @@ function DetailTimeline({
   const stream = streamSignal.value;
   const timelineRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
-  const [showLatestPill, setShowLatestPill] = useState(false);
 
   // Reset stick-to-bottom when navigating to another node
   useEffect(() => {
     pinnedRef.current = true;
-    setShowLatestPill(false);
     const raf = requestAnimationFrame(() => {
       const el = timelineRef.current;
       if (el) {
@@ -1196,18 +1194,50 @@ function DetailTimeline({
     const el = timelineRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const atBottom = distanceFromBottom <= 48;
-    pinnedRef.current = atBottom;
-    setShowLatestPill(!atBottom && el.scrollHeight > el.clientHeight + 80);
+    pinnedRef.current = distanceFromBottom <= 48;
   }, []);
 
   const scrollToLatest = useCallback(() => {
     const el = timelineRef.current;
     if (!el) return;
     pinnedRef.current = true;
-    setShowLatestPill(false);
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, []);
+
+  const scrollToTop = useCallback(() => {
+    const el = timelineRef.current;
+    if (!el) return;
+    pinnedRef.current = false;
+    el.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
+
+  // ⌘↓ jumps to latest (re-enables auto-follow); ⌘↑ jumps to top
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (tag === "SELECT" || target.isContentEditable) return;
+        if (
+          (tag === "INPUT" || tag === "TEXTAREA") &&
+          (target as HTMLInputElement | HTMLTextAreaElement).value.length > 0
+        ) {
+          return;
+        }
+      }
+      e.preventDefault();
+      if (e.key === "ArrowDown") {
+        scrollToLatest();
+      } else {
+        scrollToTop();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [scrollToLatest, scrollToTop]);
 
   const executeDelegatedAction = useCallback(
     (targetEl: HTMLElement, event: Event): boolean => {
@@ -1392,16 +1422,6 @@ function DetailTimeline({
           </div>
         )}
       </div>
-
-      <button
-        type="button"
-        class={`dv-latest-pill${showLatestPill ? " is-visible" : ""}`}
-        onClick={scrollToLatest}
-        tabIndex={showLatestPill ? 0 : -1}
-        aria-hidden={!showLatestPill}
-      >
-        ↓ Latest
-      </button>
     </div>
   );
 }
@@ -1897,8 +1917,8 @@ export function DetailView({
                               {sib.role === "worker" ? "Worker" : "Reviewer"}
                             </span>
                           )}
-                          <span class="dv-sib-dd-model">
-                            {shortModelLabel(sib.model)}
+                          <span class="dv-sib-dd-check" aria-hidden="true">
+                            {active ? <CheckIcon size={13} /> : null}
                           </span>
                         </button>
                       );

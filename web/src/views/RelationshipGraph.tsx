@@ -31,12 +31,9 @@ export interface RelationshipGraphProps {
 const MAX_COLLAPSED_SLOTS = 4;
 const DECK_ID = "__stacked_deck__";
 
-const HUB_X = 18;
-const HUB_BADGE = 42;
-const HUB_ZONE_W = 54;
+const HUB_BADGE = 36;
+const HUB_ZONE_W = 36;
 const HUB_CAPTION_H = 0;
-const CURVE_GAP = 28;
-const CARD_X = HUB_X + HUB_ZONE_W + CURVE_GAP; // 100px
 
 const CARD_H = 48;
 const CARD_GAP = 8;
@@ -347,7 +344,7 @@ function resolveBeamMode(node: AgentNodeSummary): string {
 }
 
 function horizontalBezier(from: Point, to: Point): string {
-  const dx = Math.max(16, (to.x - from.x) * 0.55);
+  const dx = Math.max(24, (to.x - from.x) * 0.52);
   return `M ${from.x.toFixed(1)} ${from.y.toFixed(1)} C ${(from.x + dx).toFixed(1)} ${from.y.toFixed(1)}, ${(to.x - dx).toFixed(1)} ${to.y.toFixed(1)}, ${to.x.toFixed(1)} ${to.y.toFixed(1)}`;
 }
 
@@ -384,25 +381,6 @@ function formatRelativeTime(ts: number, now: number): string {
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h ago`;
   return `${Math.floor(h / 24)}d ago`;
-}
-
-function compactLivePhase(node: AgentNodeSummary): string {
-  if (node.status === "spawning") return "Starting…";
-  if (node.status === "compacting") return "Compacting…";
-  const kind = node.activity.kind;
-  if (kind === "streaming") return "Responding…";
-  if (kind === "bash") return "Running shell…";
-  if (kind === "peer") return "Syncing peer…";
-  if (kind === "tool") {
-    const cleaned = (node.activity.summary || "")
-      .replace(/`/g, "")
-      .replace(/^calling\s+/i, "")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (!cleaned) return "Running tool…";
-    return cleaned.length > 26 ? `${cleaned.slice(0, 25)}…` : cleaned;
-  }
-  return "Thinking…";
 }
 
 function splitSubtreeSlots(
@@ -543,6 +521,8 @@ function layoutSubtreeTree(
 function layoutSubtreeLR(
   kind: "agy" | "direct",
   startY: number,
+  hubX: number,
+  cardX: number,
   cardW: number,
   candidates: AgentNodeSummary[],
   childrenByParent: Map<string, AgentNodeSummary[]>,
@@ -559,7 +539,7 @@ function layoutSubtreeLR(
   for (const node of visible) {
     const card: PositionedCard = {
       node,
-      x: CARD_X,
+      x: cardX,
       y,
       width: cardW,
       height: CARD_H,
@@ -577,7 +557,7 @@ function layoutSubtreeLR(
         y += CHILD_GAP;
         const kidCard: PositionedCard = {
           node: kid,
-          x: CARD_X + CHILD_INDENT,
+          x: cardX + CHILD_INDENT,
           y,
           width: Math.max(140, cardW - CHILD_INDENT),
           height: CHILD_H,
@@ -599,7 +579,7 @@ function layoutSubtreeLR(
       key: `${DECK_ID}-${kind}`,
       hubKind: kind,
       nodes: stacked,
-      x: CARD_X,
+      x: cardX,
       y,
       width: cardW,
       height: DECK_H,
@@ -627,15 +607,15 @@ function layoutSubtreeLR(
   return {
     hub: {
       kind,
-      badgeX: HUB_X + (HUB_ZONE_W - HUB_BADGE) / 2,
+      badgeX: hubX + (HUB_ZONE_W - HUB_BADGE) / 2,
       badgeY,
       badgeSize: HUB_BADGE,
       rightAnchor: {
-        x: HUB_X + (HUB_ZONE_W + HUB_BADGE) / 2,
+        x: hubX + (HUB_ZONE_W + HUB_BADGE) / 2,
         y: badgeY + HUB_BADGE / 2,
       },
       bottomAnchor: {
-        x: HUB_X + HUB_ZONE_W / 2,
+        x: hubX + HUB_ZONE_W / 2,
         y: badgeY + HUB_BADGE,
       },
     },
@@ -655,7 +635,30 @@ function computeGraphLayout(
 ): GraphLayout {
   const width = Math.max(260, Math.round(canvasWidth));
   const rightMargin = hasPeerEdges ? 18 : 4;
-  const cardW = Math.max(176, width - CARD_X - rightMargin);
+  const peerReserve = hasPeerEdges ? 18 : 0;
+  const usableW = Math.max(240, width - peerReserve);
+
+  let curveGap: number;
+  let cardW: number;
+  if (usableW >= 500) {
+    curveGap = Math.min(84, Math.max(68, Math.round(usableW * 0.125)));
+    cardW = Math.min(305, Math.max(275, Math.round(usableW * 0.50)));
+  } else if (usableW >= 360) {
+    curveGap = Math.min(56, Math.max(48, Math.round(usableW * 0.125)));
+    cardW = Math.min(275, Math.max(248, usableW - HUB_ZONE_W - curveGap - 28));
+  } else {
+    curveGap = Math.max(30, Math.round(usableW * 0.10));
+    cardW = Math.max(176, usableW - HUB_ZONE_W - curveGap - 16);
+  }
+  if (HUB_ZONE_W + curveGap + cardW > usableW - 12) {
+    cardW = Math.max(176, usableW - 12 - HUB_ZONE_W - curveGap);
+  }
+  if (HUB_ZONE_W + curveGap + cardW > usableW - 12) {
+    curveGap = Math.max(30, usableW - 12 - HUB_ZONE_W - cardW);
+  }
+  const diagramW = HUB_ZONE_W + curveGap + cardW;
+  const hubX = Math.max(12, Math.round((usableW - diagramW) / 2));
+  const cardX = hubX + HUB_ZONE_W + curveGap;
 
   const nodeById = new Map<string, AgentNodeSummary>();
   for (const n of nodes) nodeById.set(n.nodeId, n);
@@ -711,6 +714,8 @@ function computeGraphLayout(
       : layoutSubtreeLR(
           "agy",
           cursorY,
+          hubX,
+          cardX,
           cardW,
           agyCandidates,
           childrenByParent,
@@ -744,6 +749,8 @@ function computeGraphLayout(
       : layoutSubtreeLR(
           "direct",
           cursorY,
+          hubX,
+          cardX,
           cardW,
           directCandidates,
           childrenByParent,
@@ -930,13 +937,35 @@ export function RelationshipGraph({
     }
   }, [layout.hasOverflow, deckExpanded]);
 
+  const hasFocusHover = Boolean(
+    hovered &&
+      nodes.length >= 2 &&
+      (layout.posById.has(hovered) || layout.deckByNodeId.has(hovered)),
+  );
   const highlightedIds = new Set<string>();
   const highlightedDecks = new Set<string>();
+  let hoveredHubKind: "agy" | "direct" | null = null;
   if (hovered) {
     highlightedIds.add(hovered);
-    const hoveredNode = nodes.find((n) => n.nodeId === hovered);
+    const hoveredNode = nodeMap.get(hovered);
     if (hoveredNode?.parent.kind === "node") {
       highlightedIds.add(hoveredNode.parent.id);
+    }
+    for (const n of nodes) {
+      if (n.parent.kind === "node" && n.parent.id === hovered) {
+        highlightedIds.add(n.nodeId);
+      }
+    }
+    if (hoveredNode) {
+      let root: AgentNodeSummary = hoveredNode;
+      let guard = 0;
+      while (root.parent.kind === "node" && guard < 8) {
+        const p = nodeMap.get(root.parent.id);
+        if (!p) break;
+        root = p;
+        guard += 1;
+      }
+      hoveredHubKind = root.parent.kind === "direct" ? "direct" : "agy";
     }
     const deck = layout.deckByNodeId.get(hovered);
     if (deck) highlightedDecks.add(deck.key);
@@ -970,11 +999,16 @@ export function RelationshipGraph({
     if (!fromPt || !toPt || (fromPt.x === toPt.x && fromPt.y === toPt.y)) {
       continue;
     }
+    const isHi = hovered === edge.fromNodeId || hovered === edge.toNodeId;
+    if (isHi && hovered) {
+      highlightedIds.add(edge.fromNodeId);
+      highlightedIds.add(edge.toNodeId);
+    }
     visiblePeerEdges.push({
       edge,
       fromPt,
       toPt,
-      isHighlighted: hovered === edge.fromNodeId || hovered === edge.toNodeId,
+      isHighlighted: isHi,
     });
   }
 
@@ -1000,7 +1034,7 @@ export function RelationshipGraph({
     if (pulse.kind === "beam_agy" || pulse.toTarget === "agy") {
       const hubAnchor =
         layout.agyHub?.rightAnchor ??
-        layout.directHub?.rightAnchor ?? { x: HUB_X + HUB_ZONE_W, y: layout.height / 2 };
+        layout.directHub?.rightAnchor ?? { x: 64, y: layout.height / 2 };
       renderedPulses.push({
         pulse,
         d: horizontalBezier(srcLeft, hubAnchor),
@@ -1043,10 +1077,10 @@ export function RelationshipGraph({
           {showBoth ? (
             <>
               <AntigravityHubIcon size={14} />
-              <DirectHubIcon size={14} />
+              <DirectHubIcon size={13} />
             </>
           ) : directOnly ? (
-            <DirectHubIcon size={14} />
+            <DirectHubIcon size={13} />
           ) : (
             <AntigravityHubIcon size={14} />
           )}
@@ -1102,20 +1136,24 @@ export function RelationshipGraph({
         <span class="rel-hub-rim" aria-hidden="true" />
         <span class="rel-hub-icon">
           {isAgy ? (
-            <AntigravityHubIcon size={compact ? 20 : 24} />
+            <AntigravityHubIcon size={20} />
           ) : (
-            <DirectHubIcon size={compact ? 20 : 24} />
+            <DirectHubIcon size={compact ? 18 : 19} />
           )}
         </span>
       </>
     );
 
+    const isHubDimmed =
+      hasFocusHover &&
+      hoveredHubKind !== null &&
+      (isAgy ? hoveredHubKind !== "agy" : hoveredHubKind !== "direct");
     return (
       <div
-        class={`rel-hub-anchor${isAgy ? " is-agy" : " is-direct"}${compact ? " is-tree-hub" : ""}`}
+        class={`rel-hub-anchor${isAgy ? " is-agy" : " is-direct"}${compact ? " is-tree-hub" : ""}${isHubDimmed ? " is-dimmed" : ""}`}
         style={
           {
-            left: `${compact ? hub.badgeX : HUB_X}px`,
+            left: `${hub.badgeX}px`,
             top: `${hub.badgeY}px`,
             width: `${compact ? hub.badgeSize : HUB_ZONE_W}px`,
           } as JSX.CSSProperties
@@ -1153,6 +1191,7 @@ export function RelationshipGraph({
     d: string;
     beamMode: string;
     vars: JSX.CSSProperties;
+    isDimmed: boolean;
   }> = [];
 
   const cardPaths = layout.cards.map((pos) => {
@@ -1187,6 +1226,7 @@ export function RelationshipGraph({
         d,
         beamMode,
         vars,
+        isDimmed: hasFocusHover && !highlightedIds.has(node.nodeId),
       });
     }
     return { pos, node, d, active, vars };
@@ -1212,6 +1252,7 @@ export function RelationshipGraph({
         d,
         beamMode: "is-beam-thinking",
         vars,
+        isDimmed: hasFocusHover && !highlightedDecks.has(deck.key),
       });
     }
     return { deck, d, vars };
@@ -1240,9 +1281,10 @@ export function RelationshipGraph({
             const isError = node.status === "error";
             const isAborted = node.status === "aborted";
             const isHi = highlightedIds.has(node.nodeId);
+            const isDim = hasFocusHover && !isHi;
 
             return (
-              <g key={`edge-${node.nodeId}`} style={vars}>
+              <g key={`edge-${node.nodeId}`} class={isDim ? "is-dimmed" : undefined} style={vars}>
                 {active ? (
                   <>
                     <path d={d} class="graph-beam-glow-track" />
@@ -1272,8 +1314,9 @@ export function RelationshipGraph({
             if (!entry) return null;
             const { deck, d, vars } = entry;
             const isHi = highlightedDecks.has(deck.key);
+            const isDim = hasFocusHover && !isHi;
             return (
-              <g key={`edge-${deck.key}`} style={vars}>
+              <g key={`edge-${deck.key}`} class={isDim ? "is-dimmed" : undefined} style={vars}>
                 {deck.hasActive ? (
                   <path d={d} class="graph-beam-active-base" />
                 ) : (
@@ -1288,8 +1331,9 @@ export function RelationshipGraph({
 
           {visiblePeerEdges.map(({ edge, fromPt, toPt, isHighlighted }, idx) => {
             const d = rightEdgePeerArc(fromPt, toPt, 12 + (idx % 2) * 5);
+            const isDim = hasFocusHover && !isHighlighted;
             return (
-              <g key={`peer-${edge.id}`}>
+              <g key={`peer-${edge.id}`} class={isDim ? "is-dimmed" : undefined}>
                 {edge.active ? (
                   <path d={d} class="graph-beam-peer-active-base" />
                 ) : (
@@ -1329,11 +1373,12 @@ export function RelationshipGraph({
                 c.beamMode === "is-beam-tool" ||
                 c.beamMode === "is-beam-streaming";
               const showP3 = c.beamMode === "is-beam-streaming";
+              const dimCls = c.isDimmed ? " is-dimmed" : "";
               return (
                 <>
                   <span
                     key={c.key}
-                    class="rel-beam-comet is-p1"
+                    class={`rel-beam-comet is-p1${dimCls}`}
                     style={
                       {
                         ...c.vars,
@@ -1344,7 +1389,7 @@ export function RelationshipGraph({
                   {showP2 ? (
                     <span
                       key={`${c.key}-p2`}
-                      class="rel-beam-comet is-p2"
+                      class={`rel-beam-comet is-p2${dimCls}`}
                       style={
                         {
                           ...c.vars,
@@ -1356,7 +1401,7 @@ export function RelationshipGraph({
                   {showP3 ? (
                     <span
                       key={`${c.key}-p3`}
-                      class="rel-beam-comet is-p3"
+                      class={`rel-beam-comet is-p3${dimCls}`}
                       style={
                         {
                           ...c.vars,
@@ -1368,7 +1413,7 @@ export function RelationshipGraph({
                   {c.beamMode === "is-beam-tool" ? (
                     <span
                       key={`${c.key}-ret`}
-                      class="rel-beam-comet-return"
+                      class={`rel-beam-comet-return${dimCls}`}
                       style={
                         {
                           ...c.vars,
@@ -1433,18 +1478,12 @@ export function RelationshipGraph({
             const hasTps = node.decodeTps != null && node.decodeTps > 0;
             const hasCtx = node.contextPct != null && Number.isFinite(node.contextPct);
             if (node.activity.kind === "streaming" && hasTps) {
-              tailText =
-                pos.width >= 255
-                  ? `${compactLivePhase(node)} · ${Math.round(node.decodeTps!)} tok/s`
-                  : `${Math.round(node.decodeTps!)} tok/s`;
-            } else {
-              const phase = compactLivePhase(node);
-              tailText =
-                hasCtx && pos.width >= 255
-                  ? `${phase} · ${Math.round(node.contextPct!)}% ctx`
-                  : phase;
+              tailText = `${Math.round(node.decodeTps!)} tok/s`;
+              tailClass = " is-live";
+            } else if (hasCtx) {
+              tailText = `${Math.round(node.contextPct!)}% ctx`;
+              tailClass = " is-live";
             }
-            tailClass = " is-live";
           } else if (isError) {
             tailText = "Error";
             tailClass = " is-err";
@@ -1456,11 +1495,12 @@ export function RelationshipGraph({
           }
 
           const isSelected = selectedNodeId === node.nodeId;
+          const isDim = hasFocusHover && !highlightedIds.has(node.nodeId);
           return (
             <button
               key={node.nodeId}
               type="button"
-              class={`rel-card${pos.isChild ? " is-child" : ""}${active ? " is-active" : ""}${isHi ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}${isError ? " is-error" : ""}${isAborted ? " is-aborted" : ""}`}
+              class={`rel-card${pos.isChild ? " is-child" : ""}${active ? " is-active" : ""}${isHi ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}${isDim ? " is-dimmed" : ""}${isError ? " is-error" : ""}${isAborted ? " is-aborted" : ""}`}
               style={
                 {
                   ...beamVars,
@@ -1500,7 +1540,7 @@ export function RelationshipGraph({
               ) : null}
               <BrandIcon
                 brand={node.brand}
-                size={pos.isChild ? 18 : 20}
+                size={pos.isChild ? 15 : 16}
                 className="rel-card-icon"
               />
               <div class="rel-card-body">
@@ -1523,7 +1563,7 @@ export function RelationshipGraph({
                     </span>
                   )}
                   <span class="rel-card-spacer" />
-                  <span class="rel-card-time">{timeLabel}</span>
+                  {active ? <span class="rel-card-time">{timeLabel}</span> : null}
                   <StatusLed
                     status={node.status}
                     activityKind={node.activity.kind}
@@ -1548,12 +1588,13 @@ export function RelationshipGraph({
 
         {layout.decks.map((deck) => {
           const isHi = highlightedDecks.has(deck.key);
+          const isDim = hasFocusHover && !isHi;
           const previewNodes = deck.nodes.slice(0, 5);
           return (
             <button
               key={deck.key}
               type="button"
-              class={`rel-deck-card${deck.hasActive ? " is-active" : ""}${isHi ? " is-hovered" : ""}`}
+              class={`rel-deck-card${deck.hasActive ? " is-active" : ""}${isHi ? " is-hovered" : ""}${isDim ? " is-dimmed" : ""}`}
               style={{
                 left: `${deck.x}px`,
                 top: `${deck.y}px`,

@@ -735,18 +735,49 @@ function App() {
     showToast("info", `Switched to ${autoFollowEv.title}`);
   }, [autoFollowEv?.seq, bootstrapBoard]);
 
-  // Escape from Global returns to current board Overview
+  const handleQuickCommand = useCallback((cmd: string) => {
+    setPrefillCommand((prev) => ({ text: cmd, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  // Escape from Global returns to current board Overview; "/" focuses Overview Composer
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape" && activeView.peek() === "global" && !historyOpen.peek()) {
         e.preventDefault();
         backToOverview();
+        return;
+      }
+      if (
+        e.key === "/" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        (activeView.peek() === "overview" || activeView.peek() === "detail") &&
+        !historyOpen.peek()
+      ) {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          target?.isContentEditable
+        ) {
+          return;
+        }
+        const ta = document.querySelector<HTMLTextAreaElement>(".cli-textarea");
+        e.preventDefault();
+        if (ta && ta.value.trim().length > 0) {
+          ta.focus();
+        } else {
+          handleQuickCommand("/");
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [handleQuickCommand]);
 
   const handlePruneEmptyBoards = useCallback(() => {
     const currentId = boardMeta.peek()?.boardId;
@@ -761,10 +792,6 @@ function App() {
       }
     });
   }, [handleDispatch]);
-
-  const handleQuickCommand = useCallback((cmd: string) => {
-    setPrefillCommand((prev) => ({ text: cmd, seq: (prev?.seq ?? 0) + 1 }));
-  }, []);
 
   const handleDeleteHistory = useCallback(
     async (filePath: string) => {
