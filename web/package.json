@@ -1,6 +1,6 @@
 {
   "name": "pi-slice-web",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
@@ -9,7 +9,6 @@
     "build": "node build.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/ext-apps": "^1.0.0",
     "@preact/signals": "^2.12.0",
     "preact": "^10.29.0"
   },

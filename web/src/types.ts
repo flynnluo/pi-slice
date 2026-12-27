@@ -705,16 +705,6 @@ export type UiDispatchRequest =
       providerId: string;
     }
   | {
-      action: "get_settings";
-    }
-  | {
-      action: "update_settings";
-      defaultModel?: string;
-      defaultThinking?: ThinkingEffort;
-      clearDefaultModel?: boolean;
-      clearDefaultThinking?: boolean;
-    }
-  | {
       action: "move_node";
       boardId?: string;
       nodeId: string;
@@ -771,15 +761,6 @@ export interface AuthLoginState {
   prompt?: AuthPromptInfo | null;
 }
 
-export interface PiSettingsInfo {
-  defaultProvider?: string | null;
-  defaultModel?: string | null;
-  canonicalDefaultModel?: string | null;
-  defaultThinkingLevel?: ThinkingEffort | null;
-  scopedCount: number;
-  settingsPath: string;
-}
-
 export interface UiDispatchResponse {
   ok: boolean;
   message?: string;
@@ -798,8 +779,5 @@ export interface UiDispatchResponse {
   piCommands?: PiSlashCommandEntry[];
   authProviders?: AuthProviderInfo[];
   authState?: AuthLoginState;
-  settings?: PiSettingsInfo;
-  defaultModel?: string | null;
-  defaultThinking?: ThinkingEffort | null;
   eventCursor?: number;
 }

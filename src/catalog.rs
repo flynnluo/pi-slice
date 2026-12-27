@@ -12,9 +12,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock};
 use tokio::time::timeout;
 
-use crate::domain::{
-    ModelCatalogEntry, PiSettingsInfo, PiSlashCommandEntry, ProviderBrand, ThinkingEffort,
-};
+use crate::domain::{ModelCatalogEntry, PiSlashCommandEntry, ProviderBrand, ThinkingEffort};
 use crate::util;
 
 const MODELS_CACHE_FILE: &str = "models_cache.json";
@@ -315,128 +313,6 @@ impl ModelCatalog {
         let settings_clone = guard.settings.clone();
         apply_settings_to_entries(&mut guard.models, &settings_clone);
         Ok((deduped, guard.models.clone()))
-    }
-
-    /// Reads user settings summary from `~/.pi/agent/settings.json` (preserving mtime cache).
-    pub async fn get_settings_info(&self) -> PiSettingsInfo {
-        self.sync_settings_if_stale().await;
-        let guard = self.state.read().await;
-        let s = &guard.settings;
-        PiSettingsInfo {
-            default_provider: s.default_provider.clone(),
-            default_model: s.default_model.clone(),
-            canonical_default_model: s.canonical_default_model(),
-            default_thinking_level: s.default_thinking_level,
-            scoped_count: s.enabled_models.len(),
-            settings_path: self.settings_path.display().to_string(),
-        }
-    }
-
-    /// Updates default model and/or thinking level in `~/.pi/agent/settings.json` atomically,
-    /// preserving all unrelated keys.
-    pub async fn update_settings(
-        &self,
-        default_model: Option<String>,
-        default_thinking: Option<ThinkingEffort>,
-        clear_default_model: bool,
-        clear_default_thinking: bool,
-    ) -> Result<(PiSettingsInfo, CatalogSnapshot), String> {
-        let mut root_obj = match fs::read_to_string(&self.settings_path) {
-            Ok(raw) => match serde_json::from_str::<Value>(&raw) {
-                Ok(Value::Object(map)) => map,
-                Ok(_) => {
-                    return Err("settings.json root is not a JSON object".to_string());
-                }
-                Err(e) => {
-                    return Err(format!("failed to parse existing settings.json: {e}"));
-                }
-            },
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
-            Err(err) => {
-                return Err(format!(
-                    "failed to read settings.json '{}': {err}",
-                    self.settings_path.display()
-                ));
-            }
-        };
-
-        let mut next_provider: Option<String> = root_obj
-            .get("defaultProvider")
-            .and_then(Value::as_str)
-            .map(ToString::to_string);
-        let mut next_model: Option<String> = root_obj
-            .get("defaultModel")
-            .and_then(Value::as_str)
-            .map(ToString::to_string);
-
-        if clear_default_model {
-            root_obj.remove("defaultProvider");
-            root_obj.remove("defaultModel");
-            next_provider = None;
-            next_model = None;
-        } else if let Some(spec) = default_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-            if let Some((prov, mid)) = spec.split_once('/') {
-                let p = prov.trim();
-                let m = mid.trim();
-                if !p.is_empty() && !m.is_empty() {
-                    root_obj.insert("defaultProvider".to_string(), Value::String(p.to_string()));
-                    root_obj.insert("defaultModel".to_string(), Value::String(m.to_string()));
-                    next_provider = Some(p.to_string());
-                    next_model = Some(m.to_string());
-                }
-            } else {
-                root_obj.remove("defaultProvider");
-                root_obj.insert("defaultModel".to_string(), Value::String(spec.clone()));
-                next_provider = None;
-                next_model = Some(spec);
-            }
-        }
-
-        let mut next_thinking = self.state.read().await.settings.default_thinking_level;
-        if clear_default_thinking {
-            root_obj.remove("defaultThinkingLevel");
-            next_thinking = None;
-        } else if let Some(effort) = default_thinking {
-            let effort_val = serde_json::to_value(effort)
-                .map_err(|e| format!("failed to serialize thinking effort: {e}"))?;
-            root_obj.insert("defaultThinkingLevel".to_string(), effort_val);
-            next_thinking = Some(effort);
-        }
-
-        let serialized = serde_json::to_vec_pretty(&Value::Object(root_obj))
-            .map_err(|e| format!("failed to serialize settings.json: {e}"))?;
-        util::atomic_write_file(&self.settings_path, &serialized).map_err(|e| {
-            format!(
-                "failed to write settings.json '{}': {e}",
-                self.settings_path.display()
-            )
-        })?;
-
-        let new_stamp = read_file_stamp(&self.settings_path);
-        let mut guard = self.state.write().await;
-        guard.settings.default_provider = next_provider;
-        guard.settings.default_model = next_model;
-        guard.settings.default_thinking_level = next_thinking;
-        guard.settings_stamp = new_stamp;
-        guard.settings_loaded = true;
-        let settings_clone = guard.settings.clone();
-        apply_settings_to_entries(&mut guard.models, &settings_clone);
-        let info = PiSettingsInfo {
-            default_provider: guard.settings.default_provider.clone(),
-            default_model: guard.settings.default_model.clone(),
-            canonical_default_model: guard.settings.canonical_default_model(),
-            default_thinking_level: guard.settings.default_thinking_level,
-            scoped_count: guard.settings.enabled_models.len(),
-            settings_path: self.settings_path.display().to_string(),
-        };
-        let eff_default = resolve_effective_default_model(&guard.models, &guard.settings);
-        let snap = CatalogSnapshot {
-            models: guard.models.clone(),
-            scoped_models: guard.settings.enabled_models.clone(),
-            default_model: eff_default,
-            default_thinking: guard.settings.default_thinking_level,
-        };
-        Ok((info, snap))
     }
 
     /// Resolves a model specification (`None`, `"provider/id"`, `"id"`, or family alias like

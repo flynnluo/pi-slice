@@ -297,15 +297,6 @@
   color: var(--text-primary);
 }
 
-.cli-help-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
-  gap: 5px 10px;
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-.cli-help-grid code,
 .cli-stats-grid code {
   font-family: var(--font-code);
   font-size: 11px;
@@ -656,10 +647,9 @@
   font-weight: 500;
 }
 
-/* ---------- Inline /login, /logout, /settings Overlays ---------- */
+/* ---------- Inline /login & /logout Overlays ---------- */
 
-.cli-auth-card,
-.cli-settings-card {
+.cli-auth-card {
   max-height: 360px;
   display: flex;
   flex-direction: column;
@@ -668,8 +658,7 @@
 
 .cli-auth-list-wrap,
 .cli-auth-form,
-.cli-auth-oauth-body,
-.cli-settings-body {
+.cli-auth-oauth-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -748,8 +737,7 @@
 
 .cli-auth-row-actions,
 .cli-auth-form-actions,
-.cli-auth-options,
-.cli-settings-quick {
+.cli-auth-options {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -795,12 +783,6 @@
   font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.08em;
-}
-
-.cli-settings-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
 /* ---------- Reduced Motion ---------- */

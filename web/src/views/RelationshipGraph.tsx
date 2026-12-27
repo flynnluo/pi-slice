@@ -33,12 +33,12 @@ export interface RelationshipGraphProps {
 const MAX_COLLAPSED_SLOTS = 4;
 const DECK_ID = "__stacked_deck__";
 
-const HUB_X = 4;
-const HUB_BADGE = 36;
-const HUB_ZONE_W = 44;
-const HUB_CAPTION_H = 14;
-const CURVE_GAP = 34;
-const CARD_X = HUB_X + HUB_ZONE_W + CURVE_GAP; // 82px
+const HUB_X = 10;
+const HUB_BADGE = 42;
+const HUB_ZONE_W = 54;
+const HUB_CAPTION_H = 0;
+const CURVE_GAP = 32;
+const CARD_X = HUB_X + HUB_ZONE_W + CURVE_GAP; // 96px
 
 const CARD_H = 48;
 const CARD_GAP = 8;
@@ -46,8 +46,8 @@ const DECK_H = 38;
 const CHILD_INDENT = 22;
 const CHILD_H = 44;
 const CHILD_GAP = 6;
-const TREE_GAP_Y = 18;
-const TOP_PAD = 4;
+const TREE_GAP_Y = 24;
+const TOP_PAD = 10;
 
 interface Point {
   x: number;
@@ -97,19 +97,41 @@ interface GraphLayout {
 interface HubRhythm {
   mode: "idle" | "spawning" | "thinking" | "tool" | "streaming";
   activeCount: number;
-  hasError: boolean;
+  streamingCount: number;
+  cleanSettledCount: number;
+  errorCount: number;
+  abortedCount: number;
   activeBrands: AgentNodeSummary["brand"][];
-  eventSig: string;
+}
+
+type HubMilestoneKind = "wake" | "done" | "abort" | "error";
+
+interface HubMilestone {
+  seq: number;
+  kind: HubMilestoneKind;
+  color: string;
+}
+
+interface HubMotionState {
+  haloOn: boolean;
+  driftSeq: number;
+  milestone: HubMilestone | null;
 }
 
 function resolveHubRhythm(hubNodes: AgentNodeSummary[]): HubRhythm {
   const active = hubNodes.filter((n) => isActiveStatus(n.status));
-  const hasError = hubNodes.some((n) => n.status === "error");
-  const settledCount = hubNodes.length - active.length;
+  const streamingCount = active.filter(
+    (n) => n.status === "running" && n.activity.kind === "streaming",
+  ).length;
+  const errorCount = hubNodes.filter((n) => n.status === "error").length;
+  const abortedCount = hubNodes.filter((n) => n.status === "aborted").length;
+  const cleanSettledCount = hubNodes.filter(
+    (n) => n.status === "idle" || n.status === "hibernated",
+  ).length;
 
   let mode: HubRhythm["mode"] = "idle";
   if (active.length > 0) {
-    if (active.some((n) => n.status === "running" && n.activity.kind === "streaming")) {
+    if (streamingCount > 0) {
       mode = "streaming";
     } else if (
       active.some(
@@ -137,18 +159,178 @@ function resolveHubRhythm(hubNodes: AgentNodeSummary[]): HubRhythm {
     }
   }
 
-  const phaseKey = active
-    .map((n) => `${n.nodeId}:${n.status}:${n.activity.kind}:${n.activity.updatedAt}`)
-    .sort()
-    .join("|");
-  const eventSig = `${active.length}|${settledCount}|${phaseKey}`;
-
   return {
     mode,
     activeCount: active.length,
-    hasError,
+    streamingCount,
+    cleanSettledCount,
+    errorCount,
+    abortedCount,
     activeBrands,
-    eventSig,
+  };
+}
+
+function useHubMotion(
+  rhythm: HubRhythm,
+  emitColor: string,
+  enabled: boolean,
+): HubMotionState {
+  const [macroMode, setMacroMode] = useState<"idle" | "thinking" | "streaming">(
+    rhythm.activeCount === 0
+      ? "idle"
+      : rhythm.streamingCount > 0
+        ? "streaming"
+        : "thinking",
+  );
+  const [driftSeq, setDriftSeq] = useState(0);
+  const [milestone, setMilestone] = useState<HubMilestone | null>(null);
+  const [closingHold, setClosingHold] = useState(false);
+
+  const prevRef = useRef<{
+    activeCount: number;
+    streamingCount: number;
+    cleanSettledCount: number;
+    errorCount: number;
+    abortedCount: number;
+  } | null>(null);
+  const seqRef = useRef(0);
+  const lastKindAtRef = useRef<Record<HubMilestoneKind, number>>({
+    wake: 0,
+    done: 0,
+    abort: 0,
+    error: 0,
+  });
+  const msTimerRef = useRef<number | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+
+  // Layer 2a: Damped macro state aggregation (~1.2s debounce) so rapid tool toggles never twitch
+  const targetMacro: "idle" | "thinking" | "streaming" =
+    rhythm.activeCount === 0
+      ? "idle"
+      : rhythm.streamingCount > 0
+        ? "streaming"
+        : "thinking";
+
+  useEffect(() => {
+    if (targetMacro === macroMode) return;
+    if (targetMacro === "idle") {
+      setMacroMode("idle");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setMacroMode(targetMacro);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [targetMacro, macroMode]);
+
+  // Layer 2b: Variable-interval organic wide diffusion while active
+  useEffect(() => {
+    if (!enabled || macroMode === "idle") return;
+    let cancelled = false;
+    let timerId: number | null = null;
+
+    const scheduleNext = (initial: boolean) => {
+      if (cancelled) return;
+      const [minMs, maxMs] =
+        macroMode === "streaming" ? [3800, 6000] : [4800, 7600];
+      const delay = initial
+        ? 1400 + Math.random() * 1400
+        : minMs + Math.random() * (maxMs - minMs);
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        setDriftSeq((v) => v + 1);
+        scheduleNext(false);
+      }, delay);
+    };
+
+    scheduleNext(true);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [enabled, macroMode]);
+
+  // Layer 3: Key-milestone afterglow & variable-speed diffusion (wake / done / abort / error)
+  useEffect(() => {
+    const prev = prevRef.current;
+    const curr = {
+      activeCount: rhythm.activeCount,
+      streamingCount: rhythm.streamingCount,
+      cleanSettledCount: rhythm.cleanSettledCount,
+      errorCount: rhythm.errorCount,
+      abortedCount: rhythm.abortedCount,
+    };
+    prevRef.current = curr;
+
+    if (!prev || !enabled) return;
+
+    let kind: HubMilestoneKind | null = null;
+    let color = emitColor;
+
+    if (curr.errorCount > prev.errorCount) {
+      kind = "error";
+      color = "var(--led-red)";
+    } else if (curr.abortedCount > prev.abortedCount) {
+      kind = "abort";
+      color = "var(--led-orange)";
+    } else if (
+      curr.cleanSettledCount > prev.cleanSettledCount ||
+      (prev.activeCount > 0 && curr.activeCount === 0)
+    ) {
+      kind = "done";
+      color = "var(--led-green)";
+    } else if (
+      (prev.activeCount === 0 && curr.activeCount > 0) ||
+      (prev.streamingCount === 0 && curr.streamingCount > 0)
+    ) {
+      kind = "wake";
+      color = emitColor;
+    }
+
+    if (!kind) return;
+
+    const nowMs = Date.now();
+    if (nowMs - lastKindAtRef.current[kind] < 1200) return;
+    lastKindAtRef.current[kind] = nowMs;
+
+    seqRef.current += 1;
+    setMilestone({ seq: seqRef.current, kind, color });
+
+    if (msTimerRef.current !== null) window.clearTimeout(msTimerRef.current);
+    msTimerRef.current = window.setTimeout(() => {
+      setMilestone(null);
+      msTimerRef.current = null;
+    }, 2600);
+
+    if (kind === "done" && curr.activeCount === 0) {
+      setClosingHold(true);
+      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = window.setTimeout(() => {
+        setClosingHold(false);
+        holdTimerRef.current = null;
+      }, 1400);
+    }
+  }, [
+    enabled,
+    emitColor,
+    rhythm.activeCount,
+    rhythm.streamingCount,
+    rhythm.cleanSettledCount,
+    rhythm.errorCount,
+    rhythm.abortedCount,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (msTimerRef.current !== null) window.clearTimeout(msTimerRef.current);
+      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+    };
+  }, []);
+
+  return {
+    haloOn: enabled && (rhythm.activeCount > 0 || closingHold),
+    driftSeq,
+    milestone,
   };
 }
 
@@ -474,10 +656,6 @@ export function RelationshipGraph({
   const [deckExpanded, setDeckExpanded] = useState(false);
   const now = clockNow.value;
   const [brandTick, setBrandTick] = useState(0);
-  const [agyImpulseSeq, setAgyImpulseSeq] = useState(0);
-  const [directImpulseSeq, setDirectImpulseSeq] = useState(0);
-  const prevAgySigRef = useRef<string | null>(null);
-  const prevDirectSigRef = useRef<string | null>(null);
 
   const nodes = getAllNodes();
   const edges = peerEdges.value;
@@ -547,29 +725,9 @@ export function RelationshipGraph({
 
   useEffect(() => {
     if (collapsed || !needsBrandCycle) return;
-    const t = window.setInterval(() => setBrandTick((v) => v + 1), 4500);
+    const t = window.setInterval(() => setBrandTick((v) => v + 1), 6500);
     return () => window.clearInterval(t);
   }, [collapsed, needsBrandCycle]);
-
-  useEffect(() => {
-    const prev = prevAgySigRef.current;
-    prevAgySigRef.current = agyRhythm.eventSig;
-    if (prev !== null && prev !== agyRhythm.eventSig && (agyRhythm.activeCount > 0 || prev.split("|")[0] !== "0")) {
-      setAgyImpulseSeq((v) => v + 1);
-    }
-  }, [agyRhythm.eventSig, agyRhythm.activeCount]);
-
-  useEffect(() => {
-    const prev = prevDirectSigRef.current;
-    prevDirectSigRef.current = directRhythm.eventSig;
-    if (
-      prev !== null &&
-      prev !== directRhythm.eventSig &&
-      (directRhythm.activeCount > 0 || prev.split("|")[0] !== "0")
-    ) {
-      setDirectImpulseSeq((v) => v + 1);
-    }
-  }, [directRhythm.eventSig, directRhythm.activeCount]);
 
   const agyEmitColor =
     agyRhythm.activeBrands.length > 0
@@ -579,6 +737,17 @@ export function RelationshipGraph({
     directRhythm.activeBrands.length > 0
       ? brandColorVar(directRhythm.activeBrands[brandTick % directRhythm.activeBrands.length])
       : "#4D9ABF";
+
+  const agyMotion = useHubMotion(
+    agyRhythm,
+    agyEmitColor,
+    !collapsed && !foldedDomains?.agy,
+  );
+  const directMotion = useHubMotion(
+    directRhythm,
+    directEmitColor,
+    !collapsed && !foldedDomains?.direct,
+  );
 
   const agyReceivingBeam =
     domain !== "direct" &&
@@ -733,19 +902,20 @@ export function RelationshipGraph({
     isAgy: boolean,
     rhythm: HubRhythm,
     emitColor: string,
-    impulseSeq: number,
+    motion: HubMotionState,
   ) => {
     const hubDomain: "agy" | "direct" = isAgy ? "agy" : "direct";
     const isFolded = Boolean(foldedDomains?.[hubDomain]);
     const isActive = rhythm.activeCount > 0;
-    const isMulti = rhythm.activeCount >= 2;
-    const isStaticError = !isActive && rhythm.hasError;
+    const isStaticError = !isActive && rhythm.errorCount > 0;
+    const ms = motion.milestone;
+    const haloColor = ms ? ms.color : emitColor;
     const badgeClasses = [
       "rel-hub-badge",
-      isActive ? "is-emitting" : "",
-      isActive && !isFolded ? `is-rhythm-${rhythm.mode}` : "",
-      isMulti && !isFolded ? "is-multi" : "",
+      motion.haloOn ? "is-halo-on" : "",
+      isActive && !isFolded ? "is-emitting" : "",
       isStaticError ? "is-has-error" : "",
+      ms && !isFolded ? `is-ms-${ms.kind}` : "",
       isAgy && agyReceivingBeam ? "is-receiving-beam" : "",
       isFolded ? "is-folded" : "",
       onToggleDomainFold ? "is-interactive" : "",
@@ -755,18 +925,30 @@ export function RelationshipGraph({
 
     const inner = (
       <>
-        {isActive && !isFolded ? (
-          <>
-            <span class="rel-hub-aura" aria-hidden="true" />
-            <span class="rel-hub-sonar is-ring-1" aria-hidden="true" />
-            <span class="rel-hub-sonar is-ring-2" aria-hidden="true" />
-          </>
+        <span class="rel-hub-halo" aria-hidden="true" />
+        {ms && !isFolded ? (
+          <span
+            key={`ag-${ms.seq}`}
+            class={`rel-hub-afterglow is-ms-${ms.kind}`}
+            aria-hidden="true"
+          />
         ) : null}
-        {impulseSeq > 0 && !isFolded ? (
-          <span key={impulseSeq} class="rel-hub-impulse" aria-hidden="true" />
+        {motion.driftSeq > 0 && isActive && !isFolded ? (
+          <span
+            key={`dr-${motion.driftSeq}`}
+            class="rel-hub-drift"
+            aria-hidden="true"
+          />
+        ) : null}
+        {ms && !isFolded ? (
+          <span
+            key={`ms-${ms.seq}`}
+            class={`rel-hub-milestone is-ms-${ms.kind}`}
+            aria-hidden="true"
+          />
         ) : null}
         <span class="rel-hub-icon">
-          {isAgy ? <AntigravityHubIcon size={20} /> : <DirectHubIcon size={20} />}
+          {isAgy ? <AntigravityHubIcon size={24} /> : <DirectHubIcon size={24} />}
         </span>
       </>
     );
@@ -779,12 +961,12 @@ export function RelationshipGraph({
             left: `${HUB_X}px`,
             top: `${hub.badgeY}px`,
             width: `${HUB_ZONE_W}px`,
-            "--hub-emit-color": emitColor,
+            "--hub-emit-color": haloColor,
           } as JSX.CSSProperties
         }
         title={
           onToggleDomainFold
-            ? `${isAgy ? "AGY" : "Pi"} — click to ${isFolded ? "expand" : "collapse"}`
+            ? `${label} — click to ${isFolded ? "expand" : "collapse"}`
             : isAgy
               ? "AGY Primary Orchestrator"
               : "Pi standalone sessions"
@@ -801,9 +983,10 @@ export function RelationshipGraph({
             {inner}
           </button>
         ) : (
-          <div class={badgeClasses}>{inner}</div>
+          <div class={badgeClasses} aria-label={label}>
+            {inner}
+          </div>
         )}
-        <span class="rel-hub-caption">{label}</span>
       </div>
     );
   };
@@ -973,10 +1156,10 @@ export function RelationshipGraph({
         </svg>
 
         {layout.agyHub
-          ? renderHub(layout.agyHub, "AGY", true, agyRhythm, agyEmitColor, agyImpulseSeq)
+          ? renderHub(layout.agyHub, "AGY", true, agyRhythm, agyEmitColor, agyMotion)
           : null}
         {layout.directHub
-          ? renderHub(layout.directHub, "Pi", false, directRhythm, directEmitColor, directImpulseSeq)
+          ? renderHub(layout.directHub, "Pi", false, directRhythm, directEmitColor, directMotion)
           : null}
 
         {layout.cards.map((pos) => {

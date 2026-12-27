@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { CloseIcon, SendArrowIcon, StopIcon } from "../icons";
-import { authState, defaultModel as defaultModelSignal, defaultThinking as defaultThinkingSignal } from "../store/board";
+import { CloseIcon, ProviderIcon, SendArrowIcon, StopIcon } from "../icons";
+import { authState } from "../store/board";
 import type {
   AgentNodeSummary,
   AgentRole,
@@ -10,13 +10,11 @@ import type {
   ExecMode,
   ModelCatalogEntry,
   NodeStatus,
-  PiSettingsInfo,
   PiSlashCommandEntry,
   ProviderBrand,
   SessionStatsInfo,
   SessionTreeEntry,
   ThinkingEffort,
-  TimelineItem,
   UiDispatchRequest,
   UiDispatchResponse,
   UiImageAttachment,
@@ -117,41 +115,6 @@ function formatNumber(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return String(n);
-}
-
-function formatTranscriptMarkdown(node: AgentNodeSummary, items: TimelineItem[]): string {
-  const lines: string[] = [
-    `# @${node.handle} (${node.model ?? "default"})`,
-    "",
-    `- Workspace: \`${node.cwd}\``,
-    `- Session: \`${node.sessionId}\``,
-    "",
-  ];
-  for (const item of items) {
-    const heading =
-      item.role === "user"
-        ? "## User"
-        : item.role === "assistant"
-          ? "## Assistant"
-          : item.role === "bash"
-            ? "## Shell"
-            : item.role === "peer"
-              ? "## Peer"
-              : "## System";
-    lines.push(heading, "");
-    for (const block of item.blocks) {
-      if (block.type === "text" && block.text.trim()) {
-        lines.push(block.text.trim(), "");
-      } else if (block.type === "tool_call") {
-        lines.push(`- Tool \`${block.toolName}\`${block.filePath ? ` (${block.filePath})` : ""}: ${block.status}`, "");
-      } else if (block.type === "bash") {
-        lines.push("```bash", `$ ${block.command}`, block.output.trim(), "```", "");
-      } else if (block.type === "peer_message") {
-        lines.push(`> ${block.direction === "in" ? "←" : "→"} @${block.peerHandle}: ${block.text}`, "");
-      }
-    }
-  }
-  return lines.join("\n").trim();
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -626,10 +589,8 @@ export function CliComposer({
     activeNode?.thinking ?? defaultThinking ?? "high",
   );
   const [isMultiline, setIsMultiline] = useState(false);
-  const [helpOpen, setHelpOpen] = useState(false);
-  const [hotkeysOpen, setHotkeysOpen] = useState(false);
 
-  // Interactive overlay modes triggered by /login, /logout, /settings, /scoped-models, /tree, /session, /diff
+  // Interactive overlay modes triggered by /login, /logout, /scoped-models, /tree, /session, /diff
   const [authOverlay, setAuthOverlay] = useState<"login" | "logout" | null>(null);
   const [authProviders, setAuthProviders] = useState<AuthProviderInfo[]>([]);
   const [authLoading, setAuthLoading] = useState(false);
@@ -639,13 +600,6 @@ export function CliComposer({
   const [authOauthInput, setAuthOauthInput] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
   const openedAuthUrlRef = useRef<string>("");
-
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsLoading, setSettingsLoading] = useState(false);
-  const [settingsInfo, setSettingsInfo] = useState<PiSettingsInfo | null>(null);
-  const [settingsModelDraft, setSettingsModelDraft] = useState<string>("");
-  const [settingsThinkingDraft, setSettingsThinkingDraft] = useState<string>("");
-  const [settingsSaving, setSettingsSaving] = useState(false);
 
   const [scopedModalOpen, setScopedModalOpen] = useState(false);
   const [scopedDraft, setScopedDraft] = useState<Set<string>>(() => new Set());
@@ -673,13 +627,10 @@ export function CliComposer({
   const liveAuthState = authState.value;
 
   const closeAllOverlays = useCallback(() => {
-    setHelpOpen(false);
-    setHotkeysOpen(false);
     setAuthOverlay(null);
     setAuthApiKeyTarget(null);
     setAuthApiKeyValue("");
     setAuthOauthInput("");
-    setSettingsOpen(false);
     setScopedModalOpen(false);
     setTreeEntries(null);
     setStatsCard(null);
@@ -762,31 +713,11 @@ export function CliComposer({
     [closeAllOverlays, onDispatch, onNotify],
   );
 
-  const openSettingsOverlay = useCallback(async () => {
-    closeAllOverlays();
-    setSettingsOpen(true);
-    setSettingsLoading(true);
-    try {
-      const res = await onDispatch({ action: "get_settings" });
-      if (!res.ok) {
-        onNotify?.("error", res.error || "Failed to read settings.json");
-        return;
-      }
-      const info = res.settings ?? null;
-      setSettingsInfo(info);
-      setSettingsModelDraft(info?.canonicalDefaultModel ?? "");
-      setSettingsThinkingDraft(info?.defaultThinkingLevel ?? "");
-    } finally {
-      setSettingsLoading(false);
-    }
-  }, [closeAllOverlays, onDispatch, onNotify]);
-
   // Handle prefill from Overview empty-state chips
   useEffect(() => {
     if (!prefillCommand) return;
     setText(prefillCommand.text);
     setPaletteDismissed(false);
-    setHelpOpen(false);
     requestAnimationFrame(() => {
       const ta = textareaRef.current;
       if (ta) {
@@ -1007,7 +938,6 @@ export function CliComposer({
         e.key === "Escape" &&
         activeView === "detail" &&
         !palette.open &&
-        !helpOpen &&
         !statsCard &&
         !diffCard &&
         !scopedModalOpen &&
@@ -1029,7 +959,6 @@ export function CliComposer({
     draftThinking,
     defaultModel,
     palette.open,
-    helpOpen,
     statsCard,
     diffCard,
     scopedModalOpen,
@@ -1149,7 +1078,6 @@ export function CliComposer({
       }
 
       setSubmitting(true);
-      setHelpOpen(false);
       setStatsCard(null);
       setDiffCard(null);
       const currentImages = [...attachments];
@@ -1202,23 +1130,6 @@ export function CliComposer({
           const rest = spaceIdx >= 0 ? trimmed.slice(spaceIdx + 1).trim() : "";
 
           switch (cmd) {
-            case "/help": {
-              pushHistory(trimmed);
-              setText("");
-              setHelpOpen((prev) => !prev);
-              return;
-            }
-
-            case "/hotkeys":
-            case "/keys": {
-              pushHistory(trimmed);
-              setText("");
-              const next = !hotkeysOpen;
-              closeAllOverlays();
-              setHotkeysOpen(next);
-              return;
-            }
-
             case "/global":
             case "/boards": {
               pushHistory(trimmed);
@@ -1239,34 +1150,6 @@ export function CliComposer({
               pushHistory(trimmed);
               setText("");
               void openAuthOverlay("logout", rest || undefined);
-              return;
-            }
-
-            case "/settings": {
-              pushHistory(trimmed);
-              setText("");
-              void openSettingsOverlay();
-              return;
-            }
-
-            case "/clone": {
-              if (!activeNode) {
-                onNotify?.("warning", "Open a session to clone it");
-                return;
-              }
-              pushHistory(trimmed);
-              const res = await onDispatch({
-                action: "fork_node",
-                nodeId: activeNode.nodeId,
-                targetBoardId: currentBoardId || undefined,
-              });
-              if (!res.ok) {
-                onNotify?.("error", res.error || "Failed to clone session");
-                return;
-              }
-              setText("");
-              onNotify?.("info", res.message || `Cloned @${activeNode.handle}`);
-              if (res.node) onSelectNode(res.node.nodeId);
               return;
             }
 
@@ -1570,33 +1453,6 @@ export function CliComposer({
               return;
             }
 
-            case "/export": {
-              const targetNode = activeNode ?? nodes[0] ?? null;
-              if (!targetNode) {
-                onNotify?.("warning", "No session available to export");
-                return;
-              }
-              pushHistory(trimmed);
-              const res = await onDispatch({
-                action: "load_detail",
-                nodeId: targetNode.nodeId,
-              });
-              if (!res.ok || !res.detail) {
-                onNotify?.("error", res.error || "Failed to load transcript");
-                return;
-              }
-              const md = formatTranscriptMarkdown(targetNode, res.detail.items);
-              const ok = await copyText(md);
-              onNotify?.(
-                ok ? "info" : "error",
-                ok
-                  ? `Exported @${targetNode.handle} transcript (${res.detail.items.length} items) to clipboard`
-                  : "Failed to copy exported Markdown",
-              );
-              setText("");
-              return;
-            }
-
             case "/reload": {
               pushHistory(trimmed);
               const res = await onDispatch({
@@ -1686,73 +1542,6 @@ export function CliComposer({
               return;
             }
 
-            case "/steer": {
-              if (!activeNode) {
-                onNotify?.("warning", "Open a node to steer");
-                return;
-              }
-              if (!rest) {
-                onNotify?.("warning", "Usage: /steer <message>");
-                return;
-              }
-              pushHistory(trimmed);
-              const res = await onDispatch({
-                action: "steer",
-                nodeId: activeNode.nodeId,
-                message: rest,
-              });
-              if (!res.ok) {
-                onNotify?.("error", res.error || "Failed to steer");
-                return;
-              }
-              setText("");
-              return;
-            }
-
-            case "/queue":
-            case "/q": {
-              if (!activeNode) {
-                onNotify?.("warning", "Open a node to queue a follow-up");
-                return;
-              }
-              if (!rest) {
-                onNotify?.("warning", "Usage: /queue <message>");
-                return;
-              }
-              pushHistory(trimmed);
-              const res = await onDispatch({
-                action: "follow_up",
-                nodeId: activeNode.nodeId,
-                message: rest,
-              });
-              if (!res.ok) {
-                onNotify?.("error", res.error || "Failed to queue follow-up");
-                return;
-              }
-              onNotify?.("info", `Queued follow-up for @${activeNode.handle}`);
-              setText("");
-              return;
-            }
-
-            case "/clear-queue": {
-              if (!activeNode) {
-                onNotify?.("warning", "Open a node to clear its queue");
-                return;
-              }
-              pushHistory(trimmed);
-              const res = await onDispatch({
-                action: "clear_queue",
-                nodeId: activeNode.nodeId,
-              });
-              if (!res.ok) {
-                onNotify?.("error", res.error || "Failed to clear queue");
-                return;
-              }
-              onNotify?.("info", res.message || "Cleared queue");
-              setText("");
-              return;
-            }
-
             case "/stop":
             case "/abort": {
               const targetNode = activeNode ?? nodes.find((n) => isRunningStatus(n.status)) ?? null;
@@ -1832,47 +1621,6 @@ export function CliComposer({
                 return;
               }
               onNotify?.("info", `Deleted @${targetNode.handle}`);
-              setText("");
-              return;
-            }
-
-            case "/copy": {
-              pushHistory(trimmed);
-              const copyTarget = activeNode ?? nodes[0] ?? null;
-              if (!copyTarget) {
-                onNotify?.("warning", "No node response available to copy");
-                return;
-              }
-              let copyPayload = copyTarget.conclusionPreview ?? "";
-              try {
-                const detailRes = await onDispatch({
-                  action: "load_detail",
-                  nodeId: copyTarget.nodeId,
-                });
-                const items = detailRes.detail?.items ?? [];
-                for (let i = items.length - 1; i >= 0; i--) {
-                  if (items[i].role !== "assistant") continue;
-                  const texts = items[i].blocks
-                    .filter((b): b is { type: "text"; text: string } => b.type === "text")
-                    .map((b) => b.text.trim())
-                    .filter(Boolean);
-                  if (texts.length > 0) {
-                    copyPayload = texts.join("\n\n");
-                    break;
-                  }
-                }
-              } catch {
-                // fallback
-              }
-              if (!copyPayload.trim()) {
-                onNotify?.("warning", `No assistant response yet for @${copyTarget.handle}`);
-                return;
-              }
-              const ok = await copyText(copyPayload);
-              onNotify?.(
-                ok ? "info" : "error",
-                ok ? `Copied @${copyTarget.handle} response` : "Clipboard copy failed",
-              );
               setText("");
               return;
             }
@@ -2080,8 +1828,6 @@ export function CliComposer({
       openScopedEditor,
       closeAllOverlays,
       openAuthOverlay,
-      openSettingsOverlay,
-      hotkeysOpen,
       currentBoardId,
       resolveContextNodeIds,
       onDispatch,
@@ -2319,26 +2065,11 @@ export function CliComposer({
         return;
       }
     } else if (e.key === "Escape") {
-      if (helpOpen) {
-        e.preventDefault();
-        setHelpOpen(false);
-        return;
-      }
-      if (hotkeysOpen) {
-        e.preventDefault();
-        setHotkeysOpen(false);
-        return;
-      }
       if (authOverlay) {
         e.preventDefault();
         setAuthOverlay(null);
         setAuthApiKeyTarget(null);
         setAuthApiKeyValue("");
-        return;
-      }
-      if (settingsOpen) {
-        e.preventDefault();
-        setSettingsOpen(false);
         return;
       }
       if (statsCard) {
@@ -2774,7 +2505,12 @@ export function CliComposer({
                     {visibleProviders.map((p) => (
                       <div key={p.id} class="cli-auth-row">
                         <div class="cli-auth-row-left">
-                          {renderBrandIcon ? renderBrandIcon(p.brand, 15) : null}
+                          <ProviderIcon
+                            providerId={p.id}
+                            name={p.name}
+                            brand={p.brand}
+                            size={16}
+                          />
                           <span class="cli-auth-name">{p.name}</span>
                           {p.stored ? (
                             <span class="cli-auth-badge is-ok">
@@ -2863,184 +2599,6 @@ export function CliComposer({
           </div>
         );
       })()}
-
-      {/* Inline /settings card */}
-      {settingsOpen && (
-        <div class="cli-overlay-card cli-settings-card" role="dialog" aria-label="Pi Settings">
-          <div class="cli-help-header">
-            <span class="cli-help-title">Pi Default Settings</span>
-            <button
-              type="button"
-              class="cli-help-close"
-              onClick={() => setSettingsOpen(false)}
-              aria-label="Close settings"
-            >
-              <CloseIcon size={16} />
-            </button>
-          </div>
-          {settingsLoading ? (
-            <div class="cli-auth-empty">Loading settings.json…</div>
-          ) : (
-            <div class="cli-settings-body">
-              <label class="cli-settings-field">
-                <span class="cli-stats-k">Default model</span>
-                <select
-                  class="cli-auth-input"
-                  value={settingsModelDraft}
-                  onChange={(e) => setSettingsModelDraft((e.target as HTMLSelectElement).value)}
-                >
-                  <option value="">(Auto)</option>
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label} ({m.provider})
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label class="cli-settings-field">
-                <span class="cli-stats-k">Default thinking</span>
-                <select
-                  class="cli-auth-input"
-                  value={settingsThinkingDraft}
-                  onChange={(e) => setSettingsThinkingDraft((e.target as HTMLSelectElement).value)}
-                >
-                  <option value="">(Auto)</option>
-                  {THINKING_LEVELS.map((lvl) => (
-                    <option key={lvl} value={lvl}>
-                      {lvl}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <div class="cli-settings-quick">
-                <button
-                  type="button"
-                  class="cli-mini-btn"
-                  onClick={() => {
-                    setSettingsOpen(false);
-                    openScopedEditor();
-                  }}
-                >
-                  Edit Scoped Models ({settingsInfo?.scopedCount ?? scopedModels.length})
-                </button>
-                <button
-                  type="button"
-                  class="cli-mini-btn"
-                  onClick={() => {
-                    void onDispatch({ action: "reload_catalog", workspaceCwd }).then((res) => {
-                      if (res.ok) onNotify?.("info", res.message || "Reloaded catalog");
-                      else onNotify?.("error", res.error || "Reload failed");
-                    });
-                  }}
-                >
-                  Reload Catalog
-                </button>
-              </div>
-
-              <div class="cli-auth-form-actions">
-                <button
-                  type="button"
-                  class="cli-mini-btn"
-                  onClick={() => setSettingsOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  class="cli-mini-btn is-primary"
-                  disabled={settingsSaving}
-                  onClick={() => {
-                    setSettingsSaving(true);
-                    void onDispatch({
-                      action: "update_settings",
-                      defaultModel: settingsModelDraft || undefined,
-                      clearDefaultModel: settingsModelDraft === "",
-                      defaultThinking: (settingsThinkingDraft || undefined) as ThinkingEffort | undefined,
-                      clearDefaultThinking: settingsThinkingDraft === "",
-                    }).then((res) => {
-                      setSettingsSaving(false);
-                      if (!res.ok) {
-                        onNotify?.("error", res.error || "Failed to save settings");
-                        return;
-                      }
-                      if (res.defaultModel !== undefined) {
-                        defaultModelSignal.value = res.defaultModel;
-                      }
-                      if (res.defaultThinking !== undefined) {
-                        defaultThinkingSignal.value = res.defaultThinking;
-                      }
-                      onNotify?.("info", res.message || "Saved settings.json");
-                      setSettingsOpen(false);
-                    });
-                  }}
-                >
-                  {settingsSaving ? "Saving…" : "Save"}
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Inline /hotkeys card */}
-      {hotkeysOpen && (
-        <div class="cli-overlay-card" role="dialog" aria-label="Keyboard shortcuts">
-          <div class="cli-help-header">
-            <span class="cli-help-title">Keyboard Shortcuts</span>
-            <button
-              type="button"
-              class="cli-help-close"
-              onClick={() => setHotkeysOpen(false)}
-              aria-label="Close shortcuts"
-            >
-              <CloseIcon size={16} />
-            </button>
-          </div>
-          <div class="cli-help-grid">
-            <div><code>⌘K</code> Session History</div>
-            <div><code>Ctrl+P</code> Cycle scoped model</div>
-            <div><code>Shift+Tab</code> Cycle thinking effort</div>
-            <div><code>⌘[</code> / <code>⌘]</code> Switch sibling</div>
-            <div><code>Enter</code> Send / Steer</div>
-            <div><code>⇧Enter</code> New line</div>
-            <div><code>⌥+Drag</code> Fork node in Global</div>
-            <div><code>Esc</code> Close overlay / Back</div>
-          </div>
-        </div>
-      )}
-
-      {/* Inline /help quick reference */}
-      {helpOpen && (
-        <div class="cli-overlay-card" role="dialog" aria-label="Pi CLI commands">
-          <div class="cli-help-header">
-            <span class="cli-help-title">Pi CLI Commands &amp; Shortcuts</span>
-            <button
-              type="button"
-              class="cli-help-close"
-              onClick={() => setHelpOpen(false)}
-              aria-label="Close help"
-            >
-              <CloseIcon size={16} />
-            </button>
-          </div>
-          <div class="cli-help-grid">
-            <div><code>/model</code> / <code>Ctrl+P</code> Switch scoped model</div>
-            <div><code>/scoped-models</code> Edit settings.json scope</div>
-            <div><code>/thinking</code> / <code>Shift+Tab</code> Cycle effort</div>
-            <div><code>/spawn</code> Spawn worker/reviewer</div>
-            <div><code>/fork</code> &amp; <code>/tree</code> Branch session</div>
-            <div><code>/session</code> &amp; <code>/diff</code> Stats &amp; git diff</div>
-            <div><code>/resume</code> / <code>⌘K</code> History drawer</div>
-            <div><code>/export</code> &amp; <code>/copy</code> Export Markdown</div>
-            <div><code>/delete</code> &amp; <code>/move</code> Remove or transfer node</div>
-            <div><code>/ctx</code> &amp; <code>@agy</code> Beam to Antigravity</div>
-            <div><code>!&lt;cmd&gt;</code> / <code>!!&lt;cmd&gt;</code> Run shell</div>
-            <div><code>⌘[</code> / <code>⌘]</code> Switch sibling · <code>Esc</code> Back</div>
-          </div>
-        </div>
-      )}
 
       {attachments.length > 0 && (
         <div class="cli-attachments" aria-label="Attached images">

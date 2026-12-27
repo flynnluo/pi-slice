@@ -172,9 +172,13 @@ function MiniGroup({
         class={`gb-mini-hub${activeNode ? " is-active" : ""}${isStreaming ? " is-streaming" : ""}`}
         style={{ left: `${MINI_HUB_X}px`, top: `${hubY}px` }}
         title={kind === "agy" ? "AGY" : "Pi"}
+        aria-label={kind === "agy" ? "AGY" : "Pi"}
       >
-        {activeNode ? <span class="gb-mini-hub-ring" aria-hidden="true" /> : null}
-        {kind === "agy" ? <AntigravityHubIcon size={16} /> : <DirectHubIcon size={16} />}
+        <span class="gb-mini-hub-halo" aria-hidden="true" />
+        {activeNode ? <span class="gb-mini-hub-wave" aria-hidden="true" /> : null}
+        <span class="gb-mini-hub-icon">
+          {kind === "agy" ? <AntigravityHubIcon size={17} /> : <DirectHubIcon size={17} />}
+        </span>
       </div>
 
       <div class="gb-mini-list" style={{ left: `${MINI_PILL_X}px` }}>

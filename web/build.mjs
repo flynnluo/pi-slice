@@ -37,16 +37,6 @@ function escapeInlineScript(js) {
   return js.replace(/<\/script/gi, "<\\/script");
 }
 
-const zodEnglishOnlyPlugin = {
-  name: "zod-english-only-locales",
-  setup(pluginBuild) {
-    pluginBuild.onLoad({ filter: /zod[\\/]v4[\\/]locales[\\/]index\.js$/ }, () => ({
-      contents: 'export { default as en } from "./en.js";\n',
-      loader: "js",
-    }));
-  },
-};
-
 async function buildTarget(template, target) {
   if (!fs.existsSync(target.entryFile)) {
     throw new Error(`Entry file not found: ${target.entryFile}`);
@@ -71,7 +61,6 @@ async function buildTarget(template, target) {
     define: {
       "process.env.NODE_ENV": '"production"',
     },
-    plugins: [zodEnglishOnlyPlugin],
     metafile: true,
   });
 

@@ -1059,3 +1059,298 @@ export function ForkIcon({ size = 16, className }: IconProps): JSX.Element {
     </svg>
   );
 }
+
+// ============================================================================
+// Cloud / Router / Inference Platform Icons (for /login & /logout)
+// ============================================================================
+
+export function AmazonBedrockIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" class={className} aria-hidden="true">
+      <path d="M12 2.6L20.4 7.3v9.4L12 21.4 3.6 16.7V7.3L12 2.6Z" fill="#FF9900" fill-opacity="0.18" stroke="#FF9900" stroke-width="1.75" stroke-linejoin="round" />
+      <path d="M3.8 7.5L12 12l8.2-4.5M12 12v9.2" stroke="#FF9900" stroke-width="1.6" stroke-linejoin="round" />
+      <circle cx="12" cy="7.3" r="1.4" fill="#FFB84D" />
+    </svg>
+  );
+}
+
+export function AzureIcon({ size = 16, className }: IconProps): JSX.Element {
+  const g = useSvgId("az-g");
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" class={className} aria-hidden="true">
+      <defs>
+        <linearGradient id={g} x1="4" y1="20" x2="20" y2="4" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#0078D4" />
+          <stop offset="100%" stop-color="#3CCBF4" />
+        </linearGradient>
+      </defs>
+      <path d="M13.6 3.5L6.5 18.8H2.8L9.6 6.2l4-2.7Z" fill={`url(#${g})`} />
+      <path d="M14.2 3.5l7 15.3h-7.8l-3.2-3.4 5.7-1.1-3.3-6.6 1.6-4.2Z" fill="#0078D4" fill-opacity="0.88" />
+    </svg>
+  );
+}
+
+export function GitHubCopilotIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class={className} aria-hidden="true">
+      <path d="M4.5 11.5c0-4.1 3.3-6.8 7.5-6.8s7.5 2.7 7.5 6.8" />
+      <rect x="3.5" y="10.2" width="17" height="7.8" rx="4" fill="currentColor" fill-opacity="0.14" />
+      <circle cx="9.2" cy="14.1" r="1.35" fill="currentColor" stroke="none" />
+      <circle cx="14.8" cy="14.1" r="1.35" fill="currentColor" stroke="none" />
+      <path d="M12 4.7V3" />
+    </svg>
+  );
+}
+
+export function OpenRouterIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="#8B5CF6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class={className} aria-hidden="true">
+      <path d="M4 12h4l4-5.5h8M8 12l4 5.5h8" />
+      <polyline points="17 4.2 20 6.5 17 8.8" stroke="#A78BFA" />
+      <polyline points="17 15.2 20 17.5 17 19.8" stroke="#6366F1" />
+      <circle cx="4.2" cy="12" r="1.6" fill="#A78BFA" stroke="none" />
+    </svg>
+  );
+}
+
+export function CloudflareIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" class={className} aria-hidden="true">
+      <path d="M6.8 17.2h10.8a3.2 3.2 0 0 0 .5-6.36 4.7 4.7 0 0 0-8.9-1.1A3.4 3.4 0 0 0 6.8 17.2Z" fill="#F38020" />
+      <path d="M18.2 17.2h1.9a2.1 2.1 0 0 0 .2-4.18 2.9 2.9 0 0 0-2.6-1.6" stroke="#FAAE40" stroke-width="1.6" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+export function HuggingFaceIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" class={className} aria-hidden="true">
+      <circle cx="12" cy="12" r="8.6" fill="#FFD21E" />
+      <circle cx="9" cy="10.2" r="1.25" fill="#1F2937" />
+      <circle cx="15" cy="10.2" r="1.25" fill="#1F2937" />
+      <path d="M8.2 13.6c1 2.1 6.6 2.1 7.6 0" stroke="#1F2937" stroke-width="1.65" stroke-linecap="round" />
+      <path d="M5.4 16.5l1.6-2M18.6 16.5l-1.6-2" stroke="#D97706" stroke-width="1.6" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+export function NvidiaIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" class={className} aria-hidden="true">
+      <rect x="2.8" y="4.5" width="18.4" height="15" rx="3.5" fill="#76B900" fill-opacity="0.18" stroke="#76B900" stroke-width="1.7" />
+      <path d="M6.6 12.2c1.6-2.8 4.4-4 7.5-3.4 1.6.3 2.8 1.2 3.3 2.4-1.5 2.4-4.2 3.8-7.4 3.4-1.5-.2-2.7-1.1-3.4-2.4Z" stroke="#76B900" stroke-width="1.7" stroke-linejoin="round" />
+      <circle cx="12.2" cy="11.9" r="1.6" fill="#76B900" />
+    </svg>
+  );
+}
+
+export function VercelIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="currentColor" class={className} aria-hidden="true">
+      <polygon points="12 3.8 21.2 19.6 2.8 19.6" />
+    </svg>
+  );
+}
+
+export function GroqIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" class={className} aria-hidden="true">
+      <rect x="2.8" y="2.8" width="18.4" height="18.4" rx="5" fill="#F55036" />
+      <path d="M12 7.2a4.8 4.8 0 1 0 4.8 4.8v-1.2" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" />
+      <path d="M12 12v4.6" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+export function FireworksIcon({ size = 16, className }: IconProps): JSX.Element {
+  const g = useSvgId("fw-g");
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" class={className} aria-hidden="true">
+      <defs>
+        <linearGradient id={g} x1="4" y1="20" x2="20" y2="4" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#6B21A8" />
+          <stop offset="100%" stop-color="#EC4899" />
+        </linearGradient>
+      </defs>
+      <circle cx="12" cy="12" r="2.2" fill={`url(#${g})`} />
+      <path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4M6 6l2.8 2.8M15.2 15.2L18 18M18 6l-2.8 2.8M8.8 15.2L6 18" stroke={`url(#${g})`} stroke-width="2" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+export function TogetherIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" class={className} aria-hidden="true">
+      <circle cx="8.8" cy="12" r="5" stroke="#0F6FFF" stroke-width="2.1" />
+      <circle cx="15.2" cy="12" r="5" stroke="#38BDF8" stroke-width="2.1" />
+    </svg>
+  );
+}
+
+export function CerebrasIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" class={className} aria-hidden="true">
+      <path d="M17.2 7.4A6.8 6.8 0 1 0 17.2 16.6" stroke="#F15A24" stroke-width="2.1" stroke-linecap="round" />
+      <path d="M14.8 9.6A3.8 3.8 0 1 0 14.8 14.4" stroke="#FB923C" stroke-width="1.9" stroke-linecap="round" />
+      <circle cx="12" cy="12" r="1.4" fill="#F15A24" />
+    </svg>
+  );
+}
+
+export function AntLingIcon({ size = 16, className }: IconProps): JSX.Element {
+  const g = useSvgId("ant-g");
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" class={className} aria-hidden="true">
+      <defs>
+        <linearGradient id={g} x1="4" y1="4" x2="20" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#1677FF" />
+          <stop offset="100%" stop-color="#36CFC9" />
+        </linearGradient>
+      </defs>
+      <circle cx="12" cy="12" r="8.2" stroke={`url(#${g})`} stroke-width="2" />
+      <path d="M8.6 15.2L12 7.8l3.4 7.4M9.8 13h4.4" stroke={`url(#${g})`} stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+export function OpenCodeIcon({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" class={className} aria-hidden="true">
+      <rect x="3.2" y="4.2" width="17.6" height="15.6" rx="3.4" fill="currentColor" fill-opacity="0.1" />
+      <polyline points="8.5 9.6 11.4 12 8.5 14.4" />
+      <line x1="13" y1="14.4" x2="16" y2="14.4" />
+    </svg>
+  );
+}
+
+const MONOGRAM_PALETTE = [
+  "#3B82F6",
+  "#8B5CF6",
+  "#10B981",
+  "#F59E0B",
+  "#EC4899",
+  "#06B6D4",
+  "#6366F1",
+  "#F97316",
+] as const;
+
+function hashHueColor(seed: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return MONOGRAM_PALETTE[Math.abs(h) % MONOGRAM_PALETTE.length];
+}
+
+function monogramText(name: string, id: string): string {
+  const words = (name || id)
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  }
+  const single = words[0] || id || "?";
+  return single.slice(0, 2).toUpperCase();
+}
+
+export function ProviderMonogramIcon({
+  providerId,
+  name,
+  size = 16,
+  className,
+}: IconProps & { providerId: string; name: string }): JSX.Element {
+  const color = hashHueColor(providerId || name);
+  const label = monogramText(name, providerId);
+  return (
+    <span
+      class={className ? `brand-icon ${className}` : "brand-icon"}
+      style={{
+        width: `${size}px`,
+        height: `${size}px`,
+        borderRadius: `${Math.max(4, Math.round(size * 0.28))}px`,
+        background: `color-mix(in srgb, ${color} 18%, transparent)`,
+        border: `1px solid color-mix(in srgb, ${color} 42%, transparent)`,
+        color,
+        fontSize: `${Math.max(8, Math.round(size * 0.46))}px`,
+        fontWeight: 700,
+        letterSpacing: "-0.02em",
+        lineHeight: 1,
+      }}
+      aria-hidden="true"
+    >
+      {label}
+    </span>
+  );
+}
+
+export interface ProviderIconProps extends IconProps {
+  providerId: string;
+  name: string;
+  brand: ProviderBrand;
+}
+
+export function ProviderIcon({
+  providerId,
+  name,
+  brand,
+  size = 16,
+  className,
+}: ProviderIconProps): JSX.Element {
+  const id = (providerId || "").toLowerCase();
+  let platform: JSX.Element | null = null;
+  if (id === "amazon-bedrock" || id.includes("bedrock")) {
+    platform = <AmazonBedrockIcon size={size} />;
+  } else if (id === "azure" || id.startsWith("azure-")) {
+    platform = <AzureIcon size={size} />;
+  } else if (id === "github-copilot" || id.includes("copilot")) {
+    platform = <GitHubCopilotIcon size={size} />;
+  } else if (id === "openrouter") {
+    platform = <OpenRouterIcon size={size} />;
+  } else if (id.startsWith("cloudflare")) {
+    platform = <CloudflareIcon size={size} />;
+  } else if (id === "huggingface") {
+    platform = <HuggingFaceIcon size={size} />;
+  } else if (id === "nvidia") {
+    platform = <NvidiaIcon size={size} />;
+  } else if (id.startsWith("vercel")) {
+    platform = <VercelIcon size={size} />;
+  } else if (id === "groq") {
+    platform = <GroqIcon size={size} />;
+  } else if (id === "fireworks") {
+    platform = <FireworksIcon size={size} />;
+  } else if (id === "together") {
+    platform = <TogetherIcon size={size} />;
+  } else if (id === "cerebras") {
+    platform = <CerebrasIcon size={size} />;
+  } else if (id === "ant-ling") {
+    platform = <AntLingIcon size={size} />;
+  } else if (id === "opencode" || id.startsWith("opencode-")) {
+    platform = <OpenCodeIcon size={size} />;
+  }
+
+  if (platform) {
+    return (
+      <span
+        class={className ? `brand-icon ${className}` : "brand-icon"}
+        aria-hidden="true"
+        data-provider={id}
+      >
+        {platform}
+      </span>
+    );
+  }
+
+  if (brand !== "other") {
+    return <BrandIcon brand={brand} size={size} className={className} />;
+  }
+
+  return (
+    <ProviderMonogramIcon
+      providerId={providerId}
+      name={name}
+      size={size}
+      className={className}
+    />
+  );
+}

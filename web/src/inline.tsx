@@ -1,8 +1,8 @@
 import {
-  App,
+  McpHostClient,
   applyDocumentTheme,
   applyHostStyleVariables,
-} from "@modelcontextprotocol/ext-apps";
+} from "./mcp-host";
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import "./styles/tokens.css";
@@ -145,7 +145,7 @@ function nodeToRow(node: AgentNodeSummary): InlineRow {
 }
 
 function InlineStepsApp() {
-  const appRef = useRef<App | null>(null);
+  const appRef = useRef<McpHostClient | null>(null);
   const boardIdRef = useRef<string | undefined>(undefined);
   const workspaceCwdRef = useRef<string | undefined>(undefined);
   const targetHandlesRef = useRef<Set<string>>(new Set());
@@ -172,10 +172,10 @@ function InlineStepsApp() {
     let disposed = false;
     let cursor = 0;
 
-    const app = new App({ name: "Pi Slice Inline", version: "0.1.4" }, {});
+    const app = new McpHostClient({ name: "Pi Slice Inline", version: "0.1.5" }, {}, { autoResize: true });
     appRef.current = app;
 
-    const applyHostCtx = (ctx: ReturnType<App["getHostContext"]>) => {
+    const applyHostCtx = (ctx: ReturnType<McpHostClient["getHostContext"]>) => {
       if (!ctx) return;
       if (ctx.theme) {
         applyDocumentTheme(ctx.theme);

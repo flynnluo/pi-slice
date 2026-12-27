@@ -1,12 +1,11 @@
 import {
-  App,
-  McpUiOpenLinkResultSchema,
+  McpHostClient,
   applyDocumentTheme,
   applyHostFonts,
   applyHostStyleVariables,
   type McpUiHostCapabilities,
   type McpUiHostContext,
-} from "@modelcontextprotocol/ext-apps";
+} from "./mcp-host";
 import type {
   AgentNodeSummary,
   NodeDetailStream,
@@ -40,13 +39,13 @@ export interface ConnectAppHandlers {
 }
 
 export interface ConnectedAppInfo {
-  app: App;
+  app: McpHostClient;
   hostContext: McpUiHostContext | undefined;
   hostCapabilities: McpUiHostCapabilities | undefined;
   surface: DisplaySurface;
 }
 
-let appInstance: App | null = null;
+let appInstance: McpHostClient | null = null;
 let connected = false;
 let currentSurface: DisplaySurface = "aux_pane";
 let activeHandlers: ConnectAppHandlers = {};
@@ -172,7 +171,7 @@ export async function connectApp(
     };
   }
 
-  const app = new App({ name: "Pi Slice", version: "0.1.4" }, {});
+  const app = new McpHostClient({ name: "Pi Slice", version: "0.1.5" }, {}, { autoResize: false });
   appInstance = app;
 
   // Register notification handlers BEFORE connect() so initial host events are never missed.
@@ -230,7 +229,7 @@ export async function connectApp(
   };
 }
 
-export function getApp(): App | null {
+export function getApp(): McpHostClient | null {
   return appInstance;
 }
 
@@ -260,7 +259,7 @@ export function canSendMessage(): boolean {
   return Boolean(appInstance.getHostCapabilities()?.message);
 }
 
-function requireApp(): App {
+function requireApp(): McpHostClient {
   if (!appInstance || !connected) {
     throw new Error("Pi Slice host bridge is not connected.");
   }
@@ -583,11 +582,10 @@ export async function openFileInSidePane(
   if (!uri || !appInstance || !connected) return;
 
   try {
-    const req = {
+    await appInstance.request({
       method: "com.google.antigravity/toggle-aux-pane",
       params: { tabType: "fileView", uri },
-    } as unknown as Parameters<App["request"]>[0];
-    await appInstance.request(req, McpUiOpenLinkResultSchema);
+    });
   } catch {
     // Gracefully ignore hosts without toggle-aux-pane (-32601) or global surface
   }

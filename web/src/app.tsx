@@ -113,8 +113,6 @@ function attachBoardId(
     case "auth_cancel":
     case "auth_save_api_key":
     case "auth_logout":
-    case "get_settings":
-    case "update_settings":
       return req;
     default:
       if (req.boardId) return req;

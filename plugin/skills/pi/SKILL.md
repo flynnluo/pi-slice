@@ -7,7 +7,7 @@ description: >-
   specific models (gemini, gpt, deepseek, claude, qwen, kimi, grok).
 ---
 
-# Pi Slice Subagent Orchestration (`v0.1.4`)
+# Pi Slice Subagent Orchestration (`v0.1.5`)
 
 Pi Slice connects Antigravity to local `pi` (`@earendil-works/pi-coding-agent --mode rpc`) sessions through conversation-scoped boards and five model-facing MCP tools.
 

@@ -361,10 +361,9 @@ export function OverviewView({
             {hasBothGroups ? (
               <div class="subagent-groups">
                 <section class="subagent-list" aria-label="Antigravity subagents">
-                  <div class="ov-section-label">
-                    <AntigravityHubIcon size={12} />
-                    <span>AGY</span>
-                    <span class="ov-section-count">· {agyIds.length}</span>
+                  <div class="ov-section-label" title="AGY" aria-label={`AGY ${agyIds.length}`}>
+                    <AntigravityHubIcon size={14} />
+                    <span class="ov-section-count">{agyIds.length}</span>
                   </div>
                   {foldedDomains.agy ? (
                     <button
@@ -379,10 +378,9 @@ export function OverviewView({
                   )}
                 </section>
                 <section class="subagent-list" aria-label="Pi sessions">
-                  <div class="ov-section-label">
-                    <DirectHubIcon size={12} />
-                    <span>Pi</span>
-                    <span class="ov-section-count">· {piIds.length}</span>
+                  <div class="ov-section-label" title="Pi" aria-label={`Pi ${piIds.length}`}>
+                    <DirectHubIcon size={14} />
+                    <span class="ov-section-count">{piIds.length}</span>
                   </div>
                   {foldedDomains.direct ? (
                     <button

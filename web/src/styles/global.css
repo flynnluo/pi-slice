@@ -341,29 +341,66 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  overflow: visible;
+  transition: border-color 900ms ease;
 }
 
 .gb-mini-hub.is-active {
-  border-color: color-mix(in srgb, var(--gb-emit, #3186ff) 55%, var(--border-primary));
+  border-color: color-mix(in srgb, var(--gb-emit, #3186ff) 42%, var(--border-primary));
 }
 
-.gb-mini-hub-ring {
+.gb-mini-hub-icon {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gb-mini-hub-halo {
   position: absolute;
-  inset: -1px;
-  border-radius: 7px;
-  border: 1px solid var(--gb-emit, #3186ff);
+  inset: -7px;
+  border-radius: 13px;
+  background: radial-gradient(
+    circle at 50% 50%,
+    color-mix(in srgb, var(--gb-emit, #3186ff) 32%, transparent) 0%,
+    transparent 74%
+  );
+  filter: blur(6px);
   opacity: 0;
   pointer-events: none;
-  animation: gb-hub-pulse 2.7s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+  transition: opacity 1.1s ease, background 1.1s ease;
 }
 
-.gb-mini-hub.is-streaming .gb-mini-hub-ring {
-  animation-duration: 1.9s;
+.gb-mini-hub.is-active .gb-mini-hub-halo {
+  opacity: 0.85;
 }
 
-@keyframes gb-hub-pulse {
-  0% { transform: scale(1); opacity: 0.5; }
-  100% { transform: scale(1.42); opacity: 0; }
+.gb-mini-hub-wave {
+  position: absolute;
+  inset: -4px;
+  border-radius: 12px;
+  background: radial-gradient(
+    circle at 50% 50%,
+    transparent 44%,
+    color-mix(in srgb, var(--gb-emit, #3186ff) 24%, transparent) 72%,
+    transparent 94%
+  );
+  filter: blur(1.5px);
+  opacity: 0;
+  pointer-events: none;
+  animation: gb-hub-wave 4.2s linear infinite;
+}
+
+.gb-mini-hub.is-streaming .gb-mini-hub-wave {
+  animation-duration: 3.4s;
+}
+
+@keyframes gb-hub-wave {
+  0% { transform: scale(0.95); opacity: 0; }
+  20% { transform: scale(1.1); opacity: 0.52; }
+  65% { transform: scale(1.8); opacity: 0.18; }
+  100% { transform: scale(2.15); opacity: 0; }
 }
 
 .gb-mini-list {

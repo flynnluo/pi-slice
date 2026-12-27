@@ -352,41 +352,48 @@ pub fn classify_brand(model_spec: &str) -> ProviderBrand {
         return ProviderBrand::Openai;
     }
 
-    // Fall back to provider name when model id is generic.
-    if provider.contains("openai") || provider.contains("azure-openai") {
+    // Fall back to provider name when model id is generic or input is a bare provider ID.
+    let prov = if provider.is_empty() { model } else { provider };
+    if prov.contains("openai") || prov.contains("azure-openai") {
         return ProviderBrand::Openai;
     }
-    if provider.contains("google") || provider.contains("gemini") || provider.contains("vertex") {
+    if prov.contains("google") || prov.contains("gemini") || prov.contains("vertex") {
         return ProviderBrand::Gemini;
     }
-    if provider.contains("anthropic") || provider.contains("claude") {
+    if prov.contains("anthropic") || prov.contains("claude") {
         return ProviderBrand::Claude;
     }
-    if provider.contains("deepseek") {
+    if prov.contains("deepseek") {
         return ProviderBrand::Deepseek;
     }
-    if provider.contains("qwen") || provider.contains("dashscope") || provider.contains("alibaba") {
+    if prov.contains("qwen") || prov.contains("dashscope") || prov.contains("alibaba") {
         return ProviderBrand::Qwen;
     }
-    if provider.contains("moonshot") || provider.contains("kimi") {
+    if prov.contains("moonshot") || prov.contains("kimi") {
         return ProviderBrand::Kimi;
     }
-    if provider == "xai" || provider == "x-ai" || provider.contains("grok") {
+    if prov == "xai" || prov == "x-ai" || prov.contains("grok") {
         return ProviderBrand::Grok;
     }
-    if provider == "meta" || provider.contains("meta-llama") {
+    if prov == "meta" || prov.contains("meta-llama") {
         return ProviderBrand::Meta;
     }
-    if provider.contains("xiaomi") || provider.contains("mimo") {
+    if prov.contains("xiaomi") || prov.contains("mimo") {
         return ProviderBrand::Xiaomi;
     }
-    if provider.contains("zhipu") || provider.contains("glm") || provider.contains("bigmodel") {
+    if prov.contains("zhipu")
+        || prov.contains("glm")
+        || prov.contains("bigmodel")
+        || prov == "zai"
+        || prov == "z.ai"
+        || prov.starts_with("zai-")
+    {
         return ProviderBrand::Glm;
     }
-    if provider.contains("minimax") {
+    if prov.contains("minimax") {
         return ProviderBrand::Minimax;
     }
-    if provider.contains("mistral") {
+    if prov.contains("mistral") {
         return ProviderBrand::Mistral;
     }
 
@@ -742,6 +749,25 @@ mod tests {
         assert_eq!(classify_brand("minimax/minimax-m1"), ProviderBrand::Minimax);
         assert_eq!(classify_brand("mistral/mistral-large"), ProviderBrand::Mistral);
         assert_eq!(classify_brand("custom/my-local-model"), ProviderBrand::Other);
+
+        // Bare provider IDs (used by /login and /logout)
+        assert_eq!(classify_brand("google"), ProviderBrand::Gemini);
+        assert_eq!(classify_brand("google-ai-ultra"), ProviderBrand::Gemini);
+        assert_eq!(classify_brand("google-vertex"), ProviderBrand::Gemini);
+        assert_eq!(classify_brand("anthropic"), ProviderBrand::Claude);
+        assert_eq!(classify_brand("openai"), ProviderBrand::Openai);
+        assert_eq!(classify_brand("openai-codex"), ProviderBrand::Openai);
+        assert_eq!(classify_brand("deepseek"), ProviderBrand::Deepseek);
+        assert_eq!(classify_brand("qwen-token-plan-cn"), ProviderBrand::Qwen);
+        assert_eq!(classify_brand("kimi-coding"), ProviderBrand::Kimi);
+        assert_eq!(classify_brand("moonshotai"), ProviderBrand::Kimi);
+        assert_eq!(classify_brand("xai"), ProviderBrand::Grok);
+        assert_eq!(classify_brand("meta"), ProviderBrand::Meta);
+        assert_eq!(classify_brand("xiaomi-token-plan-cn"), ProviderBrand::Xiaomi);
+        assert_eq!(classify_brand("zai"), ProviderBrand::Glm);
+        assert_eq!(classify_brand("zai-coding-cn"), ProviderBrand::Glm);
+        assert_eq!(classify_brand("minimax-cn"), ProviderBrand::Minimax);
+        assert_eq!(classify_brand("mistral"), ProviderBrand::Mistral);
     }
 
     #[test]
