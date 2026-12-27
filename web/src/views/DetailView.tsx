@@ -349,6 +349,217 @@ function ToolBurstRow({
   );
 }
 
+const SEARCH_TOOLS = new Set(["grep", "rg", "search", "find", "glob", "fd"]);
+
+interface ToolCallDisplay {
+  query: string | null;
+  pathParts: { dir: string; base: string } | null;
+  fallback: string;
+}
+
+function describeToolCall(
+  toolName: string,
+  args: unknown,
+  filePath: string | null | undefined,
+  cwd: string,
+): ToolCallDisplay {
+  const lower = toolName.trim().toLowerCase();
+  if (SEARCH_TOOLS.has(lower) && args && typeof args === "object") {
+    const obj = args as Record<string, unknown>;
+    const rawQuery = ["pattern", "query", "glob", "regex"]
+      .map((k) => obj[k])
+      .find((v): v is string => typeof v === "string" && v.trim().length > 0);
+    const rawPath =
+      filePath ||
+      (["path", "file_path", "filePath", "directory", "dir"]
+        .map((k) => obj[k])
+        .find((v): v is string => typeof v === "string" && v.trim().length > 0) ??
+        null);
+    if (rawQuery) {
+      const cleaned = rawQuery.trim().replace(/\s+/g, " ");
+      const clipped = cleaned.length > 52 ? `${cleaned.slice(0, 52)}…` : cleaned;
+      const shouldQuote =
+        (lower === "grep" || lower === "rg" || lower === "search") &&
+        !/^["'].*["']$/.test(clipped);
+      const query = shouldQuote ? `"${clipped}"` : clipped;
+      const pathParts = rawPath ? formatRelativeToolPath(rawPath, cwd) : null;
+      return { query, pathParts, fallback: "" };
+    }
+  }
+
+  const summary = summarizeToolArgs(toolName, args, filePath);
+  const isPathLike =
+    Boolean(filePath) || (summary.includes("/") && !summary.includes(" "));
+  const pathParts = isPathLike ? formatRelativeToolPath(summary, cwd) : null;
+  return {
+    query: null,
+    pathParts,
+    fallback: pathParts ? "" : summary,
+  };
+}
+
+function hasToolDiff(block: ToolCallBlock): boolean {
+  return Boolean(
+    block.diff &&
+      (block.diff.unified ||
+        block.diff.before != null ||
+        block.diff.after != null),
+  );
+}
+
+function isPureExplorationItem(item: TimelineItem): boolean {
+  if (
+    item.role !== "assistant" ||
+    item.streaming ||
+    item.errorMessage ||
+    item.blocks.length === 0
+  ) {
+    return false;
+  }
+  return item.blocks.every((b) => {
+    if (b.type === "thinking") return true;
+    if (b.type === "tool_call") {
+      return (
+        isReadonlySearchTool(b.toolName) &&
+        b.status !== "running" &&
+        !b.isError &&
+        !hasToolDiff(b)
+      );
+    }
+    return false;
+  });
+}
+
+type TimelineEntry =
+  | { kind: "item"; item: TimelineItem; index: number }
+  | { kind: "exploration_bundle"; id: string; items: TimelineItem[] };
+
+function groupTimelineEntries(items: TimelineItem[]): TimelineEntry[] {
+  const entries: TimelineEntry[] = [];
+  let i = 0;
+  while (i < items.length) {
+    if (!isPureExplorationItem(items[i])) {
+      entries.push({ kind: "item", item: items[i], index: i });
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j < items.length && isPureExplorationItem(items[j])) {
+      j += 1;
+    }
+    const run = items.slice(i, j);
+    const totalBlocks = run.reduce((acc, it) => acc + it.blocks.length, 0);
+    const followedByAssistant = j < items.length && items[j].role === "assistant";
+    if (run.length >= 2 || (totalBlocks >= 3 && followedByAssistant)) {
+      entries.push({
+        kind: "exploration_bundle",
+        id: `exp-${run[0].id}`,
+        items: run,
+      });
+    } else {
+      for (let k = i; k < j; k += 1) {
+        entries.push({ kind: "item", item: items[k], index: k });
+      }
+    }
+    i = j;
+  }
+  return entries;
+}
+
+function formatExplorationSummary(items: TimelineItem[]): string {
+  let thoughts = 0;
+  let reads = 0;
+  let searches = 0;
+  let finds = 0;
+  let otherTools = 0;
+  let totalMs = 0;
+
+  for (const item of items) {
+    for (const block of item.blocks) {
+      if (block.type === "thinking") {
+        if (block.text.trim().length > 0) thoughts += 1;
+      } else if (block.type === "tool_call") {
+        const k = block.toolName.trim().toLowerCase();
+        if (k === "read" || k === "cat" || k === "head" || k === "tail") reads += 1;
+        else if (k === "grep" || k === "rg" || k === "search") searches += 1;
+        else if (k === "find" || k === "glob" || k === "fd" || k === "ls" || k === "list") finds += 1;
+        else otherTools += 1;
+        if (block.durationMs != null && block.durationMs > 0) {
+          totalMs += block.durationMs;
+        }
+      }
+    }
+  }
+
+  const totalSteps = thoughts + reads + searches + finds + otherTools;
+  const parts: string[] = [];
+  if (thoughts > 0) parts.push(`${thoughts} ${thoughts === 1 ? "thought" : "thoughts"}`);
+  if (reads > 0) parts.push(`${reads} ${reads === 1 ? "read" : "reads"}`);
+  if (searches > 0) parts.push(`${searches} ${searches === 1 ? "search" : "searches"}`);
+  if (finds > 0) parts.push(`${finds} ${finds === 1 ? "find" : "finds"}`);
+  if (otherTools > 0) parts.push(`${otherTools} ${otherTools === 1 ? "step" : "steps"}`);
+  const dur = totalMs > 0 ? ` · ${formatDuration(totalMs)}` : "";
+  const detail = parts.length > 0 ? ` · ${parts.join(", ")}` : "";
+  return `Explored ${totalSteps} ${totalSteps === 1 ? "step" : "steps"}${detail}${dur}`;
+}
+
+function ExplorationBundle({
+  items,
+  cwd,
+  onOpenFile,
+}: {
+  items: TimelineItem[];
+  cwd: string;
+  onOpenFile: (fileRef: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div class={`dv-work-bundle${open ? " is-open" : ""}`}>
+      <button
+        type="button"
+        class="dv-work-bundle-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span class="dv-tool-chevron" aria-hidden="true">
+          {open ? "▾" : "▸"}
+        </span>
+        <span class="dv-tool-dot is-done" aria-hidden="true" />
+        <span class="dv-work-bundle-label">{formatExplorationSummary(items)}</span>
+      </button>
+      {open ? (
+        <div class="dv-work-rail dv-work-bundle-body">
+          {items.flatMap((item, itemIdx) =>
+            item.blocks.map((block, bIdx) => {
+              if (block.type === "thinking") {
+                return (
+                  <ThinkingCard
+                    key={`${item.id}-thk-${itemIdx}-${bIdx}`}
+                    text={block.text}
+                    defaultCollapsed={true}
+                    streaming={false}
+                  />
+                );
+              }
+              if (block.type === "tool_call") {
+                return (
+                  <ToolCallCard
+                    key={block.toolCallId || `${item.id}-tc-${itemIdx}-${bIdx}`}
+                    block={block}
+                    cwd={cwd}
+                    onOpenFile={onOpenFile}
+                  />
+                );
+              }
+              return null;
+            }),
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function ToolCallCard({
   block,
   cwd,
@@ -358,17 +569,10 @@ function ToolCallCard({
   cwd: string;
   onOpenFile: (fileRef: string) => void;
 }) {
-  const hasDiff = Boolean(
-    block.diff &&
-      (block.diff.unified ||
-        block.diff.before != null ||
-        block.diff.after != null),
-  );
+  const hasDiff = hasToolDiff(block);
   const [expanded, setExpanded] = useState(hasDiff || block.isError);
   const [showErrorArgs, setShowErrorArgs] = useState(false);
-  const summary = summarizeToolArgs(block.toolName, block.args, block.filePath);
-  const isPathLike = Boolean(block.filePath) || (summary.includes("/") && !summary.includes(" "));
-  const pathParts = isPathLike ? formatRelativeToolPath(summary, cwd) : null;
+  const info = describeToolCall(block.toolName, block.args, block.filePath, cwd);
   const dur = formatDuration(block.durationMs);
   const statusClass = block.isError
     ? "is-error"
@@ -387,16 +591,33 @@ function ToolCallCard({
         >
           <span class={`dv-tool-dot ${statusClass}`} aria-hidden="true" />
           <span class="dv-tool-name">{block.toolName}</span>
-          {pathParts ? (
-            <span class={`dv-tool-path${block.status === "running" ? " dv-shimmer" : ""}`}>
-              {pathParts.dir ? (
-                <span class="dv-tool-path-dir">{pathParts.dir}</span>
+          {info.query ? (
+            <>
+              <span class={`dv-tool-query${block.status === "running" ? " dv-shimmer" : ""}`}>
+                {info.query}
+              </span>
+              {info.pathParts ? (
+                <>
+                  <span class="dv-tool-path-sep" aria-hidden="true">·</span>
+                  <span class="dv-tool-path">
+                    {info.pathParts.dir ? (
+                      <span class="dv-tool-path-dir">{info.pathParts.dir}</span>
+                    ) : null}
+                    <span class="dv-tool-path-base">{info.pathParts.base}</span>
+                  </span>
+                </>
               ) : null}
-              <span class="dv-tool-path-base">{pathParts.base}</span>
+            </>
+          ) : info.pathParts ? (
+            <span class={`dv-tool-path${block.status === "running" ? " dv-shimmer" : ""}`}>
+              {info.pathParts.dir ? (
+                <span class="dv-tool-path-dir">{info.pathParts.dir}</span>
+              ) : null}
+              <span class="dv-tool-path-base">{info.pathParts.base}</span>
             </span>
-          ) : summary ? (
+          ) : info.fallback ? (
             <span class={`dv-tool-summary${block.status === "running" ? " dv-shimmer" : ""}`}>
-              {summary}
+              {info.fallback}
             </span>
           ) : null}
           <span class="dv-tool-spacer" />
@@ -710,131 +931,166 @@ function TimelineItemView({
       )}
 
       <div class="dv-item-body">
-        {runs.map((run, rIdx) => {
-          if (run.kind === "tool_group") {
-            const segments = splitToolSegments(run.tools);
-            return (
-              <div key={`tg-${rIdx}`} class="dv-tool-group">
-                {segments.map((seg, sIdx) =>
-                  seg.kind === "burst" ? (
-                    <ToolBurstRow
-                      key={
-                        seg.tools[0]?.block.toolCallId
-                          ? `burst-${seg.tools[0].block.toolCallId}`
-                          : `burst-${rIdx}-${sIdx}`
-                      }
-                      tools={seg.tools}
-                      cwd={cwd}
-                      onOpenFile={onOpenFile}
-                    />
-                  ) : (
-                    <ToolCallCard
-                      key={seg.block.toolCallId || `tc-${seg.index}`}
-                      block={seg.block}
-                      cwd={cwd}
-                      onOpenFile={onOpenFile}
-                    />
-                  ),
-                )}
-              </div>
-            );
-          }
+        {(() => {
+          const isWorkRun = (r: BlockRun): boolean =>
+            r.kind === "tool_group" || r.block.type === "thinking";
+          const hasProseText =
+            item.role === "assistant" &&
+            runs.some((r) => r.kind === "single" && r.block.type === "text");
 
-          const { block, index } = run;
-          switch (block.type) {
-            case "text":
-              return item.role === "user" ? (
-                <UserPromptBody key={`txt-${index}`} text={block.text} cwd={cwd} />
-              ) : (
-                <MarkdownBlock
-                  key={`txt-${index}`}
-                  text={block.text}
-                  streaming={item.streaming}
-                  cwd={cwd}
-                />
-              );
-            case "thinking":
+          const renderRun = (run: BlockRun, rIdx: number) => {
+            if (run.kind === "tool_group") {
+              const segments = splitToolSegments(run.tools);
               return (
-                <ThinkingCard
-                  key={`thk-${index}`}
-                  text={block.text}
-                  defaultCollapsed={block.collapsed !== false}
-                  streaming={item.streaming}
-                />
+                <div key={`tg-${rIdx}`} class="dv-tool-group">
+                  {segments.map((seg, sIdx) =>
+                    seg.kind === "burst" ? (
+                      <ToolBurstRow
+                        key={
+                          seg.tools[0]?.block.toolCallId
+                            ? `burst-${seg.tools[0].block.toolCallId}`
+                            : `burst-${rIdx}-${sIdx}`
+                        }
+                        tools={seg.tools}
+                        cwd={cwd}
+                        onOpenFile={onOpenFile}
+                      />
+                    ) : (
+                      <ToolCallCard
+                        key={seg.block.toolCallId || `tc-${seg.index}`}
+                        block={seg.block}
+                        cwd={cwd}
+                        onOpenFile={onOpenFile}
+                      />
+                    ),
+                  )}
+                </div>
               );
-            case "bash":
-              return <BashCard key={`bash-${index}`} block={block} />;
-            case "peer_message":
-              return (
-                <div
-                  key={`peer-${index}`}
-                  class={`dv-peer-card is-${block.direction}`}
-                >
-                  <div class="dv-peer-header">
-                    <span class="dv-peer-dir">
-                      {block.direction === "in" ? "← from" : "→ to"} @{block.peerHandle}
-                    </span>
-                    <span class="dv-pill dv-pill-muted">
-                      hop {block.hopCount}
-                    </span>
-                  </div>
+            }
+
+            const { block, index } = run;
+            switch (block.type) {
+              case "text":
+                return item.role === "user" ? (
+                  <UserPromptBody key={`txt-${index}`} text={block.text} cwd={cwd} />
+                ) : (
                   <MarkdownBlock
+                    key={`txt-${index}`}
                     text={block.text}
                     streaming={item.streaming}
                     cwd={cwd}
                   />
-                </div>
-              );
-            case "compaction":
-              return (
-                <div
-                  key={`cmp-${index}`}
-                  class={`dv-compaction${block.inProgress ? " is-running" : ""}`}
-                >
-                  <div class="dv-compaction-header">
-                    <span>
-                      {block.inProgress
-                        ? "Compacting conversation context…"
-                        : "Context compacted"}
-                    </span>
-                    {block.tokensBefore != null && block.tokensAfter != null && (
-                      <span class="dv-compaction-tokens">
-                        {formatTokens(block.tokensBefore)} →{" "}
-                        {formatTokens(block.tokensAfter)} tokens
+                );
+              case "thinking":
+                return (
+                  <ThinkingCard
+                    key={`thk-${index}`}
+                    text={block.text}
+                    defaultCollapsed={block.collapsed !== false}
+                    streaming={item.streaming}
+                  />
+                );
+              case "bash":
+                return <BashCard key={`bash-${index}`} block={block} />;
+              case "peer_message":
+                return (
+                  <div
+                    key={`peer-${index}`}
+                    class={`dv-peer-card is-${block.direction}`}
+                  >
+                    <div class="dv-peer-header">
+                      <span class="dv-peer-dir">
+                        {block.direction === "in" ? "← from" : "→ to"} @{block.peerHandle}
                       </span>
+                      <span class="dv-pill dv-pill-muted">
+                        hop {block.hopCount}
+                      </span>
+                    </div>
+                    <MarkdownBlock
+                      text={block.text}
+                      streaming={item.streaming}
+                      cwd={cwd}
+                    />
+                  </div>
+                );
+              case "compaction":
+                return (
+                  <div
+                    key={`cmp-${index}`}
+                    class={`dv-compaction${block.inProgress ? " is-running" : ""}`}
+                  >
+                    <div class="dv-compaction-header">
+                      <span>
+                        {block.inProgress
+                          ? "Compacting conversation context…"
+                          : "Context compacted"}
+                      </span>
+                      {block.tokensBefore != null && block.tokensAfter != null && (
+                        <span class="dv-compaction-tokens">
+                          {formatTokens(block.tokensBefore)} →{" "}
+                          {formatTokens(block.tokensAfter)} tokens
+                        </span>
+                      )}
+                    </div>
+                    {block.summary && (
+                      <details class="dv-compaction-details">
+                        <summary>View summary</summary>
+                        <MarkdownBlock text={block.summary} cwd={cwd} />
+                      </details>
                     )}
                   </div>
-                  {block.summary && (
-                    <details class="dv-compaction-details">
-                      <summary>View summary</summary>
-                      <MarkdownBlock text={block.summary} cwd={cwd} />
-                    </details>
-                  )}
-                </div>
-              );
-            case "system_notice":
-              return (
-                <div
-                  key={`sys-${index}`}
-                  class={`dv-notice is-${block.level}`}
-                >
-                  {block.text}
-                </div>
-              );
-            case "image":
-              return (
-                <div key={`img-${index}`} class="dv-image-wrap">
-                  <img
-                    class="dv-image"
-                    src={`data:${block.mimeType};base64,${block.data}`}
-                    alt="Attached image"
-                  />
-                </div>
-              );
-            case "tool_call":
-              return null;
+                );
+              case "system_notice":
+                return (
+                  <div
+                    key={`sys-${index}`}
+                    class={`dv-notice is-${block.level}`}
+                  >
+                    {block.text}
+                  </div>
+                );
+              case "image":
+                return (
+                  <div key={`img-${index}`} class="dv-image-wrap">
+                    <img
+                      class="dv-image"
+                      src={`data:${block.mimeType};base64,${block.data}`}
+                      alt="Attached image"
+                    />
+                  </div>
+                );
+              case "tool_call":
+                return null;
+            }
+          };
+
+          if (item.role !== "assistant" || !hasProseText) {
+            return runs.map((run, rIdx) => renderRun(run, rIdx));
           }
-        })}
+
+          // Wrap contiguous thinking + tool runs inside a delicate left guide rail so prose shines
+          const nodes: ComponentChildren[] = [];
+          let r = 0;
+          while (r < runs.length) {
+            if (isWorkRun(runs[r])) {
+              const start = r;
+              const railChildren: ComponentChildren[] = [];
+              while (r < runs.length && isWorkRun(runs[r])) {
+                railChildren.push(renderRun(runs[r], r));
+                r += 1;
+              }
+              nodes.push(
+                <div key={`rail-${start}`} class="dv-work-rail">
+                  {railChildren}
+                </div>,
+              );
+            } else {
+              nodes.push(renderRun(runs[r], r));
+              r += 1;
+            }
+          }
+          return nodes;
+        })()}
 
         {item.errorMessage && (
           <div class="dv-notice is-error">{item.errorMessage}</div>
@@ -1085,16 +1341,25 @@ function DetailTimeline({
           </div>
         ) : (
           <div class="dv-timeline-list">
-            {items.map((item, idx) => (
-              <TimelineItemView
-                key={item.id}
-                item={item}
-                cwd={node.cwd}
-                isLastItem={idx === items.length - 1}
-                onOpenFile={onOpenFile}
-                onNotify={onNotify}
-              />
-            ))}
+            {groupTimelineEntries(items).map((entry) =>
+              entry.kind === "exploration_bundle" ? (
+                <ExplorationBundle
+                  key={entry.id}
+                  items={entry.items}
+                  cwd={node.cwd}
+                  onOpenFile={onOpenFile}
+                />
+              ) : (
+                <TimelineItemView
+                  key={entry.item.id}
+                  item={entry.item}
+                  cwd={node.cwd}
+                  isLastItem={entry.index === items.length - 1}
+                  onOpenFile={onOpenFile}
+                  onNotify={onNotify}
+                />
+              ),
+            )}
           </div>
         )}
 

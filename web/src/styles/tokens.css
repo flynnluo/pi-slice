@@ -44,6 +44,7 @@
 
   /* Text — calibrated 3-tier luminance so muted CLI metadata stays legible */
   --text-primary: var(--color-text-primary, light-dark(#161920, #f3f5f8));
+  --text-prose: color-mix(in srgb, var(--text-primary) 84%, var(--bg-primary));
   --text-secondary: color-mix(in srgb, var(--text-primary) 74%, var(--bg-primary));
   --text-tertiary: color-mix(in srgb, var(--text-primary) 58%, var(--bg-primary));
   --text-inverse: var(--color-text-inverse, light-dark(#ffffff, #121418));

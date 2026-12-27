@@ -362,6 +362,163 @@ function isBlockStarter(lines: string[], idx: number): boolean {
   return false;
 }
 
+interface ListItemMatch {
+  indent: number;
+  ordered: boolean;
+  start: number;
+  body: string;
+}
+
+function measureIndent(raw: string): number {
+  let col = 0;
+  for (let k = 0; k < raw.length; k++) {
+    const ch = raw[k];
+    if (ch === " ") col += 1;
+    else if (ch === "\t") col += 2;
+    else break;
+  }
+  return col;
+}
+
+function matchListItem(line: string): ListItemMatch | null {
+  const ul = /^(\s*)[-*+]\s+(.*)$/.exec(line);
+  if (ul) {
+    return {
+      indent: measureIndent(ul[1]),
+      ordered: false,
+      start: 1,
+      body: ul[2],
+    };
+  }
+  const ol = /^(\s*)(\d+)[.)]\s+(.*)$/.exec(line);
+  if (ol) {
+    return {
+      indent: measureIndent(ol[1]),
+      ordered: true,
+      start: Number.parseInt(ol[2], 10),
+      body: ol[3],
+    };
+  }
+  return null;
+}
+
+function parseListBlock(
+  lines: string[],
+  startIdx: number,
+  baseIndent: number,
+  ordered: boolean,
+  options?: { streaming?: boolean; cwd?: string },
+): { html: string; nextIdx: number } {
+  const first = matchListItem(lines[startIdx]);
+  const startNum = ordered && first ? first.start : 1;
+  const tag = ordered ? "ol" : "ul";
+  const items: string[] = [];
+  let i = startIdx;
+
+  while (i < lines.length) {
+    const m = matchListItem(lines[i]);
+    if (!m || m.indent !== baseIndent || m.ordered !== ordered) break;
+
+    let itemBody = m.body;
+    const nestedParts: string[] = [];
+    i++;
+
+    while (i < lines.length) {
+      const next = lines[i];
+
+      if (next.trim().length === 0) {
+        let peekIdx = i;
+        while (peekIdx < lines.length && lines[peekIdx].trim().length === 0) {
+          peekIdx++;
+        }
+        if (peekIdx >= lines.length) {
+          i = peekIdx;
+          break;
+        }
+        const peekList = matchListItem(lines[peekIdx]);
+        if (peekList && peekList.indent > baseIndent) {
+          i = peekIdx;
+          continue;
+        }
+        if (peekList && peekList.indent === baseIndent && peekList.ordered === ordered) {
+          i = peekIdx;
+          break;
+        }
+        const peekIndent = measureIndent(lines[peekIdx]);
+        if (peekIndent > baseIndent) {
+          i = peekIdx;
+          continue;
+        }
+        break;
+      }
+
+      const nextList = matchListItem(next);
+      if (nextList) {
+        if (nextList.indent > baseIndent) {
+          const sub = parseListBlock(lines, i, nextList.indent, nextList.ordered, options);
+          nestedParts.push(sub.html);
+          i = sub.nextIdx > i ? sub.nextIdx : i + 1;
+          continue;
+        }
+        break;
+      }
+
+      const nextIndent = measureIndent(next);
+      if (nextIndent <= baseIndent) break;
+
+      const trimmedNext = next.trim();
+      const fenceMatch = /^(`{3,}|~{3,})([^\n]*)$/.exec(trimmedNext);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        const markerChar = marker[0];
+        const markerLen = marker.length;
+        const lang = fenceMatch[2].trim().split(/\s+/)[0] ?? "";
+        i++;
+        const codeLines: string[] = [];
+        let closed = false;
+        while (i < lines.length) {
+          const closeLine = lines[i].trim();
+          if (
+            closeLine.length >= markerLen &&
+            closeLine.startsWith(markerChar.repeat(markerLen)) &&
+            new RegExp(`^\\${markerChar}{${markerLen},}\\s*$`).test(closeLine)
+          ) {
+            closed = true;
+            i++;
+            break;
+          }
+          codeLines.push(lines[i].replace(new RegExp(`^\\s{0,${nextIndent}}`), ""));
+          i++;
+        }
+        nestedParts.push(
+          renderCodeBlock(codeLines.join("\n"), lang, !closed && Boolean(options?.streaming)),
+        );
+        continue;
+      }
+
+      itemBody += " " + trimmedNext;
+      i++;
+    }
+
+    const nestedHtml = nestedParts.join("");
+    const taskMatch = /^\[(x|X| )\]\s+(.*)$/.exec(itemBody);
+    if (taskMatch) {
+      const checked = taskMatch[1].toLowerCase() === "x";
+      items.push(
+        `<li class="md-task-item"><span class="md-checkbox${checked ? " is-checked" : ""}" aria-hidden="true">${checked ? "✓" : ""}</span><span>${renderInline(taskMatch[2])}${nestedHtml}</span></li>`,
+      );
+    } else {
+      items.push(`<li>${renderInline(itemBody)}${nestedHtml}</li>`);
+    }
+  }
+
+  const startAttr = ordered && startNum !== 1 ? ` start="${startNum}"` : "";
+  return {
+    html: `<${tag} class="md-list md-${tag}"${startAttr}>${items.join("")}</${tag}>`,
+    nextIdx: i,
+  };
+}
+
 export function renderMarkdownToHtml(
   text: string,
   options?: { streaming?: boolean; cwd?: string },
@@ -490,52 +647,12 @@ export function renderMarkdownToHtml(
       continue;
     }
 
-    // 6. Unordered or Ordered List
-    const ulMatch = /^(\s*)[-*+]\s+(.*)$/.exec(line);
-    const olMatch = /^(\s*)\d+[.)]\s+(.*)$/.exec(line);
-    if (ulMatch || olMatch) {
-      const ordered = Boolean(olMatch);
-      const tag = ordered ? "ol" : "ul";
-      const items: string[] = [];
-
-      while (i < lines.length) {
-        const cur = lines[i];
-        const m = ordered
-          ? /^(\s*)\d+[.)]\s+(.*)$/.exec(cur)
-          : /^(\s*)[-*+]\s+(.*)$/.exec(cur);
-        if (!m) break;
-
-        let itemBody = m[2];
-        const baseIndent = m[1].length;
-        i++;
-
-        // Collect indented continuation lines (non-list-item continuations)
-        while (i < lines.length) {
-          const next = lines[i];
-          if (next.trim().length === 0) break;
-          if (/^\s*[-*+]\s+/.test(next) || /^\s*\d+[.)]\s+/.test(next)) break;
-          const nextIndent = next.length - next.trimStart().length;
-          if (nextIndent > baseIndent && !/^(`{3,}|~{3,})/.test(next.trim())) {
-            itemBody += " " + next.trim();
-            i++;
-          } else {
-            break;
-          }
-        }
-
-        // Support task list checkboxes
-        const taskMatch = /^\[(x|X| )\]\s+(.*)$/.exec(itemBody);
-        if (taskMatch) {
-          const checked = taskMatch[1].toLowerCase() === "x";
-          items.push(
-            `<li class="md-task-item"><span class="md-checkbox${checked ? " is-checked" : ""}" aria-hidden="true">${checked ? "✓" : ""}</span><span>${renderInline(taskMatch[2])}</span></li>`,
-          );
-        } else {
-          items.push(`<li>${renderInline(itemBody)}</li>`);
-        }
-      }
-
-      out.push(`<${tag} class="md-list md-${tag}">${items.join("")}</${tag}>`);
+    // 6. Unordered or Ordered List (supports nested sub-lists & <ol start="N">)
+    const listMatch = matchListItem(line);
+    if (listMatch) {
+      const parsed = parseListBlock(lines, i, listMatch.indent, listMatch.ordered, options);
+      out.push(parsed.html);
+      i = parsed.nextIdx > i ? parsed.nextIdx : i + 1;
       continue;
     }
 

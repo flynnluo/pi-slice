@@ -486,6 +486,7 @@
 }
 
 .gb-mini-hub {
+  --gb-hub-cycle: 11s;
   position: absolute;
   isolation: isolate;
   width: 34px;
@@ -499,6 +500,10 @@
   overflow: visible;
   z-index: 2;
   transition: border-color 900ms ease;
+}
+
+.gb-mini-hub.is-streaming {
+  --gb-hub-cycle: 7.5s;
 }
 
 .gb-mini-hub.is-active {
@@ -547,15 +552,20 @@
 }
 
 .gb-mini-hub.is-active .gb-mini-hub-rim {
-  opacity: 0.36;
+  opacity: 0.10;
+  animation: gb-hub-rim-tidal var(--gb-hub-cycle) ease-in-out infinite;
 }
 
 .gb-mini-hub.is-active .gb-mini-hub-rim::before {
-  animation: pi-aurora-spin 14s linear infinite;
+  animation: pi-aurora-spin 16s linear infinite;
+}
+
+.gb-mini-hub.is-streaming .gb-mini-hub-rim {
+  animation-name: gb-hub-rim-tidal-stream;
 }
 
 .gb-mini-hub.is-streaming .gb-mini-hub-rim::before {
-  animation: pi-aurora-spin 9s linear infinite;
+  animation: pi-aurora-spin 10s linear infinite;
 }
 
 .gb-mini-hub-icon {
@@ -594,12 +604,12 @@
 }
 
 .gb-mini-hub.is-active .gb-mini-hub-halo {
-  opacity: 0.9;
-  animation: pi-hub-halo-breathe 6.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  opacity: 0.12;
+  animation: gb-hub-halo-tidal var(--gb-hub-cycle) ease-in-out infinite;
 }
 
 .gb-mini-hub.is-streaming .gb-mini-hub-halo {
-  animation: pi-hub-halo-breathe 4.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation-name: gb-hub-halo-tidal-stream;
 }
 
 .gb-mini-hub-wave {
@@ -613,52 +623,78 @@
   z-index: -1;
   pointer-events: none;
   will-change: transform, opacity;
+  animation: gb-hub-wave-tidal var(--gb-hub-cycle) linear infinite;
 }
 
-.gb-mini-hub.is-agy .gb-mini-hub-wave-a {
+.gb-mini-hub.is-streaming .gb-mini-hub-wave {
+  animation-name: gb-hub-wave-tidal-stream;
+}
+
+.gb-mini-hub.is-agy .gb-mini-hub-wave {
   box-shadow:
-    -2px -2px 11px 2.5px rgba(49, 134, 255, 0.26),
-    2px 2px 11px 2.5px rgba(0, 185, 92, 0.20);
+    -3px -2px 13px 2.5px rgba(49, 134, 255, 0.28),
+    3px -2px 13px 2.5px rgba(251, 188, 4, 0.22),
+    3px 3px 13px 2.5px rgba(252, 65, 61, 0.20),
+    -3px 3px 13px 2.5px rgba(0, 185, 92, 0.22);
 }
 
-.gb-mini-hub.is-agy .gb-mini-hub-wave-b {
+.gb-mini-hub.is-direct .gb-mini-hub-wave {
   box-shadow:
-    2px -2px 11px 2.5px rgba(251, 188, 4, 0.22),
-    -2px 2px 11px 2.5px rgba(252, 65, 61, 0.20);
+    -3px -2px 13px 2.5px rgba(240, 144, 130, 0.28),
+    3px -2px 13px 2.5px rgba(77, 154, 191, 0.24),
+    0 3px 13px 2.5px rgba(241, 190, 88, 0.20);
 }
 
-.gb-mini-hub.is-direct .gb-mini-hub-wave-a {
-  box-shadow:
-    -2px -2px 11px 2.5px rgba(240, 144, 130, 0.26),
-    2px 2px 11px 2.5px rgba(241, 190, 88, 0.18);
+@keyframes gb-hub-halo-tidal {
+  0%, 6% { opacity: 0.12; transform: scale(0.96); }
+  14% { opacity: 0.78; transform: scale(1.04); }
+  32%, 52% { opacity: 0.12; transform: scale(0.96); }
+  63% { opacity: 0.88; transform: scale(1.06); }
+  84%, 100% { opacity: 0.12; transform: scale(0.96); }
 }
 
-.gb-mini-hub.is-direct .gb-mini-hub-wave-b {
-  box-shadow:
-    2px -2px 11px 2.5px rgba(77, 154, 191, 0.24),
-    -2px 2px 11px 2.5px rgba(240, 144, 130, 0.16);
+@keyframes gb-hub-halo-tidal-stream {
+  0%, 5% { opacity: 0.14; transform: scale(0.97); }
+  14% { opacity: 0.84; transform: scale(1.05); }
+  34%, 47% { opacity: 0.14; transform: scale(0.96); }
+  62% { opacity: 0.92; transform: scale(1.07); }
+  86%, 100% { opacity: 0.14; transform: scale(0.97); }
 }
 
-.gb-mini-hub-wave-a {
-  animation: gb-hub-wave 4.7s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+@keyframes gb-hub-rim-tidal {
+  0%, 6% { opacity: 0.10; }
+  14% { opacity: 0.44; }
+  32%, 52% { opacity: 0.10; }
+  63% { opacity: 0.46; }
+  84%, 100% { opacity: 0.10; }
 }
 
-.gb-mini-hub-wave-b {
-  animation: gb-hub-wave 7.3s cubic-bezier(0.22, 0.61, 0.36, 1) -2.1s infinite;
+@keyframes gb-hub-rim-tidal-stream {
+  0%, 5% { opacity: 0.12; }
+  14% { opacity: 0.50; }
+  34%, 47% { opacity: 0.12; }
+  62% { opacity: 0.54; }
+  86%, 100% { opacity: 0.12; }
 }
 
-.gb-mini-hub.is-streaming .gb-mini-hub-wave-a {
-  animation-duration: 3.4s;
+@keyframes gb-hub-wave-tidal {
+  0%, 9% { transform: scale(0.98); opacity: 0; }
+  15% { transform: scale(1.05); opacity: 0.82; animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1); }
+  38% { transform: scale(1.36); opacity: 0; }
+  39%, 56% { transform: scale(0.98); opacity: 0; }
+  63% { transform: scale(1.07); opacity: 0.88; animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1); }
+  85% { transform: scale(1.42); opacity: 0; }
+  86%, 100% { transform: scale(0.98); opacity: 0; }
 }
 
-.gb-mini-hub.is-streaming .gb-mini-hub-wave-b {
-  animation-duration: 5.3s;
-}
-
-@keyframes gb-hub-wave {
-  0% { transform: scale(0.98); opacity: 0; }
-  20% { opacity: 0.9; }
-  100% { transform: scale(1.52); opacity: 0; }
+@keyframes gb-hub-wave-tidal-stream {
+  0%, 6% { transform: scale(0.98); opacity: 0; }
+  14% { transform: scale(1.06); opacity: 0.86; animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1); }
+  38% { transform: scale(1.42); opacity: 0; }
+  39%, 52% { transform: scale(0.98); opacity: 0; }
+  62% { transform: scale(1.08); opacity: 0.92; animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1); }
+  86% { transform: scale(1.48); opacity: 0; }
+  87%, 100% { transform: scale(0.98); opacity: 0; }
 }
 
 .gb-overflow-pill {

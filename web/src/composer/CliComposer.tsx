@@ -2532,7 +2532,6 @@ export function CliComposer({
             <div class="cp-popover cp-auth-form-popover" role="dialog" aria-label={`API Key for ${authApiKeyTarget.name}`}>
               <div class="cp-header">
                 <span class="cp-title">API Key · {authApiKeyTarget.name}</span>
-                <span class="cp-hint">Enter save · Esc cancel</span>
               </div>
               <form
                 class="cp-auth-form-body"
@@ -2615,7 +2614,6 @@ export function CliComposer({
             <div class="cp-popover cp-auth-form-popover" role="dialog" aria-label={`Sign in to ${liveAuthState.providerName}`}>
               <div class="cp-header">
                 <span class="cp-title">Sign In · {liveAuthState.providerName}</span>
-                <span class="cp-hint">Esc cancel</span>
               </div>
               <div class="cp-auth-form-body">
                 {liveAuthState.message ? (

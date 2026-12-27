@@ -5,7 +5,6 @@ import {
   AntigravityHubIcon,
   BrandIcon,
   ChevronIcon,
-  CollapseIcon,
   DirectHubIcon,
   StatusLed,
   brandColorVar,
@@ -27,8 +26,6 @@ export interface RelationshipGraphProps {
   domain?: "all" | "agy" | "direct";
   selectedNodeId?: string | null;
   compact?: boolean;
-  foldedDomains?: { agy?: boolean; direct?: boolean };
-  onToggleDomainFold?: (domain: "agy" | "direct") => void;
 }
 
 const MAX_COLLAPSED_SLOTS = 4;
@@ -655,7 +652,6 @@ function computeGraphLayout(
   deckExpanded: boolean,
   domain: "all" | "agy" | "direct",
   compact: boolean,
-  foldedDomains?: { agy?: boolean; direct?: boolean },
 ): GraphLayout {
   const width = Math.max(260, Math.round(canvasWidth));
   const rightMargin = hasPeerEdges ? 18 : 4;
@@ -704,7 +700,7 @@ function computeGraphLayout(
           cursorY,
           width,
           rightMargin,
-          foldedDomains?.agy ? [] : agyCandidates,
+          agyCandidates,
           childrenByParent,
           deckExpanded,
           posById,
@@ -716,7 +712,7 @@ function computeGraphLayout(
           "agy",
           cursorY,
           cardW,
-          foldedDomains?.agy ? [] : agyCandidates,
+          agyCandidates,
           childrenByParent,
           deckExpanded,
           posById,
@@ -737,7 +733,7 @@ function computeGraphLayout(
           cursorY,
           width,
           rightMargin,
-          foldedDomains?.direct ? [] : directCandidates,
+          directCandidates,
           childrenByParent,
           deckExpanded,
           posById,
@@ -749,7 +745,7 @@ function computeGraphLayout(
           "direct",
           cursorY,
           cardW,
-          foldedDomains?.direct ? [] : directCandidates,
+          directCandidates,
           childrenByParent,
           deckExpanded,
           posById,
@@ -780,8 +776,6 @@ export function RelationshipGraph({
   domain = "all",
   selectedNodeId = null,
   compact = false,
-  foldedDomains,
-  onToggleDomainFold,
 }: RelationshipGraphProps): JSX.Element {
   const canvasRef = useRef<HTMLDivElement>(null);
   const [canvasWidth, setCanvasWidth] = useState(compact ? 290 : 380);
@@ -904,14 +898,8 @@ export function RelationshipGraph({
   const agyRhythm = resolveHubRhythm(agyAllNodes);
   const directRhythm = resolveHubRhythm(directAllNodes);
 
-  const agyMotion = useHubMotion(
-    agyRhythm,
-    !collapsed && !foldedDomains?.agy,
-  );
-  const directMotion = useHubMotion(
-    directRhythm,
-    !collapsed && !foldedDomains?.direct,
-  );
+  const agyMotion = useHubMotion(agyRhythm, !collapsed);
+  const directMotion = useHubMotion(directRhythm, !collapsed);
 
   const agyReceivingBeam =
     domain !== "direct" &&
@@ -925,7 +913,6 @@ export function RelationshipGraph({
     deckExpanded,
     domain,
     compact,
-    foldedDomains,
   );
 
   // Keep selected node scrolled into view inside the compact master-detail rail
@@ -1038,7 +1025,10 @@ export function RelationshipGraph({
   }
 
   if (collapsed) {
-    const directOnly = layout.agyHub === null && layout.directHub !== null;
+    const hasAgy = agyAllNodes.length > 0 || agyReceivingBeam;
+    const hasDirect = directAllNodes.length > 0;
+    const showBoth = hasAgy && hasDirect;
+    const directOnly = !hasAgy && hasDirect;
     return (
       <div class="rel-graph-collapsed-bar">
         <button
@@ -1050,16 +1040,15 @@ export function RelationshipGraph({
             graphCollapsed.value = false;
           }}
         >
-          {directOnly ? (
-            <>
-              <DirectHubIcon size={14} />
-              <span>Pi</span>
-            </>
-          ) : (
+          {showBoth ? (
             <>
               <AntigravityHubIcon size={14} />
-              <span>AGY</span>
+              <DirectHubIcon size={14} />
             </>
+          ) : directOnly ? (
+            <DirectHubIcon size={14} />
+          ) : (
+            <AntigravityHubIcon size={14} />
           )}
           <span class="rel-graph-expand-meta">
             · {activeCount > 0 ? `${activeCount} active` : `${nodes.length} agents`}
@@ -1077,19 +1066,16 @@ export function RelationshipGraph({
     rhythm: HubRhythm,
     motion: HubMotionState,
   ) => {
-    const hubDomain: "agy" | "direct" = isAgy ? "agy" : "direct";
-    const isFolded = Boolean(foldedDomains?.[hubDomain]);
     const isActive = rhythm.activeCount > 0;
     const ms = motion.milestone;
     const badgeClasses = [
       "rel-hub-badge",
       compact ? "is-compact" : "",
       motion.haloOn ? "is-halo-on" : "",
-      motion.macroMode === "streaming" && !isFolded ? "is-tempo-streaming" : "",
-      isActive && !isFolded ? "is-emitting" : "",
+      motion.macroMode === "streaming" ? "is-tempo-streaming" : "",
+      isActive ? "is-emitting" : "",
       isAgy && agyReceivingBeam ? "is-receiving-beam" : "",
-      isFolded ? "is-folded" : "",
-      onToggleDomainFold ? "is-interactive" : "",
+      !compact ? "is-interactive" : "",
     ]
       .filter(Boolean)
       .join(" ");
@@ -1097,20 +1083,15 @@ export function RelationshipGraph({
     const inner = (
       <>
         <span class="rel-hub-halo" aria-hidden="true" />
-        {isActive && !isFolded ? (
-          <>
-            <span class="rel-hub-wave rel-hub-wave-a" aria-hidden="true" />
-            <span class="rel-hub-wave rel-hub-wave-b" aria-hidden="true" />
-          </>
-        ) : null}
-        {ms && !isFolded ? (
+        {isActive ? <span class="rel-hub-wave" aria-hidden="true" /> : null}
+        {ms ? (
           <span
             key={`ag-${ms.seq}`}
             class={`rel-hub-afterglow is-ms-${ms.kind}`}
             aria-hidden="true"
           />
         ) : null}
-        {ms && !isFolded ? (
+        {ms ? (
           <span
             key={`ms-${ms.seq}`}
             class={`rel-hub-milestone is-ms-${ms.kind}`}
@@ -1131,7 +1112,7 @@ export function RelationshipGraph({
 
     return (
       <div
-        class={`rel-hub-anchor${isAgy ? " is-agy" : " is-direct"}${compact ? " is-tree-hub" : ""}${isFolded ? " is-folded" : ""}`}
+        class={`rel-hub-anchor${isAgy ? " is-agy" : " is-direct"}${compact ? " is-tree-hub" : ""}`}
         style={
           {
             left: `${compact ? hub.badgeX : HUB_X}px`,
@@ -1140,20 +1121,21 @@ export function RelationshipGraph({
           } as JSX.CSSProperties
         }
         title={
-          onToggleDomainFold
-            ? `${label} — click to ${isFolded ? "expand" : "collapse"}`
+          !compact
+            ? `${label} — click to collapse topology`
             : isAgy
               ? "AGY Primary Orchestrator"
               : "Pi standalone sessions"
         }
       >
-        {onToggleDomainFold ? (
+        {!compact ? (
           <button
             type="button"
             class={badgeClasses}
-            aria-pressed={isFolded}
-            aria-label={`${isFolded ? "Expand" : "Collapse"} ${label} branch`}
-            onClick={() => onToggleDomainFold(hubDomain)}
+            aria-label="Collapse topology"
+            onClick={() => {
+              graphCollapsed.value = true;
+            }}
           >
             {inner}
           </button>
@@ -1240,21 +1222,6 @@ export function RelationshipGraph({
       class={`rel-graph${compact ? " is-compact" : ""}${domain !== "all" ? ` is-domain-${domain}` : ""}`}
       aria-label="Agent relationship topology"
     >
-      {!compact && domain === "all" ? (
-        <button
-          type="button"
-          class="rel-graph-collapse-btn"
-          aria-expanded={true}
-          title="Collapse topology"
-          aria-label="Collapse topology"
-          onClick={() => {
-            graphCollapsed.value = true;
-          }}
-        >
-          <CollapseIcon size={14} />
-        </button>
-      ) : null}
-
       <div
         class="rel-graph-canvas"
         ref={canvasRef}
@@ -1539,11 +1506,22 @@ export function RelationshipGraph({
               <div class="rel-card-body">
                 <div class="rel-card-top">
                   <span class="rel-card-handle">@{node.handle}</span>
-                  <span
-                    class={`rel-card-mode${node.mode === "write" ? " is-write" : ""}`}
-                  >
-                    {modeLabel}
-                  </span>
+                  {compact ? (
+                    node.mode === "write" ? (
+                      <span
+                        class="rel-card-mode is-write is-compact-tag"
+                        title="Write mode"
+                      >
+                        W
+                      </span>
+                    ) : null
+                  ) : (
+                    <span
+                      class={`rel-card-mode${node.mode === "write" ? " is-write" : ""}`}
+                    >
+                      {modeLabel}
+                    </span>
+                  )}
                   <span class="rel-card-spacer" />
                   <span class="rel-card-time">{timeLabel}</span>
                   <StatusLed

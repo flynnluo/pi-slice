@@ -382,10 +382,7 @@ function MiniGroup({
       >
         <span class="gb-mini-hub-halo" aria-hidden="true" />
         {hasActive ? (
-          <>
-            <span class="gb-mini-hub-wave gb-mini-hub-wave-a" aria-hidden="true" />
-            <span class="gb-mini-hub-wave gb-mini-hub-wave-b" aria-hidden="true" />
-          </>
+          <span class="gb-mini-hub-wave" aria-hidden="true" />
         ) : null}
         <span class="gb-mini-hub-core" aria-hidden="true" />
         <span class="gb-mini-hub-rim" aria-hidden="true" />

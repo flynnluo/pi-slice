@@ -317,38 +317,36 @@ button:focus-visible,
   gap: 10px;
 }
 
+.overview-dual-cards {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 36px;
+  align-items: start;
+}
+
+.overview-dual-cards::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: var(--border-secondary);
+  pointer-events: none;
+}
+
 .overview-content.is-single-wide {
   width: 100%;
-  max-width: 980px;
+  max-width: 880px;
   margin: 0 auto;
   gap: 14px;
 }
 
 .overview-single-graph {
   width: 100%;
-  max-width: 720px;
+  max-width: 880px;
   margin: 0 auto;
-}
-
-.ov-domain-folded-pill {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: var(--radius-pill);
-  border: 1px dashed var(--border-primary);
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: 11.5px;
-  transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease, background-color var(--dur-fast) ease;
-}
-
-.ov-domain-folded-pill:hover {
-  border-style: solid;
-  border-color: var(--border-primary);
-  background: var(--bg-secondary);
-  color: var(--text-primary);
 }
 
 /* Widescreen Master-Detail Split (>= 920px) */

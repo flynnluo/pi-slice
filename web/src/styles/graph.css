@@ -42,36 +42,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.rel-graph-collapse-btn {
-  position: absolute;
-  top: 4px;
-  left: 64px;
-  z-index: 4;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-tertiary);
-  opacity: 0;
-  transition: opacity var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease;
-}
-
-.rel-graph:hover .rel-graph-collapse-btn,
-.rel-graph-collapse-btn:focus-visible {
-  opacity: 0.9;
-}
-
-.rel-graph-collapse-btn:hover {
-  opacity: 1;
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-}
-
 .rel-graph-canvas {
   position: relative;
   width: 100%;
@@ -371,6 +341,7 @@
 }
 
 .rel-hub-badge {
+  --hub-cycle: 11s;
   position: relative;
   isolation: isolate;
   width: 42px;
@@ -414,9 +385,8 @@
   transform: scale(0.95);
 }
 
-.rel-hub-badge.is-folded {
-  opacity: 0.58;
-  border-style: dashed;
+.rel-hub-badge.is-tempo-streaming {
+  --hub-cycle: 7.5s;
 }
 
 .rel-hub-badge.is-emitting {
@@ -467,15 +437,20 @@
 }
 
 .rel-hub-badge.is-halo-on .rel-hub-rim {
-  opacity: 0.36;
+  opacity: 0.12;
+  animation: pi-hub-rim-tidal var(--hub-cycle) ease-in-out infinite;
 }
 
 .rel-hub-badge.is-halo-on .rel-hub-rim::before {
-  animation: pi-aurora-spin 14s linear infinite;
+  animation: pi-aurora-spin 16s linear infinite;
+}
+
+.rel-hub-badge.is-halo-on.is-tempo-streaming .rel-hub-rim {
+  animation-name: pi-hub-rim-tidal-stream;
 }
 
 .rel-hub-badge.is-halo-on.is-tempo-streaming .rel-hub-rim::before {
-  animation: pi-aurora-spin 9s linear infinite;
+  animation: pi-aurora-spin 10s linear infinite;
 }
 
 .rel-hub-icon {
@@ -515,15 +490,15 @@
 }
 
 .rel-hub-badge.is-halo-on .rel-hub-halo {
-  opacity: 0.92;
-  animation: pi-hub-halo-breathe 6.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  opacity: 0.15;
+  animation: pi-hub-halo-tidal var(--hub-cycle) ease-in-out infinite;
 }
 
 .rel-hub-badge.is-halo-on.is-tempo-streaming .rel-hub-halo {
-  animation: pi-hub-halo-breathe 4.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation-name: pi-hub-halo-tidal-stream;
 }
 
-/* Layer 2: Dual borderless rounded-square mist waves expanding smoothly via GPU transform + opacity */
+/* Layer 2: Single multi-beat rounded-square mist wave with true quiet troughs */
 .rel-hub-wave {
   position: absolute;
   inset: 0;
@@ -535,48 +510,26 @@
   pointer-events: none;
   z-index: -1;
   will-change: transform, opacity;
+  animation: pi-hub-wave-tidal var(--hub-cycle) linear infinite;
 }
 
-.rel-hub-anchor.is-agy .rel-hub-wave-a {
+.rel-hub-badge.is-tempo-streaming .rel-hub-wave {
+  animation-name: pi-hub-wave-tidal-stream;
+}
+
+.rel-hub-anchor.is-agy .rel-hub-wave {
   box-shadow:
-    -3px -3px 14px 3px rgba(49, 134, 255, 0.28),
-    3px 3px 14px 3px rgba(0, 185, 92, 0.22),
-    0 0 12px 1px rgba(49, 134, 255, 0.14);
+    -4px -3px 16px 3px rgba(49, 134, 255, 0.30),
+    4px -3px 16px 3px rgba(251, 188, 4, 0.24),
+    4px 4px 16px 3px rgba(252, 65, 61, 0.22),
+    -4px 4px 16px 3px rgba(0, 185, 92, 0.25);
 }
 
-.rel-hub-anchor.is-agy .rel-hub-wave-b {
+.rel-hub-anchor.is-direct .rel-hub-wave {
   box-shadow:
-    3px -3px 14px 3px rgba(251, 188, 4, 0.24),
-    -3px 3px 14px 3px rgba(252, 65, 61, 0.22),
-    0 0 12px 1px rgba(251, 188, 4, 0.14);
-}
-
-.rel-hub-anchor.is-direct .rel-hub-wave-a {
-  box-shadow:
-    -3px -3px 14px 3px rgba(240, 144, 130, 0.28),
-    3px 3px 14px 3px rgba(241, 190, 88, 0.20);
-}
-
-.rel-hub-anchor.is-direct .rel-hub-wave-b {
-  box-shadow:
-    3px -3px 14px 3px rgba(77, 154, 191, 0.26),
-    -3px 3px 14px 3px rgba(240, 144, 130, 0.18);
-}
-
-.rel-hub-wave-a {
-  animation: pi-hub-wave-gpu 4.7s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
-}
-
-.rel-hub-wave-b {
-  animation: pi-hub-wave-gpu 7.3s cubic-bezier(0.22, 0.61, 0.36, 1) -2.1s infinite;
-}
-
-.rel-hub-badge.is-tempo-streaming .rel-hub-wave-a {
-  animation-duration: 3.4s;
-}
-
-.rel-hub-badge.is-tempo-streaming .rel-hub-wave-b {
-  animation-duration: 5.3s;
+    -4px -3px 16px 3px rgba(240, 144, 130, 0.30),
+    4px -3px 16px 3px rgba(77, 154, 191, 0.26),
+    0 4px 16px 3px rgba(241, 190, 88, 0.22);
 }
 
 /* Layer 3: Key-milestone rounded-square mist burst (no hard border outline) */
@@ -647,15 +600,56 @@
   to { rotate: 360deg; }
 }
 
-@keyframes pi-hub-halo-breathe {
-  0%, 100% { opacity: 0.62; transform: scale(0.98); }
-  50% { opacity: 1; transform: scale(1.06); }
+@keyframes pi-hub-halo-tidal {
+  0%, 6% { opacity: 0.15; transform: scale(0.96); }
+  14% { opacity: 0.84; transform: scale(1.05); }
+  32%, 52% { opacity: 0.15; transform: scale(0.96); }
+  63% { opacity: 0.94; transform: scale(1.07); }
+  84%, 100% { opacity: 0.15; transform: scale(0.96); }
 }
 
-@keyframes pi-hub-wave-gpu {
-  0% { transform: scale(0.98); opacity: 0; }
-  20% { opacity: 0.92; }
-  100% { transform: scale(1.56); opacity: 0; }
+@keyframes pi-hub-halo-tidal-stream {
+  0%, 5% { opacity: 0.18; transform: scale(0.97); }
+  14% { opacity: 0.88; transform: scale(1.06); }
+  34%, 47% { opacity: 0.16; transform: scale(0.96); }
+  62% { opacity: 0.96; transform: scale(1.08); }
+  86%, 100% { opacity: 0.18; transform: scale(0.97); }
+}
+
+@keyframes pi-hub-rim-tidal {
+  0%, 6% { opacity: 0.12; }
+  14% { opacity: 0.48; }
+  32%, 52% { opacity: 0.12; }
+  63% { opacity: 0.50; }
+  84%, 100% { opacity: 0.12; }
+}
+
+@keyframes pi-hub-rim-tidal-stream {
+  0%, 5% { opacity: 0.14; }
+  14% { opacity: 0.54; }
+  34%, 47% { opacity: 0.14; }
+  62% { opacity: 0.58; }
+  86%, 100% { opacity: 0.14; }
+}
+
+@keyframes pi-hub-wave-tidal {
+  0%, 9% { transform: scale(0.98); opacity: 0; }
+  15% { transform: scale(1.06); opacity: 0.85; animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1); }
+  38% { transform: scale(1.42); opacity: 0; }
+  39%, 56% { transform: scale(0.98); opacity: 0; }
+  63% { transform: scale(1.08); opacity: 0.92; animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1); }
+  85% { transform: scale(1.48); opacity: 0; }
+  86%, 100% { transform: scale(0.98); opacity: 0; }
+}
+
+@keyframes pi-hub-wave-tidal-stream {
+  0%, 6% { transform: scale(0.98); opacity: 0; }
+  14% { transform: scale(1.07); opacity: 0.88; animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1); }
+  38% { transform: scale(1.46); opacity: 0; }
+  39%, 52% { transform: scale(0.98); opacity: 0; }
+  62% { transform: scale(1.09); opacity: 0.95; animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1); }
+  86% { transform: scale(1.54); opacity: 0; }
+  87%, 100% { transform: scale(0.98); opacity: 0; }
 }
 
 @keyframes pi-hub-afterglow-wake {
@@ -913,6 +907,12 @@
 .rel-card-mode.is-write {
   background: color-mix(in srgb, var(--led-orange) 14%, transparent);
   color: var(--led-orange);
+}
+
+.rel-card-mode.is-compact-tag {
+  padding: 1.5px 4px;
+  font-size: 9px;
+  font-weight: 600;
 }
 
 .rel-card-spacer {

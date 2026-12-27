@@ -24,6 +24,8 @@ export type PaletteMode =
   | "auth_login"
   | "auth_logout";
 
+export type CommandCategory = "model" | "session" | "workspace";
+
 export interface SlashCommandDef {
   name: string;
   aliases: string[];
@@ -31,6 +33,7 @@ export interface SlashCommandDef {
   argHint?: string;
   description: string;
   insertText: string;
+  category: CommandCategory;
   immediate?: boolean;
 }
 
@@ -67,6 +70,7 @@ function formatThinkingRange(levels: readonly ThinkingEffort[]): string | null {
 }
 
 export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
+  // Model
   {
     name: "/model",
     aliases: ["/m"],
@@ -74,6 +78,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     argHint: "[model]",
     description: "Switch model & effort",
     insertText: "/model ",
+    category: "model",
   },
   {
     name: "/scoped-models",
@@ -81,6 +86,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     usage: "/scoped-models",
     description: "Edit enabledModels in settings.json",
     insertText: "/scoped-models",
+    category: "model",
     immediate: true,
   },
   {
@@ -90,6 +96,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     argHint: "<level>",
     description: "Set reasoning effort",
     insertText: "/thinking ",
+    category: "model",
   },
   {
     name: "/mode",
@@ -98,7 +105,9 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     argHint: "<ro|write>",
     description: "Switch readonly or write mode",
     insertText: "/mode ",
+    category: "model",
   },
+  // Session
   {
     name: "/spawn",
     aliases: ["/s"],
@@ -106,6 +115,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     argHint: "[role] [model]",
     description: "Spawn a new subagent",
     insertText: "/spawn ",
+    category: "session",
   },
   {
     name: "/fork",
@@ -114,6 +124,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     argHint: "[name]",
     description: "Fork current session",
     insertText: "/fork",
+    category: "session",
     immediate: true,
   },
   {
@@ -122,6 +133,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     usage: "/tree",
     description: "Browse branches & fork turn",
     insertText: "/tree",
+    category: "session",
     immediate: true,
   },
   {
@@ -130,6 +142,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     usage: "/session",
     description: "Tokens, cache & context %",
     insertText: "/session",
+    category: "session",
     immediate: true,
   },
   {
@@ -138,6 +151,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     usage: "/diff",
     description: "Git diff & merge command",
     insertText: "/diff",
+    category: "session",
     immediate: true,
   },
   {
@@ -146,6 +160,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     usage: "/resume",
     description: "Open Session History (⌘K)",
     insertText: "/resume",
+    category: "session",
     immediate: true,
   },
   {
@@ -154,6 +169,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     usage: "/new",
     description: "Start a fresh session",
     insertText: "/new",
+    category: "session",
     immediate: true,
   },
   {
@@ -163,14 +179,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     argHint: "[hint]",
     description: "Compact session context",
     insertText: "/compact ",
-  },
-  {
-    name: "/name",
-    aliases: [],
-    usage: "/name <handle>",
-    argHint: "<handle>",
-    description: "Rename current node",
-    insertText: "/name ",
+    category: "session",
   },
   {
     name: "/stop",
@@ -178,15 +187,18 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     usage: "/stop",
     description: "Abort running turn",
     insertText: "/stop",
+    category: "session",
     immediate: true,
   },
+  // Board & Auth
   {
-    name: "/delete",
+    name: "/name",
     aliases: [],
-    usage: "/delete [@handle]",
-    argHint: "[@handle]",
-    description: "Remove node & worktree",
-    insertText: "/delete ",
+    usage: "/name <handle>",
+    argHint: "<handle>",
+    description: "Rename current node",
+    insertText: "/name ",
+    category: "workspace",
   },
   {
     name: "/move",
@@ -195,13 +207,24 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     argHint: "<board>",
     description: "Move node to another board",
     insertText: "/move ",
+    category: "workspace",
   },
   {
-    name: "/reload",
+    name: "/delete",
     aliases: [],
-    usage: "/reload",
-    description: "Reload models & skills",
-    insertText: "/reload",
+    usage: "/delete [@handle]",
+    argHint: "[@handle]",
+    description: "Remove node & worktree",
+    insertText: "/delete ",
+    category: "workspace",
+  },
+  {
+    name: "/clear",
+    aliases: [],
+    usage: "/clear",
+    description: "Clear settled nodes",
+    insertText: "/clear",
+    category: "workspace",
     immediate: true,
   },
   {
@@ -211,14 +234,16 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     argHint: "[@handle]",
     description: "Attach summary to Antigravity",
     insertText: "/ctx",
+    category: "workspace",
     immediate: true,
   },
   {
-    name: "/clear",
-    aliases: [],
-    usage: "/clear",
-    description: "Clear settled nodes",
-    insertText: "/clear",
+    name: "/global",
+    aliases: ["/boards"],
+    usage: "/global",
+    description: "Global multi-board topology",
+    insertText: "/global",
+    category: "workspace",
     immediate: true,
   },
   {
@@ -228,6 +253,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     argHint: "[provider]",
     description: "Sign in via OAuth or API key",
     insertText: "/login ",
+    category: "workspace",
   },
   {
     name: "/logout",
@@ -236,13 +262,15 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     argHint: "[provider]",
     description: "Remove stored credentials",
     insertText: "/logout ",
+    category: "workspace",
   },
   {
-    name: "/global",
-    aliases: ["/boards"],
-    usage: "/global",
-    description: "Global multi-board topology",
-    insertText: "/global",
+    name: "/reload",
+    aliases: [],
+    usage: "/reload",
+    description: "Reload models & skills",
+    insertText: "/reload",
+    category: "workspace",
     immediate: true,
   },
 ];
@@ -454,6 +482,28 @@ export function CommandPalette({
 
   let prevModelSection: string | undefined;
   let prevAuthSection: string | undefined;
+  let prevCmdSection: string | undefined;
+  let emittedCmdSection = false;
+  const commandSections = new Set<string>();
+  if (mode === "command") {
+    for (const it of items) {
+      if (it.kind === "command") commandSections.add(it.command.category);
+      else if (it.kind === "pi_command") commandSections.add("skills");
+    }
+  }
+  const showCommandSections = mode === "command" && commandSections.size > 1;
+  const commandSectionLabel = (cat: string) => {
+    switch (cat) {
+      case "model":
+        return "Model";
+      case "session":
+        return "Session";
+      case "workspace":
+        return "Board & Auth";
+      default:
+        return "Skills & Prompts";
+    }
+  };
 
   return (
     <div
@@ -464,24 +514,11 @@ export function CommandPalette({
         e.preventDefault();
       }}
     >
-      <div class="cp-header">
-        <span class="cp-title">{modeTitle(mode)}</span>
-        <span class="cp-hint">
-          {mode === "model"
-            ? "↑↓ move · ←→ effort · Tab all"
-            : mode === "scoped_models"
-              ? "↑↓ move · Enter toggle · Esc done"
-              : mode === "auth_login"
-                ? "↑↓ move · ←→ method · Enter sign in · Esc close"
-                : mode === "auth_logout"
-                  ? "↑↓ move · Enter log out · Esc close"
-                  : mode === "tree"
-                    ? "↑↓ select · Enter fork · Esc close"
-                    : mode === "move"
-                      ? "↑↓ select · Enter move · Esc close"
-                      : "↑↓ move · Tab fill · Enter run"}
-        </span>
-      </div>
+      {mode !== "command" ? (
+        <div class="cp-header">
+          <span class="cp-title">{modeTitle(mode)}</span>
+        </div>
+      ) : null}
 
       <div class="cp-list" ref={listRef}>
         {loadingMessage ? (
@@ -501,45 +538,79 @@ export function CommandPalette({
 
             if (item.kind === "command") {
               const { command } = item;
+              const showSection =
+                showCommandSections && command.category !== prevCmdSection;
+              const isFirstSection = showSection && !emittedCmdSection;
+              if (showSection) {
+                prevCmdSection = command.category;
+                emittedCmdSection = true;
+              }
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  class={`cp-item cp-item-cmd${isSelected ? " is-selected" : ""}`}
-                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
-                  onClick={() => onChooseItem(item)}
-                >
-                  <div class="cp-cmd-left">
-                    <span class="cp-cmd-usage">{command.name}</span>
-                    {command.argHint && (
-                      <span class="cp-cmd-arg">{command.argHint}</span>
-                    )}
-                  </div>
-                  <span class="cp-item-desc">{command.description}</span>
-                </button>
+                <>
+                  {showSection ? (
+                    <div
+                      key={`sec-${command.category}`}
+                      class={`cp-section-label${isFirstSection ? " is-first" : ""}`}
+                    >
+                      {commandSectionLabel(command.category)}
+                    </div>
+                  ) : null}
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    class={`cp-item cp-item-cmd${isSelected ? " is-selected" : ""}`}
+                    onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                    onClick={() => onChooseItem(item)}
+                  >
+                    <div class="cp-cmd-left">
+                      <span class="cp-cmd-usage">{command.name}</span>
+                      {command.argHint && (
+                        <span class="cp-cmd-arg">{command.argHint}</span>
+                      )}
+                    </div>
+                    <span class="cp-item-desc">{command.description}</span>
+                  </button>
+                </>
               );
             }
 
             if (item.kind === "pi_command") {
               const { entry } = item;
+              const showSection =
+                showCommandSections && prevCmdSection !== "skills";
+              const isFirstSection = showSection && !emittedCmdSection;
+              if (showSection) {
+                prevCmdSection = "skills";
+                emittedCmdSection = true;
+              }
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  class={`cp-item cp-item-cmd${isSelected ? " is-selected" : ""}`}
-                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
-                  onClick={() => onChooseItem(item)}
-                >
-                  <div class="cp-cmd-left">
-                    <span class="cp-cmd-usage">{entry.name}</span>
-                    <span class="cp-badge">{entry.source}</span>
-                  </div>
-                  <span class="cp-item-desc">{entry.description}</span>
-                </button>
+                <>
+                  {showSection ? (
+                    <div
+                      key="sec-skills"
+                      class={`cp-section-label${isFirstSection ? " is-first" : ""}`}
+                    >
+                      {commandSectionLabel("skills")}
+                    </div>
+                  ) : null}
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    class={`cp-item cp-item-cmd${isSelected ? " is-selected" : ""}`}
+                    onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                    onClick={() => onChooseItem(item)}
+                  >
+                    <div class="cp-cmd-left">
+                      <span class="cp-cmd-usage">{entry.name}</span>
+                      <span class="cp-badge">{entry.source}</span>
+                    </div>
+                    <span class="cp-item-desc">{entry.description}</span>
+                  </button>
+                </>
               );
             }
 
@@ -938,9 +1009,7 @@ export function CommandPalette({
           <span class="cp-hint">{scopedCount ?? 0} selected</span>
           {scopedSaved ? (
             <span class="cp-scoped-saved">Saved ✓</span>
-          ) : (
-            <span class="cp-hint">Esc done</span>
-          )}
+          ) : null}
         </div>
       ) : null}
     </div>
