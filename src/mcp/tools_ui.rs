@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 use crate::board::{archive, worktree};
 use crate::catalog;
 use crate::domain::{
-    BeamPulse, BoardEvent, ParentKind, SessionStatsInfo, UiBootstrapRequest, UiBootstrapResponse,
-    UiDispatchRequest, UiDispatchResponse, UiEventsRequest, UiEventsResponse,
+    BeamPulse, BoardEvent, NodeStatus, ParentKind, SessionStatsInfo, UiBootstrapRequest,
+    UiBootstrapResponse, UiDispatchRequest, UiDispatchResponse, UiEventsRequest, UiEventsResponse,
 };
 use crate::mcp::{AppRuntime, SpawnNodeSpec, ToolCallContext, ToolResult};
 use crate::util;
@@ -675,8 +675,51 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
         } => {
             let s_dir = runtime.sessions_dir.clone();
             let lim = limit.unwrap_or(50).clamp(1, 200);
+            let attachments = runtime.board.list_live_session_attachments();
             match tokio::task::spawn_blocking(move || {
-                archive::list_history(&s_dir, query.as_deref(), cwd_filter.as_deref(), lim)
+                let mut list =
+                    archive::list_history(&s_dir, query.as_deref(), cwd_filter.as_deref(), lim);
+                for meta in &mut list {
+                    let meta_path = Path::new(&meta.file_path);
+                    let meta_canon = std::fs::canonicalize(meta_path).ok();
+                    let best = attachments
+                        .iter()
+                        .filter(|att| {
+                            if !meta.session_id.is_empty() && att.session_id == meta.session_id {
+                                return true;
+                            }
+                            if let Some(ref sf) = att.session_file {
+                                let sf_path = Path::new(sf.trim());
+                                if sf_path == meta_path || sf.trim() == meta.file_path.trim() {
+                                    return true;
+                                }
+                                if meta_canon.is_some()
+                                    && std::fs::canonicalize(sf_path).ok().as_deref()
+                                        == meta_canon.as_deref()
+                                {
+                                    return true;
+                                }
+                            }
+                            false
+                        })
+                        .max_by_key(|att| {
+                            if att.status.is_active() {
+                                3u8
+                            } else if att.status == NodeStatus::Idle {
+                                2u8
+                            } else {
+                                1u8
+                            }
+                        });
+                    if let Some(att) = best {
+                        meta.live_status = Some(att.status);
+                        meta.live_activity_kind = Some(att.activity_kind.clone());
+                        meta.board_id = Some(att.board_id.clone());
+                        meta.board_title = Some(att.board_title.clone());
+                        meta.node_id = Some(att.node_id.clone());
+                    }
+                }
+                list
             })
             .await
             {
@@ -951,6 +994,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             board_id,
             node_id,
             target_board_id,
+            target_parent,
             entry_id,
             name,
         } => {
@@ -959,11 +1003,13 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             else {
                 return UiDispatchResponse::err(format!("Node `{node_id}` not found"));
             };
+            let parsed_parent = parse_target_parent(target_parent.as_deref());
             match runtime
                 .fork_existing_node(
                     &resolved_board_id,
                     &node.node_id,
                     target_board_id.as_deref(),
+                    parsed_parent,
                     entry_id.as_deref(),
                     name.as_deref(),
                 )
@@ -1247,6 +1293,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             board_id,
             node_id,
             target_board_id,
+            target_parent,
         } => {
             let Some((src_board_id, node)) =
                 resolve_ui_node(runtime, board_id.as_deref(), &node_id)
@@ -1267,28 +1314,44 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 (dest_snap.board_id, dest_snap.title)
             };
 
-            let moved = match runtime
-                .board
-                .move_node(&src_board_id, &node.node_id, &dest_id)
-            {
+            let parsed_parent = parse_target_parent(target_parent.as_deref());
+            let moved = match runtime.board.move_node(
+                &src_board_id,
+                &node.node_id,
+                &dest_id,
+                parsed_parent,
+            ) {
                 Ok(n) => n,
                 Err(e) => return UiDispatchResponse::err(e),
             };
-            runtime.pool.rebind_node_board(&node.node_id, &dest_id).await;
 
-            runtime.event_hub.publish(BoardEvent::NodeRemoved {
-                board_id: src_board_id.clone(),
-                node_id: node.node_id.clone(),
-            });
+            let is_same_board = src_board_id == dest_id;
+            if !is_same_board {
+                runtime.pool.rebind_node_board(&node.node_id, &dest_id).await;
+                runtime.event_hub.publish(BoardEvent::NodeRemoved {
+                    board_id: src_board_id.clone(),
+                    node_id: node.node_id.clone(),
+                });
+            }
             runtime.event_hub.publish(BoardEvent::NodeUpsert {
                 board_id: dest_id.clone(),
                 node: moved.clone(),
             });
             runtime.publish_boards_updated(None, None);
 
+            let msg = if is_same_board {
+                let hub_name = match moved.parent {
+                    ParentKind::Agy => "AGY",
+                    _ => "Pi",
+                };
+                format!("Moved @{} under {hub_name}", moved.handle)
+            } else {
+                format!("Moved @{} to \"{}\"", moved.handle, dest_title)
+            };
+
             UiDispatchResponse {
                 ok: true,
-                message: Some(format!("Moved @{} to \"{}\"", moved.handle, dest_title)),
+                message: Some(msg),
                 node: Some(moved),
                 board: runtime.board.get_snapshot(&src_board_id),
                 boards: Some(runtime.board.list_boards()),
@@ -1336,6 +1399,14 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             });
             UiDispatchResponse::ok_message("focused")
         }
+    }
+}
+
+fn parse_target_parent(raw: Option<&str>) -> Option<ParentKind> {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("agy") | Some("antigravity") => Some(ParentKind::Agy),
+        Some("direct") | Some("pi") => Some(ParentKind::Direct),
+        _ => None,
     }
 }
 

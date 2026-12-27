@@ -747,6 +747,7 @@ impl AppRuntime {
         board_id: &str,
         node_id: &str,
         target_board_id: Option<&str>,
+        target_parent: Option<ParentKind>,
         entry_id: Option<&str>,
         explicit_name: Option<&str>,
     ) -> Result<(AgentNodeSummary, NodeDetailStream, String, String), String> {
@@ -843,7 +844,9 @@ impl AppRuntime {
             self.board
                 .allocate_handle(&dest_board_id, desired_name.as_deref(), model.as_deref());
 
-        let parent = if is_cross_board {
+        let parent = if let Some(tp) = target_parent {
+            tp
+        } else if is_cross_board {
             match &src.parent {
                 ParentKind::Agy => ParentKind::Agy,
                 _ => ParentKind::Direct,

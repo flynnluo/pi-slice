@@ -88,67 +88,109 @@
   overflow: visible;
 }
 
-/* ---- Semantic Beam Light States ---- */
+/* ---- Semantic Status-Synced Multi-Packet Beams ---- */
+
+.graph-beam-glow-track {
+  fill: none;
+  stroke: var(--beam-color, var(--accent-solid));
+  stroke-width: 5.5;
+  stroke-opacity: 0.1;
+  stroke-linecap: round;
+  filter: blur(2px);
+  transition: stroke 900ms ease;
+}
 
 .graph-beam-active-base {
   fill: none;
   stroke: var(--beam-color, var(--accent-solid));
-  stroke-width: 1.4;
-  stroke-opacity: 0.22;
+  stroke-width: 1.35;
+  stroke-opacity: 0.24;
   stroke-linecap: round;
+  transition: stroke 900ms ease;
 }
 
 .graph-beam-active {
   fill: none;
   stroke: var(--beam-color, var(--accent-solid));
-  stroke-width: 2;
+  stroke-width: 2.1;
   stroke-linecap: round;
-  stroke-dasharray: 20 80;
+  stroke-dasharray: 22 78;
   stroke-dashoffset: 100;
-  animation: pi-beam-flow calc(2.9s * var(--beam-dur, 1)) ease-in-out var(--beam-delay, 0s) infinite;
+  transition: stroke 900ms ease;
+  animation: pi-beam-flow calc(2.8s * var(--beam-dur, 1)) ease-in-out var(--beam-delay, 0s) infinite;
 }
 
-.graph-beam-active-secondary {
+.graph-beam-particle-a {
   fill: none;
   stroke: var(--beam-color, var(--accent-solid));
-  stroke-width: 1.4;
-  stroke-opacity: 0.5;
+  stroke-width: 2.6;
+  stroke-opacity: 0.72;
   stroke-linecap: round;
-  stroke-dasharray: 9 91;
+  stroke-dasharray: 4 96;
   stroke-dashoffset: 100;
-  animation: pi-beam-flow calc(2.2s * var(--beam-dur, 1)) cubic-bezier(0.37, 0, 0.63, 1) var(--beam-delay, 0s) infinite;
+  transition: stroke 900ms ease;
+  animation: pi-beam-flow calc(3.6s * var(--beam-dur, 1)) cubic-bezier(0.35, 0, 0.65, 1) calc(var(--beam-delay, 0s) - 1.3s) infinite;
+}
+
+.graph-beam-particle-b {
+  fill: none;
+  stroke: var(--beam-color, var(--accent-solid));
+  stroke-width: 1.8;
+  stroke-opacity: 0.6;
+  stroke-linecap: round;
+  stroke-dasharray: 3 97;
+  stroke-dashoffset: 100;
+  transition: stroke 900ms ease;
+  animation: pi-beam-flow calc(2.1s * var(--beam-dur, 1)) cubic-bezier(0.25, 0.6, 0.75, 0.4) calc(var(--beam-delay, 0s) - 0.7s) infinite;
+}
+
+.graph-beam-tool-return {
+  fill: none;
+  stroke: var(--beam-color, var(--accent-solid));
+  stroke-width: 1.8;
+  stroke-opacity: 0.68;
+  stroke-linecap: round;
+  stroke-dasharray: 6 94;
+  stroke-dashoffset: 0;
+  transition: stroke 900ms ease;
+  animation: pi-beam-flow-rev calc(2.4s * var(--beam-dur, 1)) cubic-bezier(0.4, 0, 0.2, 1) calc(var(--beam-delay, 0s) - 0.9s) infinite;
 }
 
 .is-beam-thinking .graph-beam-active-base {
   animation: pi-beam-breathe calc(3.6s * var(--beam-dur, 1)) ease-in-out var(--beam-delay, 0s) infinite;
 }
 .is-beam-thinking .graph-beam-active {
-  stroke-dasharray: 16 84;
-  animation: pi-beam-flow calc(3.4s * var(--beam-dur, 1)) cubic-bezier(0.45, 0.05, 0.55, 0.95) var(--beam-delay, 0s) infinite;
+  stroke-dasharray: 20 80;
+  animation: pi-beam-flow calc(3.3s * var(--beam-dur, 1)) cubic-bezier(0.45, 0.05, 0.55, 0.95) var(--beam-delay, 0s) infinite;
 }
 
 .is-beam-tool .graph-beam-active {
-  stroke-dasharray: 14 86;
-  animation: pi-beam-flow calc(2.25s * var(--beam-dur, 1)) cubic-bezier(0.4, 0, 0.2, 1) var(--beam-delay, 0s) infinite alternate;
+  stroke-dasharray: 15 85;
+  animation: pi-beam-flow calc(2.2s * var(--beam-dur, 1)) cubic-bezier(0.4, 0, 0.2, 1) var(--beam-delay, 0s) infinite;
 }
 
 .is-beam-streaming .graph-beam-active {
-  stroke-dasharray: 22 78;
-  animation: pi-beam-flow calc(2.4s * var(--beam-dur, 1)) cubic-bezier(0.25, 0.6, 0.75, 0.4) var(--beam-delay, 0s) infinite;
+  stroke-dasharray: 24 76;
+  animation: pi-beam-flow calc(2.2s * var(--beam-dur, 1)) cubic-bezier(0.25, 0.6, 0.75, 0.4) var(--beam-delay, 0s) infinite;
 }
 
 .is-beam-spawning .graph-beam-active-base {
   animation: pi-beam-breathe 2.6s ease-in-out infinite;
 }
 .is-beam-spawning .graph-beam-active {
-  stroke-dasharray: 10 90;
+  stroke-dasharray: 12 88;
   stroke-opacity: 0.65;
-  animation: pi-beam-flow 3.6s ease-in-out var(--beam-delay, 0s) infinite;
+  animation: pi-beam-flow 3.5s ease-in-out var(--beam-delay, 0s) infinite;
 }
 
 @keyframes pi-beam-flow {
   from { stroke-dashoffset: 100; }
   to { stroke-dashoffset: 0; }
+}
+
+@keyframes pi-beam-flow-rev {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: 100; }
 }
 
 @keyframes pi-beam-breathe {
@@ -312,7 +354,7 @@
 }
 
 .rel-hub-badge.is-interactive:hover {
-  border-color: color-mix(in srgb, var(--hub-emit-color, var(--accent-solid)) 48%, var(--border-primary));
+  border-color: color-mix(in srgb, var(--text-primary) 26%, var(--border-primary));
   background: var(--bg-tertiary);
 }
 
@@ -326,23 +368,7 @@
 }
 
 .rel-hub-badge.is-emitting {
-  border-color: color-mix(in srgb, var(--hub-emit-color, #3186ff) 38%, var(--border-primary));
-}
-
-.rel-hub-badge.is-has-error {
-  border-color: color-mix(in srgb, var(--led-red) 42%, var(--border-primary));
-}
-
-.rel-hub-badge.is-ms-done {
-  border-color: color-mix(in srgb, var(--led-green) 48%, var(--border-primary));
-}
-
-.rel-hub-badge.is-ms-abort {
-  border-color: color-mix(in srgb, var(--led-orange) 48%, var(--border-primary));
-}
-
-.rel-hub-badge.is-ms-error {
-  border-color: color-mix(in srgb, var(--led-red) 52%, var(--border-primary));
+  border-color: color-mix(in srgb, var(--text-primary) 24%, var(--border-primary));
 }
 
 .rel-hub-icon {
@@ -353,59 +379,112 @@
   justify-content: center;
 }
 
-/* Layer 1: Soft feathered ambient edge halo (fades out smoothly over 1.2s when idle) */
+/* Layer 1: Rotating prismatic aurora ambient halo (fades out cleanly over 1.2s when idle) */
 .rel-hub-halo {
   position: absolute;
-  inset: -11px;
-  border-radius: 20px;
-  background: radial-gradient(
-    circle at 50% 50%,
-    color-mix(in srgb, var(--hub-emit-color, #3186ff) 32%, transparent) 0%,
-    color-mix(in srgb, var(--hub-emit-color, #3186ff) 14%, transparent) 46%,
-    transparent 76%
-  );
-  filter: blur(10px);
+  inset: -12px;
+  border-radius: 22px;
+  filter: blur(11px);
   opacity: 0;
   pointer-events: none;
   z-index: 0;
   will-change: opacity, transform;
-  transition: opacity 1.2s ease, background 1.2s ease;
+  transition: opacity 1.2s ease;
+}
+
+.rel-hub-anchor.is-agy .rel-hub-halo {
+  background: conic-gradient(
+    from 0deg,
+    #00b95c,
+    #fbbc04,
+    #fc413d,
+    #3186ff,
+    #00b95c
+  );
+}
+
+.rel-hub-anchor.is-direct .rel-hub-halo {
+  background: conic-gradient(
+    from 40deg,
+    #f09082,
+    #4d9abf,
+    #f1be58,
+    #f09082
+  );
 }
 
 .rel-hub-badge.is-halo-on .rel-hub-halo {
-  opacity: 0.82;
-  animation: pi-hub-halo-breathe 6.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  opacity: 0.56;
+  animation:
+    pi-hub-halo-breathe 7.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite,
+    pi-aurora-spin 14s linear infinite;
 }
 
-/* Layer 2: Damped non-uniform wide feathered drift wave */
+.rel-hub-badge.is-halo-on.is-tempo-streaming .rel-hub-halo {
+  animation:
+    pi-hub-halo-breathe 4.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite,
+    pi-aurora-spin 8.5s linear infinite;
+}
+
+/* Layer 2: Damped non-uniform wide prismatic feathered drift wave */
 .rel-hub-drift {
   position: absolute;
-  inset: -6px;
-  border-radius: 18px;
-  background: radial-gradient(
-    circle at 50% 50%,
-    transparent 42%,
-    color-mix(in srgb, var(--hub-emit-color, #3186ff) 24%, transparent) 68%,
-    transparent 92%
-  );
-  box-shadow: 0 0 18px 2px color-mix(in srgb, var(--hub-emit-color, #3186ff) 18%, transparent);
+  inset: -7px;
+  border-radius: 20px;
   filter: blur(2.5px);
+  -webkit-mask-image: radial-gradient(
+    circle at 50% 50%,
+    transparent 46%,
+    rgba(0, 0, 0, 0.85) 68%,
+    transparent 94%
+  );
+  mask-image: radial-gradient(
+    circle at 50% 50%,
+    transparent 46%,
+    rgba(0, 0, 0, 0.85) 68%,
+    transparent 94%
+  );
   opacity: 0;
   transform: scale(0.96);
   pointer-events: none;
   z-index: 0;
   will-change: transform, opacity;
-  animation: pi-hub-drift-wave 3.2s linear forwards;
+  animation:
+    pi-hub-drift-wave 3.4s linear forwards,
+    pi-aurora-spin 12s linear infinite;
 }
 
-/* Layer 3: Key-milestone afterglow + variable-speed diffusion (wake / done / abort / error) */
+.rel-hub-anchor.is-agy .rel-hub-drift,
+.rel-hub-anchor.is-agy .rel-hub-milestone {
+  background: conic-gradient(
+    from 15deg,
+    color-mix(in srgb, #00b95c 58%, transparent),
+    color-mix(in srgb, #fbbc04 58%, transparent),
+    color-mix(in srgb, #fc413d 56%, transparent),
+    color-mix(in srgb, #3186ff 60%, transparent),
+    color-mix(in srgb, #00b95c 58%, transparent)
+  );
+}
+
+.rel-hub-anchor.is-direct .rel-hub-drift,
+.rel-hub-anchor.is-direct .rel-hub-milestone {
+  background: conic-gradient(
+    from 50deg,
+    color-mix(in srgb, #f09082 60%, transparent),
+    color-mix(in srgb, #4d9abf 60%, transparent),
+    color-mix(in srgb, #f1be58 58%, transparent),
+    color-mix(in srgb, #f09082 60%, transparent)
+  );
+}
+
+/* Layer 3: Key-milestone soft neutral-prismatic border shimmer + prismatic diffusion wave */
 .rel-hub-afterglow {
   position: absolute;
-  inset: -4px;
+  inset: -3px;
   border-radius: 15px;
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--hub-emit-color, #3186ff) 42%, transparent),
-    0 0 14px 2px color-mix(in srgb, var(--hub-emit-color, #3186ff) 28%, transparent);
+    0 0 0 1px color-mix(in srgb, var(--text-primary) 26%, transparent),
+    0 0 14px 1px color-mix(in srgb, var(--text-primary) 16%, transparent);
   filter: blur(1px);
   opacity: 0;
   pointer-events: none;
@@ -427,16 +506,21 @@
 
 .rel-hub-milestone {
   position: absolute;
-  inset: -6px;
-  border-radius: 18px;
-  background: radial-gradient(
+  inset: -7px;
+  border-radius: 20px;
+  filter: blur(2.5px);
+  -webkit-mask-image: radial-gradient(
     circle at 50% 50%,
-    transparent 44%,
-    color-mix(in srgb, var(--hub-emit-color, #3186ff) 32%, transparent) 72%,
+    transparent 46%,
+    rgba(0, 0, 0, 0.9) 68%,
     transparent 94%
   );
-  box-shadow: 0 0 16px 2px color-mix(in srgb, var(--hub-emit-color, #3186ff) 22%, transparent);
-  filter: blur(2px);
+  mask-image: radial-gradient(
+    circle at 50% 50%,
+    transparent 46%,
+    rgba(0, 0, 0, 0.9) 68%,
+    transparent 94%
+  );
   opacity: 0;
   transform: scale(0.95);
   pointer-events: none;
@@ -457,10 +541,15 @@
   animation: pi-hub-ms-alert 2.1s cubic-bezier(0.18, 0.62, 0.32, 1) forwards;
 }
 
+@keyframes pi-aurora-spin {
+  from { rotate: 0deg; }
+  to { rotate: 360deg; }
+}
+
 @keyframes pi-hub-halo-breathe {
-  0%, 100% { opacity: 0.56; transform: scale(0.97); }
-  42% { opacity: 0.92; transform: scale(1.06); }
-  74% { opacity: 0.68; transform: scale(1.01); }
+  0%, 100% { opacity: 0.36; transform: scale(0.96); }
+  42% { opacity: 0.66; transform: scale(1.06); }
+  74% { opacity: 0.46; transform: scale(1.01); }
 }
 
 /* Slow gather (0–22%) → smooth glide (22–64%) → long dissolve (64–100%) */
@@ -538,7 +627,7 @@
 .rel-card {
   position: absolute;
   z-index: 2;
-  padding: 6px 10px;
+  padding: 6px 12px 6px 10px;
   border-radius: 10px;
   border: 1px solid var(--border-secondary);
   background: var(--bg-secondary);
@@ -548,18 +637,120 @@
   gap: 10px;
   text-align: left;
   cursor: pointer;
+  overflow: visible;
   transition:
     transform var(--dur-fast) var(--ease-spring),
-    border-color var(--dur-fast) ease,
+    border-color 900ms ease,
     background-color var(--dur-fast) ease,
-    box-shadow var(--dur-fast) ease;
+    box-shadow 900ms ease;
+}
+
+.rel-card .pi-led {
+  margin-left: 2px;
+}
+
+/* Internally clipped silky glass-edge reception wash synced to incoming beam cadence */
+.rel-card-optics {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.rel-card-glass-wash {
+  position: absolute;
+  inset: 0;
+  width: 44%;
+  transform-origin: left center;
+  background: radial-gradient(
+    ellipse 100% 88% at 0% 50%,
+    color-mix(in srgb, var(--optic-color, var(--led-yellow)) 28%, transparent) 0%,
+    color-mix(in srgb, var(--optic-color, var(--led-yellow)) 11%, transparent) 46%,
+    transparent 100%
+  );
+  opacity: 0.4;
+  transition: background 900ms ease;
+  animation: pi-glass-wash calc(2.8s * var(--beam-dur, 1)) ease-in-out var(--beam-delay, 0s) infinite;
+}
+
+.rel-card-edge-sheen {
+  position: absolute;
+  left: 0;
+  top: 12%;
+  bottom: 12%;
+  width: 2px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--optic-color, var(--led-yellow)) 86%, transparent) 50%,
+    transparent 100%
+  );
+  filter: blur(0.5px);
+  opacity: 0.45;
+  transition: background 900ms ease;
+  animation: pi-edge-sheen calc(2.8s * var(--beam-dur, 1)) ease-in-out var(--beam-delay, 0s) infinite;
+}
+
+@keyframes pi-glass-wash {
+  0%, 66%, 100% { opacity: 0.34; transform: scaleX(0.92); }
+  86% { opacity: 0.95; transform: scaleX(1.06); }
+}
+
+@keyframes pi-edge-sheen {
+  0%, 66%, 100% { opacity: 0.32; }
+  86% { opacity: 0.96; }
+}
+
+/* Subtle one-shot edge afterglow on node completion / abort / error */
+.rel-card-afterglow {
+  position: absolute;
+  inset: -1px;
+  border-radius: 10px;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+}
+
+.rel-card-afterglow.is-ms-done {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--led-green) 58%, transparent),
+    0 0 14px 1px color-mix(in srgb, var(--led-green) 24%, transparent);
+  animation: pi-card-ms-fade 1.9s ease-out forwards;
+}
+
+.rel-card-afterglow.is-ms-abort {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--led-orange) 58%, transparent),
+    0 0 14px 1px color-mix(in srgb, var(--led-orange) 24%, transparent);
+  animation: pi-card-ms-fade 2.1s ease-out forwards;
+}
+
+.rel-card-afterglow.is-ms-error {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--led-red) 62%, transparent),
+    0 0 14px 1px color-mix(in srgb, var(--led-red) 28%, transparent);
+  animation: pi-card-ms-fade 2.1s ease-out forwards;
+}
+
+@keyframes pi-card-ms-fade {
+  0% { opacity: 0; }
+  16% { opacity: 0.92; }
+  45% { opacity: 0.65; }
+  100% { opacity: 0; }
 }
 
 .rel-card-icon {
+  position: relative;
+  z-index: 1;
   flex: 0 0 auto;
 }
 
 .rel-card-body {
+  position: relative;
+  z-index: 1;
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
@@ -582,8 +773,8 @@
 }
 
 .rel-card.is-active {
-  border-color: color-mix(in srgb, var(--tile-brand, var(--led-yellow)) 45%, var(--border-primary));
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--tile-brand, var(--led-yellow)) 14%, transparent);
+  border-color: color-mix(in srgb, var(--optic-color, var(--led-yellow)) 46%, var(--border-primary));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--optic-color, var(--led-yellow)) 14%, transparent);
 }
 
 .rel-card.is-error {

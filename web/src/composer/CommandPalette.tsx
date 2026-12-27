@@ -1,8 +1,9 @@
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useRef } from "preact/hooks";
-import { CheckIcon, StatusLed } from "../icons";
+import { CheckIcon, ProviderIcon, StatusLed } from "../icons";
 import type {
   AgentNodeSummary,
+  AuthProviderInfo,
   ModelCatalogEntry,
   PiSlashCommandEntry,
   ProviderBrand,
@@ -19,7 +20,9 @@ export type PaletteMode =
   | "spawn"
   | "mention"
   | "tree"
-  | "move";
+  | "move"
+  | "auth_login"
+  | "auth_logout";
 
 export interface SlashCommandDef {
   name: string;
@@ -224,8 +227,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     usage: "/login [provider]",
     argHint: "[provider]",
     description: "Sign in via OAuth or API key",
-    insertText: "/login",
-    immediate: true,
+    insertText: "/login ",
   },
   {
     name: "/logout",
@@ -233,8 +235,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     usage: "/logout [provider]",
     argHint: "[provider]",
     description: "Remove stored credentials",
-    insertText: "/logout",
-    immediate: true,
+    insertText: "/logout ",
   },
   {
     name: "/global",
@@ -321,6 +322,13 @@ export type PaletteItem =
       boardId: string;
       label: string;
       meta: string;
+    }
+  | {
+      kind: "auth_provider";
+      id: string;
+      provider: AuthProviderInfo;
+      mode: "login" | "logout";
+      section?: "signed_in" | "available";
     };
 
 export interface CommandPaletteProps {
@@ -329,10 +337,13 @@ export interface CommandPaletteProps {
   items: PaletteItem[];
   selectedIndex: number;
   selectedEffort: ThinkingEffort;
+  selectedAuthMethod?: "oauth" | "api_key";
+  loadingMessage?: string | null;
   scopedCount?: number;
   scopedSaved?: boolean;
   onSelectIndex: (index: number) => void;
   onChooseItem: (item: PaletteItem, effort?: ThinkingEffort) => void;
+  onChooseAuthMethod?: (provider: AuthProviderInfo, method: "oauth" | "api_key") => void;
   onChangeEffort: (effort: ThinkingEffort) => void;
   onClose: () => void;
   renderBrandIcon?: (brand: ProviderBrand, size?: number) => ComponentChildren;
@@ -371,6 +382,10 @@ function modeTitle(mode: PaletteMode): string {
       return "Session Tree";
     case "move":
       return "Move to Board";
+    case "auth_login":
+      return "Sign In";
+    case "auth_logout":
+      return "Log Out";
   }
 }
 
@@ -380,10 +395,13 @@ export function CommandPalette({
   items,
   selectedIndex,
   selectedEffort,
+  selectedAuthMethod = "oauth",
+  loadingMessage,
   scopedCount,
   scopedSaved,
   onSelectIndex,
   onChooseItem,
+  onChooseAuthMethod,
   onChangeEffort,
   onClose,
   renderBrandIcon,
@@ -435,6 +453,7 @@ export function CommandPalette({
       : selectedEffort;
 
   let prevModelSection: string | undefined;
+  let prevAuthSection: string | undefined;
 
   return (
     <div
@@ -452,18 +471,26 @@ export function CommandPalette({
             ? "↑↓ move · ←→ effort · Tab all"
             : mode === "scoped_models"
               ? "↑↓ move · Enter toggle · Esc done"
-              : mode === "tree"
-                ? "↑↓ select · Enter fork · Esc close"
-                : mode === "move"
-                  ? "↑↓ select · Enter move · Esc close"
-                  : "↑↓ move · Tab fill · Enter run"}
+              : mode === "auth_login"
+                ? "↑↓ move · ←→ method · Enter sign in · Esc close"
+                : mode === "auth_logout"
+                  ? "↑↓ move · Enter log out · Esc close"
+                  : mode === "tree"
+                    ? "↑↓ select · Enter fork · Esc close"
+                    : mode === "move"
+                      ? "↑↓ select · Enter move · Esc close"
+                      : "↑↓ move · Tab fill · Enter run"}
         </span>
       </div>
 
       <div class="cp-list" ref={listRef}>
-        {items.length === 0 ? (
+        {loadingMessage ? (
+          <div class="cp-empty">{loadingMessage}</div>
+        ) : items.length === 0 ? (
           <div class="cp-empty">
-            No matching {modeTitle(mode).toLowerCase()} found.{" "}
+            {mode === "auth_logout"
+              ? "No stored credentials saved via /login."
+              : `No matching ${modeTitle(mode).toLowerCase()} found.`}{" "}
             <button type="button" class="cp-dismiss-inline" onClick={onClose}>
               Dismiss
             </button>
@@ -709,6 +736,98 @@ export function CommandPalette({
                   </div>
                   <span class="cp-ctx-badge">Fork</span>
                 </button>
+              );
+            }
+
+            if (item.kind === "auth_provider") {
+              const { provider: p, mode: authMode } = item;
+              const showSection =
+                item.section && item.section !== prevAuthSection;
+              prevAuthSection = item.section;
+              const bothMethods = authMode === "login" && p.hasOauth && p.hasApiKey;
+              const activeMethod: "oauth" | "api_key" = bothMethods
+                ? selectedAuthMethod
+                : p.hasOauth
+                  ? "oauth"
+                  : "api_key";
+
+              return (
+                <div key={item.id} class="cp-model-group-item">
+                  {showSection ? (
+                    <div class="cp-section-label">
+                      {item.section === "signed_in" ? "Signed In" : "Available"}
+                    </div>
+                  ) : null}
+                  <div
+                    role="option"
+                    aria-selected={isSelected}
+                    class={`cp-item cp-item-auth${isSelected ? " is-selected" : ""}`}
+                    onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                    onClick={() => onChooseItem(item)}
+                  >
+                    <div class="cp-model-id-group">
+                      <span class="cp-brand-slot">
+                        <ProviderIcon
+                          providerId={p.id}
+                          name={p.name}
+                          brand={p.brand}
+                          size={15}
+                        />
+                      </span>
+                      <span class="cp-model-label">{p.name}</span>
+                      {p.stored ? (
+                        <span class="cp-auth-badge is-ok">
+                          {p.storedType === "oauth" ? "OAuth" : "API Key"}
+                        </span>
+                      ) : p.configured ? (
+                        <span class="cp-auth-badge is-env">
+                          {p.configuredType === "oauth" ? "OAuth" : "Env"}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div class="cp-auth-actions">
+                      {authMode === "login" ? (
+                        <>
+                          {p.hasOauth ? (
+                            <button
+                              type="button"
+                              class={`cp-auth-method${isSelected && activeMethod === "oauth" ? " is-active" : ""}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onChooseAuthMethod?.(p, "oauth");
+                              }}
+                            >
+                              Account
+                            </button>
+                          ) : null}
+                          {p.hasApiKey ? (
+                            <button
+                              type="button"
+                              class={`cp-auth-method${isSelected && activeMethod === "api_key" ? " is-active" : ""}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onChooseAuthMethod?.(p, "api_key");
+                              }}
+                            >
+                              API Key
+                            </button>
+                          ) : null}
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          class={`cp-auth-method is-danger${isSelected ? " is-active-danger" : ""}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onChooseItem(item);
+                          }}
+                        >
+                          Log out
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
               );
             }
 

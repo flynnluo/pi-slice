@@ -117,6 +117,35 @@ function formatNumber(n: number): string {
   return String(n);
 }
 
+function formatDetailPhase(node: AgentNodeSummary): { label: string; tone: string } {
+  if (node.status === "spawning") return { label: "Starting…", tone: "thinking" };
+  if (node.status === "compacting") return { label: "Compacting…", tone: "compacting" };
+  if (node.status === "running") {
+    const kind = node.activity.kind;
+    if (kind === "streaming") return { label: "Responding…", tone: "streaming" };
+    if (kind === "bash") return { label: "Running shell…", tone: "tool" };
+    if (kind === "peer") return { label: "Syncing peer…", tone: "tool" };
+    if (kind === "tool") {
+      const cleaned = (node.activity.summary || "")
+        .replace(/`/g, "")
+        .replace(/^calling\s+/i, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      const label = cleaned
+        ? cleaned.length > 34
+          ? `${cleaned.slice(0, 33)}…`
+          : cleaned
+        : "Running tool…";
+      return { label, tone: "tool" };
+    }
+    return { label: "Thinking…", tone: "thinking" };
+  }
+  if (node.status === "idle") return { label: "Ready", tone: "idle" };
+  if (node.status === "hibernated") return { label: "Sleeping", tone: "idle" };
+  if (node.status === "aborted") return { label: "Aborted", tone: "aborted" };
+  return { label: "Error", tone: "error" };
+}
+
 async function copyText(text: string): Promise<boolean> {
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
@@ -591,15 +620,17 @@ export function CliComposer({
   const [isMultiline, setIsMultiline] = useState(false);
 
   // Interactive overlay modes triggered by /login, /logout, /scoped-models, /tree, /session, /diff
-  const [authOverlay, setAuthOverlay] = useState<"login" | "logout" | null>(null);
   const [authProviders, setAuthProviders] = useState<AuthProviderInfo[]>([]);
+  const [authLoaded, setAuthLoaded] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
-  const [authFilter, setAuthFilter] = useState("");
+  const [selectedAuthMethod, setSelectedAuthMethod] = useState<"oauth" | "api_key">("oauth");
   const [authApiKeyTarget, setAuthApiKeyTarget] = useState<AuthProviderInfo | null>(null);
   const [authApiKeyValue, setAuthApiKeyValue] = useState("");
+  const [authOauthOpen, setAuthOauthOpen] = useState(false);
   const [authOauthInput, setAuthOauthInput] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
   const openedAuthUrlRef = useRef<string>("");
+  const authFetchInFlightRef = useRef(false);
 
   const [scopedModalOpen, setScopedModalOpen] = useState(false);
   const [scopedDraft, setScopedDraft] = useState<Set<string>>(() => new Set());
@@ -627,9 +658,9 @@ export function CliComposer({
   const liveAuthState = authState.value;
 
   const closeAllOverlays = useCallback(() => {
-    setAuthOverlay(null);
     setAuthApiKeyTarget(null);
     setAuthApiKeyValue("");
+    setAuthOauthOpen(false);
     setAuthOauthInput("");
     setScopedModalOpen(false);
     setTreeEntries(null);
@@ -637,80 +668,112 @@ export function CliComposer({
     setDiffCard(null);
   }, []);
 
+  const refreshAuthProviders = useCallback(async () => {
+    if (authFetchInFlightRef.current) return;
+    authFetchInFlightRef.current = true;
+    setAuthLoading(true);
+    try {
+      const res = await onDispatch({ action: "auth_list_providers" });
+      if (!res.ok) {
+        onNotify?.("error", res.error || "Failed to read provider auth status");
+        setAuthProviders([]);
+        return;
+      }
+      setAuthProviders(res.authProviders ?? []);
+      setAuthLoaded(true);
+    } finally {
+      authFetchInFlightRef.current = false;
+      setAuthLoading(false);
+    }
+  }, [onDispatch, onNotify]);
+
+  // Detect live /login or /logout typing so CommandPalette switches seamlessly
+  const authTextMatch = /^\/(login|logout)(?:\s+(.*))?$/i.exec(text);
+  const activeAuthMode: "login" | "logout" | null = authTextMatch
+    ? (authTextMatch[1].toLowerCase() as "login" | "logout")
+    : null;
+  const activeAuthFilter = (authTextMatch?.[2] ?? "").trim().toLowerCase();
+
+  useEffect(() => {
+    if (activeAuthMode && !authLoaded && !authLoading) {
+      void refreshAuthProviders();
+    }
+    if (!activeAuthMode && !authApiKeyTarget && !authOauthOpen && authLoaded) {
+      // Mark stale so next /login reads fresh credentials
+      setAuthLoaded(false);
+    }
+  }, [activeAuthMode, authLoaded, authLoading, authApiKeyTarget, authOauthOpen, refreshAuthProviders]);
+
   // Auto-open browser URL once per OAuth session + handle completion toast
   useEffect(() => {
     if (!liveAuthState) return;
-    if (liveAuthState.authUrl) {
+    if (liveAuthState.authUrl && authOauthOpen) {
       const key = `${liveAuthState.sessionId}:${liveAuthState.authUrl}`;
       if (openedAuthUrlRef.current !== key) {
         openedAuthUrlRef.current = key;
         onOpenExternal?.(liveAuthState.authUrl);
       }
     }
-    if (authOverlay === "login" && liveAuthState.phase === "completed") {
+    if (authOauthOpen && liveAuthState.phase === "completed") {
       onNotify?.("info", liveAuthState.message || `Signed in to ${liveAuthState.providerName}.`);
-      setAuthOverlay(null);
-      setAuthApiKeyTarget(null);
+      setAuthOauthOpen(false);
       setAuthOauthInput("");
+      setAuthLoaded(false);
+      setText("");
     }
-  }, [liveAuthState, authOverlay, onOpenExternal, onNotify]);
+  }, [liveAuthState, authOauthOpen, onOpenExternal, onNotify]);
 
-  const openAuthOverlay = useCallback(
-    async (mode: "login" | "logout", filterArg?: string) => {
-      closeAllOverlays();
-      setAuthOverlay(mode);
-      setAuthFilter(filterArg?.trim() ?? "");
-      setAuthLoading(true);
-      try {
-        const res = await onDispatch({ action: "auth_list_providers" });
-        if (!res.ok) {
-          onNotify?.("error", res.error || "Failed to read provider auth status");
-          setAuthProviders([]);
-          return;
-        }
-        const list = res.authProviders ?? [];
-        setAuthProviders(list);
-
-        if (filterArg && filterArg.trim().length > 0) {
-          const q = filterArg.trim().toLowerCase();
-          const matches = list.filter(
-            (p) =>
-              p.id.toLowerCase() === q ||
-              p.name.toLowerCase() === q ||
-              p.id.toLowerCase().includes(q) ||
-              p.name.toLowerCase().includes(q),
-          );
-          if (mode === "login" && matches.length === 1) {
-            const p = matches[0];
-            if (p.hasOauth && !p.hasApiKey) {
-              const startRes = await onDispatch({ action: "auth_start_oauth", providerId: p.id });
-              if (!startRes.ok) {
-                onNotify?.("error", startRes.error || "Failed to start OAuth sign-in");
-              }
-            } else if (!p.hasOauth && p.hasApiKey) {
-              setAuthApiKeyTarget(p);
-            }
-          } else if (mode === "logout") {
-            const storedMatches = matches.filter((p) => p.stored);
-            if (storedMatches.length === 1) {
-              const p = storedMatches[0];
-              setAuthBusy(true);
-              const outRes = await onDispatch({ action: "auth_logout", providerId: p.id });
-              setAuthBusy(false);
-              if (outRes.ok) {
-                onNotify?.("info", outRes.message || `Logged out of ${p.name}`);
-                setAuthOverlay(null);
-              } else {
-                onNotify?.("error", outRes.error || "Logout failed");
-              }
-            }
-          }
-        }
-      } finally {
-        setAuthLoading(false);
+  const startProviderAuth = useCallback(
+    async (provider: AuthProviderInfo, method: "oauth" | "api_key") => {
+      if (method === "api_key") {
+        setAuthOauthOpen(false);
+        setAuthApiKeyValue("");
+        setAuthApiKeyTarget(provider);
+        setPaletteDismissed(true);
+        return;
+      }
+      setAuthApiKeyTarget(null);
+      openedAuthUrlRef.current = "";
+      setAuthOauthOpen(true);
+      setPaletteDismissed(true);
+      const res = await onDispatch({
+        action: "auth_start_oauth",
+        providerId: provider.id,
+      });
+      if (!res.ok) {
+        setAuthOauthOpen(false);
+        onNotify?.("error", res.error || "Failed to start OAuth sign-in");
       }
     },
-    [closeAllOverlays, onDispatch, onNotify],
+    [onDispatch, onNotify],
+  );
+
+  const performProviderLogout = useCallback(
+    async (provider: AuthProviderInfo) => {
+      if (authBusy) return;
+      setAuthBusy(true);
+      try {
+        const res = await onDispatch({
+          action: "auth_logout",
+          providerId: provider.id,
+        });
+        if (!res.ok) {
+          onNotify?.("error", res.error || "Logout failed");
+          return;
+        }
+        onNotify?.("info", res.message || `Logged out of ${provider.name}`);
+        setAuthProviders((prev) =>
+          prev.map((item) =>
+            item.id === provider.id
+              ? { ...item, stored: false, storedType: null }
+              : item,
+          ),
+        );
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [authBusy, onDispatch, onNotify],
   );
 
   // Handle prefill from Overview empty-state chips
@@ -790,6 +853,39 @@ export function CliComposer({
       return { open: true, mode: "tree", items };
     }
 
+    if (
+      activeAuthMode &&
+      !paletteDismissed &&
+      !authApiKeyTarget &&
+      !authOauthOpen
+    ) {
+      const filtered = authProviders.filter((p) => {
+        if (activeAuthMode === "logout" && !p.stored) return false;
+        if (!activeAuthFilter) return true;
+        return (
+          p.id.toLowerCase().includes(activeAuthFilter) ||
+          p.name.toLowerCase().includes(activeAuthFilter)
+        );
+      });
+      const items: PaletteItem[] = filtered.map((provider) => ({
+        kind: "auth_provider",
+        id: `auth-${activeAuthMode}-${provider.id}`,
+        provider,
+        mode: activeAuthMode,
+        section:
+          activeAuthMode === "login"
+            ? provider.stored || provider.configured
+              ? "signed_in"
+              : "available"
+            : undefined,
+      }));
+      return {
+        open: true,
+        mode: activeAuthMode === "login" ? "auth_login" : "auth_logout",
+        items,
+      };
+    }
+
     return derivePalette(
       text,
       paletteDismissed,
@@ -807,6 +903,11 @@ export function CliComposer({
     scopedModalOpen,
     scopedDraft,
     treeEntries,
+    activeAuthMode,
+    activeAuthFilter,
+    authProviders,
+    authApiKeyTarget,
+    authOauthOpen,
     text,
     paletteDismissed,
     showAllModels,
@@ -1140,16 +1241,59 @@ export function CliComposer({
             }
 
             case "/login": {
+              if (!rest) {
+                setText("/login ");
+                setPaletteDismissed(false);
+                textareaRef.current?.focus();
+                return;
+              }
               pushHistory(trimmed);
-              setText("");
-              void openAuthOverlay("login", rest || undefined);
+              const q = rest.toLowerCase();
+              const matches = authProviders.filter(
+                (p) =>
+                  p.id.toLowerCase() === q ||
+                  p.name.toLowerCase() === q ||
+                  p.id.toLowerCase().includes(q) ||
+                  p.name.toLowerCase().includes(q),
+              );
+              if (matches.length === 1) {
+                const p = matches[0];
+                const method: "oauth" | "api_key" =
+                  p.hasOauth && p.hasApiKey
+                    ? selectedAuthMethod
+                    : p.hasOauth
+                      ? "oauth"
+                      : "api_key";
+                void startProviderAuth(p, method);
+              } else {
+                setPaletteDismissed(false);
+              }
               return;
             }
 
             case "/logout": {
+              if (!rest) {
+                setText("/logout ");
+                setPaletteDismissed(false);
+                textareaRef.current?.focus();
+                return;
+              }
               pushHistory(trimmed);
-              setText("");
-              void openAuthOverlay("logout", rest || undefined);
+              const q = rest.toLowerCase();
+              const storedMatches = authProviders.filter(
+                (p) =>
+                  p.stored &&
+                  (p.id.toLowerCase() === q ||
+                    p.name.toLowerCase() === q ||
+                    p.id.toLowerCase().includes(q) ||
+                    p.name.toLowerCase().includes(q)),
+              );
+              if (storedMatches.length === 1) {
+                void performProviderLogout(storedMatches[0]);
+                setText("");
+              } else {
+                setPaletteDismissed(false);
+              }
               return;
             }
 
@@ -1827,7 +1971,10 @@ export function CliComposer({
       applyModelSelection,
       openScopedEditor,
       closeAllOverlays,
-      openAuthOverlay,
+      authProviders,
+      selectedAuthMethod,
+      startProviderAuth,
+      performProviderLogout,
       currentBoardId,
       resolveContextNodeIds,
       onDispatch,
@@ -1883,6 +2030,21 @@ export function CliComposer({
           else next.add(key);
           setScopedDraft(next);
           persistScopedDraft(next);
+          return;
+        }
+        case "auth_provider": {
+          if (item.mode === "logout") {
+            void performProviderLogout(item.provider);
+            return;
+          }
+          const p = item.provider;
+          const method: "oauth" | "api_key" =
+            p.hasOauth && p.hasApiKey
+              ? selectedAuthMethod
+              : p.hasOauth
+                ? "oauth"
+                : "api_key";
+          void startProviderAuth(p, method);
           return;
         }
         case "move_target": {
@@ -1954,7 +2116,7 @@ export function CliComposer({
         }
       }
     },
-    [selectedEffort, applyModelSelection, submitInput, activeNode, nodes, scopedDraft, persistScopedDraft, onDispatch, onNotify, onSelectNode],
+    [selectedEffort, selectedAuthMethod, startProviderAuth, performProviderLogout, applyModelSelection, submitInput, activeNode, nodes, scopedDraft, persistScopedDraft, onDispatch, onNotify, onSelectNode],
   );
 
   const handleKeyDown = (e: KeyboardEvent) => {
@@ -2021,6 +2183,17 @@ export function CliComposer({
           return;
         }
       }
+      if (
+        palette.mode === "auth_login" &&
+        (e.key === "ArrowLeft" || e.key === "ArrowRight")
+      ) {
+        const curItem = palette.items[selectedIndex];
+        if (curItem?.kind === "auth_provider" && curItem.provider.hasOauth && curItem.provider.hasApiKey) {
+          e.preventDefault();
+          setSelectedAuthMethod((prev) => (prev === "oauth" ? "api_key" : "oauth"));
+          return;
+        }
+      }
       if (e.key === "Tab") {
         e.preventDefault();
         if (palette.mode === "model" && !showAllModels) {
@@ -2061,15 +2234,22 @@ export function CliComposer({
         e.preventDefault();
         if (scopedModalOpen) setScopedModalOpen(false);
         else if (treeEntries) setTreeEntries(null);
-        else setPaletteDismissed(true);
+        else if (activeAuthMode) {
+          setText("");
+          setPaletteDismissed(false);
+        } else setPaletteDismissed(true);
         return;
       }
     } else if (e.key === "Escape") {
-      if (authOverlay) {
+      if (authApiKeyTarget || authOauthOpen) {
         e.preventDefault();
-        setAuthOverlay(null);
+        if (authOauthOpen && liveAuthState && liveAuthState.phase !== "completed") {
+          void onDispatch({ action: "auth_cancel", sessionId: liveAuthState.sessionId });
+        }
+        setAuthOauthOpen(false);
         setAuthApiKeyTarget(null);
         setAuthApiKeyValue("");
+        setAuthOauthInput("");
         return;
       }
       if (statsCard) {
@@ -2200,14 +2380,23 @@ export function CliComposer({
         items={palette.items}
         selectedIndex={selectedIndex}
         selectedEffort={selectedEffort}
+        selectedAuthMethod={selectedAuthMethod}
+        loadingMessage={
+          activeAuthMode && authLoading ? "Reading local pi credentials…" : null
+        }
         scopedCount={scopedDraft.size}
         scopedSaved={scopedSaved}
         onSelectIndex={setSelectedIndex}
         onChooseItem={handleChoosePaletteItem}
+        onChooseAuthMethod={(provider, method) => {
+          setSelectedAuthMethod(method);
+          void startProviderAuth(provider, method);
+        }}
         onChangeEffort={setSelectedEffort}
         onClose={() => {
           setScopedModalOpen(false);
           setTreeEntries(null);
+          if (activeAuthMode) setText("");
           setPaletteDismissed(true);
         }}
         renderBrandIcon={renderBrandIcon}
@@ -2282,52 +2471,17 @@ export function CliComposer({
         </div>
       )}
 
-      {/* Inline /login & /logout auth card */}
-      {authOverlay && (() => {
-        const oauthActive =
-          authOverlay === "login" &&
-          liveAuthState &&
-          (liveAuthState.phase === "starting" ||
-            liveAuthState.phase === "waiting" ||
-            liveAuthState.phase === "awaiting_input" ||
-            liveAuthState.phase === "error");
-        const q = authFilter.trim().toLowerCase();
-        const visibleProviders = authProviders.filter((p) => {
-          if (authOverlay === "logout" && !p.stored) return false;
-          if (!q) return true;
-          return p.id.toLowerCase().includes(q) || p.name.toLowerCase().includes(q);
-        });
-
-        return (
-          <div class="cli-overlay-card cli-auth-card" role="dialog" aria-label={authOverlay === "login" ? "Provider Sign-in" : "Provider Logout"}>
-            <div class="cli-help-header">
-              <span class="cli-help-title">
-                {authOverlay === "login"
-                  ? authApiKeyTarget
-                    ? `API Key · ${authApiKeyTarget.name}`
-                    : oauthActive
-                      ? `Sign in · ${liveAuthState.providerName}`
-                      : "Sign in to a Provider"
-                  : "Stored Provider Credentials"}
-              </span>
-              <button
-                type="button"
-                class="cli-help-close"
-                onClick={() => {
-                  setAuthOverlay(null);
-                  setAuthApiKeyTarget(null);
-                  setAuthApiKeyValue("");
-                  setAuthOauthInput("");
-                }}
-                aria-label="Close auth panel"
-              >
-                <CloseIcon size={16} />
-              </button>
-            </div>
-
-            {authOverlay === "login" && authApiKeyTarget ? (
+      {/* Compact frosted inline form ONLY during API key entry or active OAuth flow */}
+      {(authApiKeyTarget || authOauthOpen) && (() => {
+        if (authApiKeyTarget) {
+          return (
+            <div class="cp-popover cp-auth-form-popover" role="dialog" aria-label={`API Key for ${authApiKeyTarget.name}`}>
+              <div class="cp-header">
+                <span class="cp-title">API Key · {authApiKeyTarget.name}</span>
+                <span class="cp-hint">Enter save · Esc cancel</span>
+              </div>
               <form
-                class="cli-auth-form"
+                class="cp-auth-form-body"
                 onSubmit={(e) => {
                   e.preventDefault();
                   const key = authApiKeyValue.trim();
@@ -2346,40 +2500,70 @@ export function CliComposer({
                     }
                     onNotify?.("info", res.message || `Saved API key for ${authApiKeyTarget.name}.`);
                     setAuthApiKeyTarget(null);
-                    setAuthOverlay(null);
+                    setAuthLoaded(false);
+                    setText("");
                   });
                 }}
               >
-                <input
-                  type="password"
-                  class="cli-auth-input"
-                  placeholder={`Paste ${authApiKeyTarget.name} API key…`}
-                  value={authApiKeyValue}
-                  autoFocus
-                  onInput={(e) => setAuthApiKeyValue((e.target as HTMLInputElement).value)}
-                />
-                <div class="cli-auth-form-actions">
+                <div class="cp-auth-input-row">
+                  <ProviderIcon
+                    providerId={authApiKeyTarget.id}
+                    name={authApiKeyTarget.name}
+                    brand={authApiKeyTarget.brand}
+                    size={16}
+                  />
+                  <input
+                    type="password"
+                    class="cp-auth-bare-input"
+                    placeholder={`Paste ${authApiKeyTarget.name} API key…`}
+                    value={authApiKeyValue}
+                    autoFocus
+                    onInput={(e) => setAuthApiKeyValue((e.target as HTMLInputElement).value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        setAuthApiKeyTarget(null);
+                        setAuthApiKeyValue("");
+                        setPaletteDismissed(false);
+                        textareaRef.current?.focus();
+                      }
+                    }}
+                  />
+                </div>
+                <div class="cp-auth-form-footer">
                   <button
                     type="button"
-                    class="cli-mini-btn"
+                    class="cp-auth-method"
                     onClick={() => {
                       setAuthApiKeyTarget(null);
                       setAuthApiKeyValue("");
+                      setPaletteDismissed(false);
+                      textareaRef.current?.focus();
                     }}
                   >
                     Back
                   </button>
                   <button
                     type="submit"
-                    class="cli-mini-btn is-primary"
+                    class="cp-auth-method is-active"
                     disabled={authBusy || !authApiKeyValue.trim()}
                   >
-                    {authBusy ? "Saving…" : "Save key"}
+                    {authBusy ? "Saving…" : "Save"}
                   </button>
                 </div>
               </form>
-            ) : oauthActive && liveAuthState ? (
-              <div class="cli-auth-oauth-body">
+            </div>
+          );
+        }
+
+        if (authOauthOpen && liveAuthState) {
+          return (
+            <div class="cp-popover cp-auth-form-popover" role="dialog" aria-label={`Sign in to ${liveAuthState.providerName}`}>
+              <div class="cp-header">
+                <span class="cp-title">Sign In · {liveAuthState.providerName}</span>
+                <span class="cp-hint">Esc cancel</span>
+              </div>
+              <div class="cp-auth-form-body">
                 {liveAuthState.message ? (
                   <p class={`cli-auth-msg${liveAuthState.phase === "error" ? " is-err" : ""}`}>
                     {liveAuthState.message}
@@ -2391,26 +2575,14 @@ export function CliComposer({
                     <code>{liveAuthState.deviceCode.userCode}</code>
                     <button
                       type="button"
-                      class="cli-mini-btn"
+                      class="cp-auth-method"
                       onClick={() => {
                         void copyText(liveAuthState.deviceCode!.userCode).then((ok) =>
                           onNotify?.("info", ok ? "Copied device code" : liveAuthState.deviceCode!.userCode),
                         );
                       }}
                     >
-                      Copy code
-                    </button>
-                  </div>
-                ) : null}
-
-                {liveAuthState.authUrl ? (
-                  <div class="cli-auth-form-actions">
-                    <button
-                      type="button"
-                      class="cli-mini-btn is-primary"
-                      onClick={() => onOpenExternal?.(liveAuthState.authUrl!)}
-                    >
-                      Open Browser ↗
+                      Copy
                     </button>
                   </div>
                 ) : null}
@@ -2422,7 +2594,7 @@ export function CliComposer({
                         <button
                           key={opt.id}
                           type="button"
-                          class="cli-mini-btn"
+                          class="cp-auth-method"
                           onClick={() => {
                             void onDispatch({
                               action: "auth_submit_input",
@@ -2437,7 +2609,7 @@ export function CliComposer({
                     </div>
                   ) : (
                     <form
-                      class="cli-auth-form"
+                      class="cp-auth-input-col"
                       onSubmit={(e) => {
                         e.preventDefault();
                         const val = authOauthInput.trim();
@@ -2450,16 +2622,16 @@ export function CliComposer({
                       }}
                     >
                       <span class="cli-auth-hint">{liveAuthState.prompt.message}</span>
-                      <input
-                        type="text"
-                        class="cli-auth-input"
-                        placeholder={liveAuthState.prompt.placeholder || "Paste code or URL…"}
-                        value={authOauthInput}
-                        autoFocus
-                        onInput={(e) => setAuthOauthInput((e.target as HTMLInputElement).value)}
-                      />
-                      <div class="cli-auth-form-actions">
-                        <button type="submit" class="cli-mini-btn is-primary">
+                      <div class="cp-auth-input-row">
+                        <input
+                          type="text"
+                          class="cp-auth-bare-input"
+                          placeholder={liveAuthState.prompt.placeholder || "Paste code or URL…"}
+                          value={authOauthInput}
+                          autoFocus
+                          onInput={(e) => setAuthOauthInput((e.target as HTMLInputElement).value)}
+                        />
+                        <button type="submit" class="cp-auth-method is-active">
                           Submit
                         </button>
                       </div>
@@ -2467,137 +2639,39 @@ export function CliComposer({
                   )
                 ) : null}
 
-                <div class="cli-auth-form-actions">
+                <div class="cp-auth-form-footer">
+                  {liveAuthState.authUrl ? (
+                    <button
+                      type="button"
+                      class="cp-auth-method is-active"
+                      onClick={() => onOpenExternal?.(liveAuthState.authUrl!)}
+                    >
+                      Open Browser ↗
+                    </button>
+                  ) : null}
                   <button
                     type="button"
-                    class="cli-mini-btn"
+                    class="cp-auth-method"
                     onClick={() => {
                       void onDispatch({
                         action: "auth_cancel",
                         sessionId: liveAuthState.sessionId,
                       });
+                      setAuthOauthOpen(false);
+                      setAuthOauthInput("");
+                      setPaletteDismissed(false);
+                      textareaRef.current?.focus();
                     }}
                   >
                     Cancel
                   </button>
                 </div>
               </div>
-            ) : (
-              <div class="cli-auth-list-wrap">
-                <input
-                  type="text"
-                  class="cli-auth-input"
-                  placeholder="Filter providers…"
-                  value={authFilter}
-                  autoFocus
-                  onInput={(e) => setAuthFilter((e.target as HTMLInputElement).value)}
-                />
-                {authLoading ? (
-                  <div class="cli-auth-empty">Reading local pi credentials…</div>
-                ) : visibleProviders.length === 0 ? (
-                  <div class="cli-auth-empty">
-                    {authOverlay === "logout"
-                      ? "No stored credentials saved via /login. Environment variables and models.json remain unchanged."
-                      : "No matching providers."}
-                  </div>
-                ) : (
-                  <div class="cli-auth-list">
-                    {visibleProviders.map((p) => (
-                      <div key={p.id} class="cli-auth-row">
-                        <div class="cli-auth-row-left">
-                          <ProviderIcon
-                            providerId={p.id}
-                            name={p.name}
-                            brand={p.brand}
-                            size={16}
-                          />
-                          <span class="cli-auth-name">{p.name}</span>
-                          {p.stored ? (
-                            <span class="cli-auth-badge is-ok">
-                              {p.storedType === "oauth" ? "OAuth" : "API Key"}
-                            </span>
-                          ) : p.configured ? (
-                            <span class="cli-auth-badge is-env">
-                              {p.configuredType === "oauth" ? "OAuth" : "Env"}
-                            </span>
-                          ) : (
-                            <span class="cli-auth-badge">Not signed in</span>
-                          )}
-                        </div>
-                        <div class="cli-auth-row-actions">
-                          {authOverlay === "login" ? (
-                            <>
-                              {p.hasOauth ? (
-                                <button
-                                  type="button"
-                                  class="cli-mini-btn is-primary"
-                                  onClick={() => {
-                                    openedAuthUrlRef.current = "";
-                                    void onDispatch({
-                                      action: "auth_start_oauth",
-                                      providerId: p.id,
-                                    }).then((res) => {
-                                      if (!res.ok) {
-                                        onNotify?.("error", res.error || "Failed to start OAuth sign-in");
-                                      }
-                                    });
-                                  }}
-                                >
-                                  Account
-                                </button>
-                              ) : null}
-                              {p.hasApiKey ? (
-                                <button
-                                  type="button"
-                                  class="cli-mini-btn"
-                                  onClick={() => {
-                                    setAuthApiKeyValue("");
-                                    setAuthApiKeyTarget(p);
-                                  }}
-                                >
-                                  API Key
-                                </button>
-                              ) : null}
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              class="cli-mini-btn is-danger"
-                              disabled={authBusy}
-                              onClick={() => {
-                                setAuthBusy(true);
-                                void onDispatch({
-                                  action: "auth_logout",
-                                  providerId: p.id,
-                                }).then((res) => {
-                                  setAuthBusy(false);
-                                  if (!res.ok) {
-                                    onNotify?.("error", res.error || "Logout failed");
-                                    return;
-                                  }
-                                  onNotify?.("info", res.message || `Logged out of ${p.name}`);
-                                  setAuthProviders((prev) =>
-                                    prev.map((item) =>
-                                      item.id === p.id
-                                        ? { ...item, stored: false, storedType: null }
-                                        : item,
-                                    ),
-                                  );
-                                });
-                              }}
-                            >
-                              Log out
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        );
+            </div>
+          );
+        }
+
+        return null;
       })()}
 
       {attachments.length > 0 && (
@@ -2671,6 +2745,56 @@ export function CliComposer({
                 <CloseIcon size={12} />
               </button>
             </div>
+          </div>
+        );
+      })()}
+
+      {activeView === "detail" && activeNode && (() => {
+        const phase = formatDetailPhase(activeNode);
+        const isLive = isRunningStatus(activeNode.status);
+        const hasTokens = activeNode.tokenTotal > 0;
+        const hasCtx =
+          activeNode.contextPct != null && Number.isFinite(activeNode.contextPct);
+        const hasTps =
+          isLive && activeNode.decodeTps != null && activeNode.decodeTps > 0;
+        const ctxPct = hasCtx ? Math.round(activeNode.contextPct!) : 0;
+        return (
+          <div class="cli-detail-status-strip" aria-live="polite">
+            <span class={`cli-status-phase is-${phase.tone}`}>{phase.label}</span>
+            {(hasTokens || hasCtx || hasTps) && (
+              <span class="cli-status-metrics">
+                {hasTokens && <span>{formatNumber(activeNode.tokenTotal)} tok</span>}
+                {hasTokens && (hasCtx || hasTps) && (
+                  <span aria-hidden="true">·</span>
+                )}
+                {hasCtx && (
+                  <button
+                    type="button"
+                    class={`cli-status-ctx${ctxPct >= 80 ? " is-high" : ""}`}
+                    title={
+                      ctxPct >= 80
+                        ? "Context usage is high — click to prefill /compact"
+                        : "Click to prefill /compact"
+                    }
+                    onClick={() => {
+                      setText("/compact ");
+                      setPaletteDismissed(false);
+                      requestAnimationFrame(() => {
+                        const ta = textareaRef.current;
+                        if (ta) {
+                          ta.focus();
+                          ta.setSelectionRange(9, 9);
+                        }
+                      });
+                    }}
+                  >
+                    {ctxPct}% ctx
+                  </button>
+                )}
+                {hasCtx && hasTps && <span aria-hidden="true">·</span>}
+                {hasTps && <span>{Math.round(activeNode.decodeTps!)} tok/s</span>}
+              </span>
+            )}
           </div>
         );
       })()}

@@ -5,7 +5,7 @@
 <p>Standalone Antigravity multi-provider subagent workbench and native <code>pi</code> (<code>--mode rpc</code>) side-pane CLI.</p>
 
 <p>
-  <a href="https://github.com/flynnluo/pi-slice/tags"><img alt="Release v0.1.5" src="https://img.shields.io/badge/release-v0.1.5-0f172a?style=flat-square" /></a>
+  <a href="https://github.com/flynnluo/pi-slice/tags"><img alt="Release v0.1.6" src="https://img.shields.io/badge/release-v0.1.6-0f172a?style=flat-square" /></a>
   <a href="LICENSE"><img alt="License MITNC-1.1" src="https://img.shields.io/badge/license-MITNC--1.1-dc2626?style=flat-square" /></a>
   <img alt="Rust 2021" src="https://img.shields.io/badge/rust-edition%202021-334155?style=flat-square" />
 </p>

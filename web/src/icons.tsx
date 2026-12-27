@@ -100,6 +100,24 @@ export function StatusLed({
   );
 }
 
+/** Semantic status optic color shared across hub halo, Bezier beams, and child reception bloom. */
+export function statusOpticColor(
+  status: NodeStatus,
+  activityKind?: string | null,
+): string {
+  if (status === "error") return "var(--led-red)";
+  if (status === "aborted" || status === "compacting") return "var(--led-orange)";
+  if (status === "running" && activityKind === "streaming") return "var(--led-green)";
+  if (
+    status === "running" &&
+    (activityKind === "tool" || activityKind === "bash" || activityKind === "peer")
+  ) {
+    return "#38BDF8";
+  }
+  if (status === "spawning" || status === "running") return "var(--led-yellow)";
+  return "var(--led-slate)";
+}
+
 export function brandColorVar(brand: ProviderBrand): string {
   switch (brand) {
     case "openai":
@@ -981,14 +999,14 @@ export function SendIcon({ size = 16, className }: IconProps): JSX.Element {
       height={size}
       fill="none"
       stroke="currentColor"
-      stroke-width="1.75"
+      stroke-width="2"
       stroke-linecap="round"
       stroke-linejoin="round"
       class={className}
       aria-hidden="true"
     >
-      <line x1="12" y1="19" x2="12" y2="5.5" />
-      <polyline points="6.5 11 12 5.5 17.5 11" />
+      <line x1="5" y1="12" x2="18.5" y2="12" />
+      <polyline points="12.5 6 18.5 12 12.5 18" />
     </svg>
   );
 }

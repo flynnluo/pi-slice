@@ -5,6 +5,7 @@ import {
   AntigravityHubIcon,
   BrandIcon,
   ChevronIcon,
+  CloseIcon,
   DirectHubIcon,
   GridOverviewIcon,
   HistoryIcon,
@@ -12,9 +13,9 @@ import {
   PlusIcon,
   StatusLed,
   TrashIcon,
-  brandColorVar,
+  statusOpticColor,
 } from "../icons";
-import { isActiveStatus } from "../store/board";
+import { clockNow, isActiveStatus } from "../store/board";
 import type { BoardListEntry, BoardNodePreview } from "../types";
 import { BoardStatusCapsule } from "./OverviewView";
 
@@ -28,8 +29,19 @@ export interface GlobalBoardsViewProps {
   onDeleteBoard: (boardId: string) => void;
   onPruneEmptyBoards: () => void;
   onOpenHistory: () => void;
-  onMoveNode: (srcBoardId: string, nodeId: string, targetBoardId: string) => void;
-  onForkNode: (srcBoardId: string, nodeId: string, targetBoardId: string) => void;
+  onCloseGlobal?: () => void;
+  onMoveNode: (
+    srcBoardId: string,
+    nodeId: string,
+    targetBoardId: string,
+    targetParent?: "agy" | "direct",
+  ) => void;
+  onForkNode: (
+    srcBoardId: string,
+    nodeId: string,
+    targetBoardId: string,
+    targetParent?: "agy" | "direct",
+  ) => void;
 }
 
 interface DragPayload {
@@ -38,20 +50,31 @@ interface DragPayload {
   handle: string;
 }
 
+interface DropTargetState {
+  boardId: string;
+  parent: "agy" | "direct" | null;
+}
+
+type PageSlot =
+  | { kind: "board"; board: BoardListEntry }
+  | { kind: "deck"; boards: BoardListEntry[] }
+  | { kind: "new" };
+
 const BOARD_ORDER_KEY = "pi-slice-board-order";
-const MAX_MINI_ROWS = 5;
-const MINI_HUB_SIZE = 28;
-const MINI_HUB_X = 0;
-const MINI_ROW_H = 30;
+const MINI_HUB_SIZE = 32;
+const MINI_HUB_X = 2;
+const MINI_ROW_H = 44;
 const MINI_ROW_GAP = 6;
-const MINI_PILL_X = 50;
+const MINI_PILL_X = 56;
 
 function readSavedOrder(): string[] {
   try {
     const raw = window.localStorage.getItem(BOARD_ORDER_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === "string")
+      : [];
   } catch {
     return [];
   }
@@ -68,6 +91,70 @@ function writeSavedOrder(ids: string[]): void {
 function folderLabel(cwd: string): string {
   const parts = cwd.replace(/\\/g, "/").split("/").filter(Boolean);
   return parts[parts.length - 1] ?? "";
+}
+
+function formatRelativeTime(ts: number, now: number): string {
+  if (!ts) return "";
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
+  if (diffSec < 45) return "just now";
+  const m = Math.floor(diffSec / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
+
+function formatDurationCompact(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) {
+    const rem = s % 60;
+    return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
+  }
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
+}
+
+function compactNodeTail(node: BoardNodePreview): { text: string | null; cls: string } {
+  const active = isActiveStatus(node.status);
+  if (active) {
+    const hasTps = node.decodeTps != null && node.decodeTps > 0;
+    const hasCtx = node.contextPct != null && Number.isFinite(node.contextPct);
+    if (node.status === "spawning") return { text: "Starting…", cls: "is-live" };
+    if (node.status === "compacting") return { text: "Compacting…", cls: "is-live" };
+    if (node.activityKind === "streaming") {
+      return {
+        text: hasTps ? `Responding · ${Math.round(node.decodeTps!)} tok/s` : "Responding…",
+        cls: "is-live",
+      };
+    }
+    if (node.activityKind === "bash") return { text: "Running shell…", cls: "is-live" };
+    if (node.activityKind === "peer") return { text: "Syncing peer…", cls: "is-live" };
+    if (node.activityKind === "tool") {
+      const cleaned = (node.activitySummary || "")
+        .replace(/`/g, "")
+        .replace(/^calling\s+/i, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      const short = cleaned
+        ? cleaned.length > 22
+          ? `${cleaned.slice(0, 21)}…`
+          : cleaned
+        : "Running tool…";
+      return { text: short, cls: "is-live" };
+    }
+    return {
+      text: hasCtx ? `Thinking · ${Math.round(node.contextPct!)}% ctx` : "Thinking…",
+      cls: "is-live",
+    };
+  }
+  if (node.status === "error") return { text: "Error", cls: "is-err" };
+  if (node.status === "aborted") return { text: "Aborted", cls: "is-warn" };
+  if (node.contextPct != null && Number.isFinite(node.contextPct)) {
+    return { text: `${Math.round(node.contextPct)}% ctx`, cls: "" };
+  }
+  return { text: null, cls: "" };
 }
 
 function groupBoardNodes(nodes: BoardNodePreview[]): {
@@ -97,26 +184,60 @@ function groupBoardNodes(nodes: BoardNodePreview[]): {
   return { agy, direct };
 }
 
+function buildPages(ordered: BoardListEntry[]): PageSlot[][] {
+  if (ordered.length <= 3) {
+    return [[...ordered.map((board): PageSlot => ({ kind: "board", board })), { kind: "new" }]];
+  }
+  if (ordered.length === 4) {
+    return [ordered.map((board): PageSlot => ({ kind: "board", board }))];
+  }
+  // Hybrid stacked horizontal pagination:
+  // Page 0 = [b0, b1, b2, deck(b3..)], Page 1..k = b3.. chunked by 4
+  const overflow = ordered.slice(3);
+  const pages: PageSlot[][] = [
+    [
+      { kind: "board", board: ordered[0] },
+      { kind: "board", board: ordered[1] },
+      { kind: "board", board: ordered[2] },
+      { kind: "deck", boards: overflow },
+    ],
+  ];
+  for (let i = 0; i < overflow.length; i += 4) {
+    pages.push(
+      overflow.slice(i, i + 4).map((board): PageSlot => ({ kind: "board", board })),
+    );
+  }
+  return pages;
+}
+
 function MiniGroup({
   kind,
   boardId,
   nodes,
+  now,
   draggingNodeId,
+  isDropHighlight,
+  altPressed,
   onOpenNode,
   onStartDrag,
   onEndDrag,
+  onBranchDragOver,
+  onBranchDrop,
 }: {
   kind: "agy" | "direct";
   boardId: string;
   nodes: BoardNodePreview[];
+  now: number;
   draggingNodeId: string | null;
+  isDropHighlight: boolean;
+  altPressed: boolean;
   onOpenNode: (boardId: string, nodeId: string) => void;
   onStartDrag: (payload: DragPayload, e: DragEvent) => void;
   onEndDrag: () => void;
+  onBranchDragOver: (e: DragEvent) => void;
+  onBranchDrop: (e: DragEvent) => void;
 }): JSX.Element {
-  const visible = nodes.slice(0, MAX_MINI_ROWS);
-  const overflow = Math.max(0, nodes.length - visible.length);
-  const slotCount = visible.length + (overflow > 0 ? 1 : 0);
+  const slotCount = nodes.length;
   const totalH = Math.max(
     MINI_HUB_SIZE,
     slotCount * MINI_ROW_H + Math.max(0, slotCount - 1) * MINI_ROW_GAP,
@@ -125,24 +246,17 @@ function MiniGroup({
   const hubRightX = MINI_HUB_X + MINI_HUB_SIZE;
   const hubMidY = hubY + MINI_HUB_SIZE / 2;
 
-  const activeNode = nodes.find((n) => isActiveStatus(n.status));
-  const emitColor = activeNode
-    ? brandColorVar(activeNode.brand)
-    : kind === "agy"
-      ? "#3186FF"
-      : "#4D9ABF";
-  const activeKind = activeNode?.activityKind ?? "thinking";
-  const isStreaming = activeKind === "streaming";
+  const hasActive = nodes.some((n) => isActiveStatus(n.status));
+  const hasStreaming = nodes.some(
+    (n) => n.status === "running" && n.activityKind === "streaming",
+  );
 
   return (
     <div
-      class="gb-mini-group"
-      style={
-        {
-          height: `${totalH}px`,
-          "--gb-emit": emitColor,
-        } as JSX.CSSProperties
-      }
+      class={`gb-mini-group${isDropHighlight ? (altPressed ? " is-branch-fork" : " is-branch-move") : ""}`}
+      style={{ height: `${totalH}px` }}
+      onDragOver={onBranchDragOver}
+      onDrop={onBranchDrop}
     >
       <svg
         class="gb-mini-svg"
@@ -151,56 +265,66 @@ function MiniGroup({
         viewBox={`0 0 ${MINI_PILL_X} ${totalH}`}
         aria-hidden="true"
       >
-        {Array.from({ length: slotCount }).map((_, idx) => {
+        {nodes.map((n, idx) => {
           const ty = idx * (MINI_ROW_H + MINI_ROW_GAP) + MINI_ROW_H / 2;
           const dx = (MINI_PILL_X - hubRightX) * 0.55;
           const d = `M ${hubRightX} ${hubMidY.toFixed(1)} C ${(hubRightX + dx).toFixed(1)} ${hubMidY.toFixed(1)}, ${(MINI_PILL_X - dx).toFixed(1)} ${ty.toFixed(1)}, ${MINI_PILL_X} ${ty.toFixed(1)}`;
-          const n = visible[idx];
-          const isAct = n ? isActiveStatus(n.status) : false;
+          const isAct = isActiveStatus(n.status);
+          const color = statusOpticColor(n.status, n.activityKind);
           return (
             <path
-              key={n ? n.nodeId : "overflow"}
+              key={n.nodeId}
               d={d}
               class={`gb-mini-edge${isAct ? " is-active" : ""}`}
-              style={isAct && n ? ({ stroke: brandColorVar(n.brand) } as JSX.CSSProperties) : undefined}
+              style={isAct ? ({ stroke: color } as JSX.CSSProperties) : undefined}
             />
           );
         })}
       </svg>
 
       <div
-        class={`gb-mini-hub${activeNode ? " is-active" : ""}${isStreaming ? " is-streaming" : ""}`}
+        class={`gb-mini-hub is-${kind}${hasActive ? " is-active" : ""}${hasStreaming ? " is-streaming" : ""}`}
         style={{ left: `${MINI_HUB_X}px`, top: `${hubY}px` }}
         title={kind === "agy" ? "AGY" : "Pi"}
         aria-label={kind === "agy" ? "AGY" : "Pi"}
       >
         <span class="gb-mini-hub-halo" aria-hidden="true" />
-        {activeNode ? <span class="gb-mini-hub-wave" aria-hidden="true" /> : null}
+        {hasActive ? <span class="gb-mini-hub-wave" aria-hidden="true" /> : null}
         <span class="gb-mini-hub-icon">
-          {kind === "agy" ? <AntigravityHubIcon size={17} /> : <DirectHubIcon size={17} />}
+          {kind === "agy" ? (
+            <AntigravityHubIcon size={18} />
+          ) : (
+            <DirectHubIcon size={18} />
+          )}
         </span>
       </div>
 
       <div class="gb-mini-list" style={{ left: `${MINI_PILL_X}px` }}>
-        {visible.map((node) => {
+        {nodes.map((node) => {
           const act = isActiveStatus(node.status);
           const isDragging = draggingNodeId === node.nodeId;
           const modelLabel = shortModelName(node.model);
           const thinkingTag =
-            node.thinking && node.thinking !== "off" ? ` · ${node.thinking}` : "";
+            node.thinking && node.thinking !== "off" ? node.thinking : null;
+          const modeLabel = node.mode === "write" ? "Write" : "Read Only";
+          const timeLabel = act
+            ? formatDurationCompact((now - (node.startedAt ?? node.updatedAt)) / 1000)
+            : formatRelativeTime(node.updatedAt, now);
+          const tail = compactNodeTail(node);
+          const optic = statusOpticColor(node.status, node.activityKind);
           return (
             <button
               key={node.nodeId}
               type="button"
               draggable={true}
-              class={`gb-node-pill${act ? " is-active" : ""}${isDragging ? " is-dragging" : ""}`}
+              class={`gb-node-card${act ? " is-active" : ""}${isDragging ? " is-dragging" : ""}`}
               style={
                 {
                   height: `${MINI_ROW_H}px`,
-                  "--gb-brand": brandColorVar(node.brand),
+                  "--gb-optic": optic,
                 } as JSX.CSSProperties
               }
-              title={`@${node.handle} · ${modelLabel}${thinkingTag} — click to open, drag to move (⌥ Option to fork)`}
+              title={`@${node.handle} · ${modelLabel}${thinkingTag ? `:${thinkingTag}` : ""} — click to open, drag to move (⌥ Option to fork)`}
               onDragStart={(e) => {
                 e.stopPropagation();
                 onStartDrag(
@@ -217,26 +341,34 @@ function MiniGroup({
                 onOpenNode(boardId, node.nodeId);
               }}
             >
-              <BrandIcon brand={node.brand} size={15} className="gb-node-icon" />
-              <span class="gb-node-handle">@{node.handle}</span>
-              <span class="gb-node-model">
-                {modelLabel}
-                {thinkingTag}
-              </span>
-              <span class="gb-node-spacer" />
-              <StatusLed
-                status={node.status}
-                activityKind={node.activityKind}
-                size="sm"
-              />
+              <BrandIcon brand={node.brand} size={17} className="gb-node-icon" />
+              <div class="gb-node-body">
+                <div class="gb-node-top">
+                  <span class="gb-node-handle">@{node.handle}</span>
+                  <span class={`gb-node-mode${node.mode === "write" ? " is-write" : ""}`}>
+                    {modeLabel}
+                  </span>
+                  <span class="gb-node-spacer" />
+                  <span class="gb-node-time">{timeLabel}</span>
+                  <StatusLed
+                    status={node.status}
+                    activityKind={node.activityKind}
+                    size="sm"
+                  />
+                </div>
+                <div class="gb-node-meta">
+                  <span class="gb-node-model">{modelLabel}</span>
+                  {thinkingTag ? <span class="gb-node-sep">· {thinkingTag}</span> : null}
+                  {tail.text ? (
+                    <span class={`gb-node-tail${tail.cls ? ` ${tail.cls}` : ""}`}>
+                      · {tail.text}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
             </button>
           );
         })}
-        {overflow > 0 ? (
-          <div class="gb-node-overflow" style={{ height: `${MINI_ROW_H}px` }}>
-            +{overflow} more
-          </div>
-        ) : null}
       </div>
     </div>
   );
@@ -252,23 +384,50 @@ export function GlobalBoardsView({
   onDeleteBoard,
   onPruneEmptyBoards,
   onOpenHistory,
+  onCloseGlobal,
   onMoveNode,
   onForkNode,
 }: GlobalBoardsViewProps): JSX.Element {
+  const now = clockNow.value;
   const [boardOrder, setBoardOrder] = useState<string[]>(() => readSavedOrder());
-  const [deckExpanded, setDeckExpanded] = useState(false);
-  const [deckHovering, setDeckHovering] = useState(false);
-  const deckHoverTimerRef = useRef<number | null>(null);
+  const [activePage, setActivePage] = useState(0);
+  const [hoverBoardId, setHoverBoardId] = useState<string | null>(null);
 
   const [drag, setDrag] = useState<DragPayload | null>(null);
   const [dragBoardId, setDragBoardId] = useState<string | null>(null);
   const [reorderTargetId, setReorderTargetId] = useState<string | null>(null);
-  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTargetState | null>(null);
   const [altPressed, setAltPressed] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const viewportRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const edgeFlipTimerRef = useRef<number | null>(null);
+  const deckFlipTimerRef = useRef<number | null>(null);
+
+  const orderedBoards = useMemo(() => {
+    if (boardOrder.length === 0) return boards;
+    const rank = new Map<string, number>();
+    boardOrder.forEach((id, idx) => rank.set(id, idx));
+    return [...boards].sort((a, b) => {
+      const ra = rank.get(a.boardId);
+      const rb = rank.get(b.boardId);
+      if (ra !== undefined && rb !== undefined) return ra - rb;
+      if (ra !== undefined) return -1;
+      if (rb !== undefined) return 1;
+      return 0;
+    });
+  }, [boards, boardOrder]);
+
+  const pages = useMemo(() => buildPages(orderedBoards), [orderedBoards]);
+
+  useEffect(() => {
+    if (activePage >= pages.length) {
+      setActivePage(Math.max(0, pages.length - 1));
+    }
+  }, [pages.length, activePage]);
 
   useEffect(() => {
     if (renamingId && renameInputRef.current) {
@@ -277,14 +436,51 @@ export function GlobalBoardsView({
     }
   }, [renamingId]);
 
+  const goToPage = (index: number) => {
+    const clamped = Math.max(0, Math.min(pages.length - 1, index));
+    setActivePage(clamped);
+    const vp = viewportRef.current;
+    if (vp) {
+      vp.scrollTo({ left: clamped * vp.clientWidth, behavior: "smooth" });
+    }
+  };
+
+  // Keyboard shortcuts: ←/→ paginate, Esc returns to current board
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || renamingId) return;
+      if (e.key === "Escape") {
+        if (confirmDeleteId) {
+          setConfirmDeleteId(null);
+        } else {
+          onCloseGlobal?.();
+        }
+        return;
+      }
+      if (pages.length > 1 && e.key === "ArrowLeft") {
+        e.preventDefault();
+        goToPage(activePage - 1);
+      } else if (pages.length > 1 && e.key === "ArrowRight") {
+        e.preventDefault();
+        goToPage(activePage + 1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activePage, pages.length, renamingId, confirmDeleteId, onCloseGlobal]);
+
   useEffect(() => {
     if (!drag) {
       setAltPressed(false);
-      if (deckHoverTimerRef.current !== null) {
-        window.clearTimeout(deckHoverTimerRef.current);
-        deckHoverTimerRef.current = null;
+      setHoverBoardId(null);
+      if (edgeFlipTimerRef.current !== null) {
+        window.clearTimeout(edgeFlipTimerRef.current);
+        edgeFlipTimerRef.current = null;
       }
-      setDeckHovering(false);
+      if (deckFlipTimerRef.current !== null) {
+        window.clearTimeout(deckFlipTimerRef.current);
+        deckFlipTimerRef.current = null;
+      }
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -303,35 +499,14 @@ export function GlobalBoardsView({
 
   useEffect(() => {
     return () => {
-      if (deckHoverTimerRef.current !== null) {
-        window.clearTimeout(deckHoverTimerRef.current);
-      }
+      if (edgeFlipTimerRef.current !== null) window.clearTimeout(edgeFlipTimerRef.current);
+      if (deckFlipTimerRef.current !== null) window.clearTimeout(deckFlipTimerRef.current);
     };
   }, []);
 
-  const orderedBoards = useMemo(() => {
-    if (boardOrder.length === 0) return boards;
-    const rank = new Map<string, number>();
-    boardOrder.forEach((id, idx) => rank.set(id, idx));
-    return [...boards].sort((a, b) => {
-      const ra = rank.get(a.boardId);
-      const rb = rank.get(b.boardId);
-      if (ra !== undefined && rb !== undefined) return ra - rb;
-      if (ra !== undefined) return -1;
-      if (rb !== undefined) return 1;
-      return 0;
-    });
-  }, [boards, boardOrder]);
-
-  const hasOverflowDeck = orderedBoards.length > 4;
-  const visibleBoards =
-    hasOverflowDeck && !deckExpanded ? orderedBoards.slice(0, 3) : orderedBoards;
-  const overflowBoards =
-    hasOverflowDeck && !deckExpanded ? orderedBoards.slice(3) : [];
-  const showInlineNewCard = orderedBoards.length <= 3;
-
   const totalActive = boards.reduce((sum, b) => sum + b.runningCount, 0);
   const emptyCount = boards.filter((b) => b.nodeCount === 0).length;
+  const showInlineNewCard = orderedBoards.length <= 3;
 
   const commitRename = (boardId: string) => {
     const cleaned = renameDraft.trim();
@@ -356,12 +531,16 @@ export function GlobalBoardsView({
 
   const handleEndDrag = () => {
     setDrag(null);
-    setDropTargetId(null);
+    setDropTarget(null);
+    setHoverBoardId(null);
     setAltPressed(false);
-    setDeckHovering(false);
-    if (deckHoverTimerRef.current !== null) {
-      window.clearTimeout(deckHoverTimerRef.current);
-      deckHoverTimerRef.current = null;
+    if (edgeFlipTimerRef.current !== null) {
+      window.clearTimeout(edgeFlipTimerRef.current);
+      edgeFlipTimerRef.current = null;
+    }
+    if (deckFlipTimerRef.current !== null) {
+      window.clearTimeout(deckFlipTimerRef.current);
+      deckFlipTimerRef.current = null;
     }
   };
 
@@ -394,89 +573,357 @@ export function GlobalBoardsView({
     writeSavedOrder(next);
   };
 
-  const canDropOn = (targetBoardId: string, isFork: boolean): boolean => {
+  const canDropNode = (
+    targetBoardId: string,
+    targetParent: "agy" | "direct" | null,
+    isFork: boolean,
+  ): boolean => {
     if (!drag) return false;
     if (targetBoardId === "__new__") return true;
-    if (targetBoardId === drag.srcBoardId) return isFork;
+    if (targetBoardId === drag.srcBoardId) {
+      return isFork || targetParent !== null;
+    }
     return true;
   };
 
-  const handleCardDragOver = (targetBoardId: string, e: DragEvent) => {
-    if (drag) {
-      const isFork = e.altKey || altPressed;
-      if (e.altKey !== altPressed) setAltPressed(e.altKey);
-      if (!canDropOn(targetBoardId, isFork)) return;
-      e.preventDefault();
-      if (e.dataTransfer) {
-        e.dataTransfer.dropEffect = isFork ? "copy" : "move";
-      }
-      if (dropTargetId !== targetBoardId) setDropTargetId(targetBoardId);
-      return;
-    }
-    if (dragBoardId && targetBoardId !== "__new__" && targetBoardId !== dragBoardId) {
-      e.preventDefault();
-      if (e.dataTransfer) {
-        e.dataTransfer.dropEffect = "move";
-      }
-      if (reorderTargetId !== targetBoardId) setReorderTargetId(targetBoardId);
-    }
-  };
-
-  const handleCardDrop = (targetBoardId: string, e: DragEvent) => {
+  const executeNodeDrop = (
+    targetBoardId: string,
+    targetParent: "agy" | "direct" | null,
+    e: DragEvent,
+  ) => {
     e.preventDefault();
-    if (drag) {
-      const isFork = e.altKey || altPressed;
-      const payload = drag;
-      handleEndDrag();
-      if (!canDropOn(targetBoardId, isFork)) return;
-      if (isFork) {
-        onForkNode(payload.srcBoardId, payload.nodeId, targetBoardId);
-      } else {
-        onMoveNode(payload.srcBoardId, payload.nodeId, targetBoardId);
-      }
-      return;
-    }
-    if (dragBoardId && targetBoardId !== "__new__") {
-      const src = dragBoardId;
-      handleBoardDragEnd();
-      commitBoardReorder(src, targetBoardId);
-    }
-  };
-
-  const handleDeckDragOver = (e: DragEvent) => {
+    e.stopPropagation();
     if (!drag) return;
-    e.preventDefault();
-    if (!deckHovering) {
-      setDeckHovering(true);
-      if (deckHoverTimerRef.current === null) {
-        deckHoverTimerRef.current = window.setTimeout(() => {
-          deckHoverTimerRef.current = null;
-          setDeckExpanded(true);
-          setDeckHovering(false);
-        }, 450);
-      }
+    const isFork = e.altKey || altPressed;
+    const payload = drag;
+    handleEndDrag();
+    if (!canDropNode(targetBoardId, targetParent, isFork)) return;
+    if (isFork) {
+      onForkNode(payload.srcBoardId, payload.nodeId, targetBoardId, targetParent ?? undefined);
+    } else {
+      onMoveNode(payload.srcBoardId, payload.nodeId, targetBoardId, targetParent ?? undefined);
     }
   };
 
-  const handleDeckDragLeave = (e: DragEvent) => {
-    const related = e.relatedTarget as Node | null;
-    if (related && (e.currentTarget as HTMLElement).contains(related)) return;
-    setDeckHovering(false);
-    if (deckHoverTimerRef.current !== null) {
-      window.clearTimeout(deckHoverTimerRef.current);
-      deckHoverTimerRef.current = null;
+  const scheduleEdgeFlip = (dir: -1 | 1) => {
+    if (edgeFlipTimerRef.current !== null) return;
+    edgeFlipTimerRef.current = window.setTimeout(() => {
+      edgeFlipTimerRef.current = null;
+      goToPage(activePage + dir);
+    }, 450);
+  };
+
+  const cancelEdgeFlip = () => {
+    if (edgeFlipTimerRef.current !== null) {
+      window.clearTimeout(edgeFlipTimerRef.current);
+      edgeFlipTimerRef.current = null;
     }
   };
 
-  const overflowActiveCount = overflowBoards.reduce((sum, b) => sum + b.runningCount, 0);
+  const handleViewportScroll = () => {
+    const vp = viewportRef.current;
+    if (!vp || vp.clientWidth <= 0) return;
+    const idx = Math.round(vp.scrollLeft / vp.clientWidth);
+    if (idx !== activePage && idx >= 0 && idx < pages.length) {
+      setActivePage(idx);
+    }
+  };
+
+  const renderBoardCard = (board: BoardListEntry) => {
+    const isCurrent = board.boardId === currentBoardId;
+    const isRenaming = renamingId === board.boardId;
+    const isConfirming = confirmDeleteId === board.boardId;
+    const isBoardDragging = dragBoardId === board.boardId;
+    const isReorderOver = reorderTargetId === board.boardId && dragBoardId !== null;
+    const isCardHoveredByDrag = Boolean(drag && hoverBoardId === board.boardId);
+    const isNeutralDrop =
+      dropTarget?.boardId === board.boardId &&
+      dropTarget.parent === null &&
+      canDropNode(board.boardId, null, altPressed);
+    const nodes = board.nodes ?? [];
+    const { agy, direct } = groupBoardNodes(nodes);
+    const folder = folderLabel(board.workspaceCwd);
+    const showFolder =
+      folder.length > 0 && folder.toLowerCase() !== board.title.trim().toLowerCase();
+    const updatedLabel = formatRelativeTime(board.updatedAt, now);
+
+    return (
+      <div
+        key={board.boardId}
+        draggable={!isRenaming && !isConfirming}
+        class={`gb-card${isCurrent ? " is-current" : ""}${isBoardDragging ? " is-board-dragging" : ""}${isReorderOver ? " is-reorder-target" : ""}${isNeutralDrop ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
+        onClick={() => {
+          if (!isRenaming && !isConfirming) {
+            onSelectBoard(board.boardId);
+          }
+        }}
+        onDragStart={(e) => handleBoardDragStart(board.boardId, e)}
+        onDragEnd={handleBoardDragEnd}
+        onDragOver={(e) => {
+          if (drag) {
+            if (e.altKey !== altPressed) setAltPressed(e.altKey);
+            e.preventDefault();
+            if (hoverBoardId !== board.boardId) setHoverBoardId(board.boardId);
+            if (!dropTarget || dropTarget.boardId !== board.boardId) {
+              setDropTarget({ boardId: board.boardId, parent: null });
+            }
+            return;
+          }
+          if (dragBoardId && board.boardId !== dragBoardId) {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+            if (reorderTargetId !== board.boardId) setReorderTargetId(board.boardId);
+          }
+        }}
+        onDragLeave={(e) => {
+          const related = e.relatedTarget as Node | null;
+          if (related && (e.currentTarget as HTMLElement).contains(related)) return;
+          if (dropTarget?.boardId === board.boardId) setDropTarget(null);
+          if (hoverBoardId === board.boardId) setHoverBoardId(null);
+          if (reorderTargetId === board.boardId) setReorderTargetId(null);
+        }}
+        onDrop={(e) => {
+          if (drag) {
+            executeNodeDrop(board.boardId, null, e);
+            return;
+          }
+          if (dragBoardId) {
+            e.preventDefault();
+            const src = dragBoardId;
+            handleBoardDragEnd();
+            commitBoardReorder(src, board.boardId);
+          }
+        }}
+      >
+        <div class="gb-card-header">
+          <div class="gb-card-title-wrap">
+            {isRenaming ? (
+              <input
+                ref={renameInputRef}
+                type="text"
+                class="gb-rename-input"
+                value={renameDraft}
+                aria-label="Rename board"
+                onClick={(e) => e.stopPropagation()}
+                onInput={(e) => setRenameDraft((e.target as HTMLInputElement).value)}
+                onBlur={() => commitRename(board.boardId)}
+                onKeyDown={(e) => {
+                  if (e.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitRename(board.boardId);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    setRenamingId(null);
+                  }
+                }}
+              />
+            ) : (
+              <>
+                <span class="gb-card-title">{board.title}</span>
+                {updatedLabel ? (
+                  <span class="gb-card-updated">{updatedLabel}</span>
+                ) : null}
+              </>
+            )}
+          </div>
+
+          <div
+            class={`gb-card-right-slot${isConfirming ? " is-confirming" : ""}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {isConfirming ? (
+              <div class="pi-del-confirm-icons">
+                <button
+                  type="button"
+                  class="pi-del-cancel-btn"
+                  title="Cancel"
+                  aria-label="Cancel delete"
+                  onClick={() => setConfirmDeleteId(null)}
+                >
+                  <CloseIcon size={13} />
+                </button>
+                <button
+                  type="button"
+                  class="pi-del-confirm-pill"
+                  title="Confirm delete board"
+                  aria-label={`Confirm delete ${board.title}`}
+                  onClick={() => {
+                    setConfirmDeleteId(null);
+                    onDeleteBoard(board.boardId);
+                  }}
+                >
+                  Confirm
+                </button>
+              </div>
+            ) : (
+              <>
+                <div class="gb-card-status">
+                  {nodes.length > 0 ? (
+                    <BoardStatusCapsule
+                      items={nodes.map((n) => ({
+                        status: n.status,
+                        activityKind: n.activityKind,
+                      }))}
+                      compact={true}
+                    />
+                  ) : (
+                    <span class="gb-card-empty-badge">Empty</span>
+                  )}
+                </div>
+                <div class="gb-card-actions">
+                  <button
+                    type="button"
+                    class="gb-card-act-btn"
+                    title="Rename board"
+                    aria-label={`Rename ${board.title}`}
+                    onClick={() => {
+                      setConfirmDeleteId(null);
+                      setRenameDraft(board.title);
+                      setRenamingId(board.boardId);
+                    }}
+                  >
+                    <PencilIcon size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    class="gb-card-act-btn is-del"
+                    title="Delete board"
+                    aria-label={`Delete ${board.title}`}
+                    onClick={() => {
+                      setRenamingId(null);
+                      setConfirmDeleteId(board.boardId);
+                    }}
+                  >
+                    <TrashIcon size={13} />
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
+        {showFolder ? <div class="gb-card-folder">{folder}</div> : null}
+
+        <div class="gb-mini-topo">
+          {agy.length === 0 && direct.length === 0 ? (
+            <div class="gb-empty-board">
+              {drag ? "Drop to assign hub below" : "No agents yet"}
+            </div>
+          ) : (
+            <>
+              {agy.length > 0 ? (
+                <MiniGroup
+                  kind="agy"
+                  boardId={board.boardId}
+                  nodes={agy}
+                  now={now}
+                  draggingNodeId={drag?.nodeId ?? null}
+                  isDropHighlight={
+                    dropTarget?.boardId === board.boardId && dropTarget.parent === "agy"
+                  }
+                  altPressed={altPressed}
+                  onOpenNode={onOpenNode}
+                  onStartDrag={handleStartDrag}
+                  onEndDrag={handleEndDrag}
+                  onBranchDragOver={(e) => {
+                    if (!drag) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (e.altKey !== altPressed) setAltPressed(e.altKey);
+                    if (hoverBoardId !== board.boardId) setHoverBoardId(board.boardId);
+                    if (
+                      dropTarget?.boardId !== board.boardId ||
+                      dropTarget.parent !== "agy"
+                    ) {
+                      setDropTarget({ boardId: board.boardId, parent: "agy" });
+                    }
+                  }}
+                  onBranchDrop={(e) => executeNodeDrop(board.boardId, "agy", e)}
+                />
+              ) : null}
+              {direct.length > 0 ? (
+                <MiniGroup
+                  kind="direct"
+                  boardId={board.boardId}
+                  nodes={direct}
+                  now={now}
+                  draggingNodeId={drag?.nodeId ?? null}
+                  isDropHighlight={
+                    dropTarget?.boardId === board.boardId && dropTarget.parent === "direct"
+                  }
+                  altPressed={altPressed}
+                  onOpenNode={onOpenNode}
+                  onStartDrag={handleStartDrag}
+                  onEndDrag={handleEndDrag}
+                  onBranchDragOver={(e) => {
+                    if (!drag) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (e.altKey !== altPressed) setAltPressed(e.altKey);
+                    if (hoverBoardId !== board.boardId) setHoverBoardId(board.boardId);
+                    if (
+                      dropTarget?.boardId !== board.boardId ||
+                      dropTarget.parent !== "direct"
+                    ) {
+                      setDropTarget({ boardId: board.boardId, parent: "direct" });
+                    }
+                  }}
+                  onBranchDrop={(e) => executeNodeDrop(board.boardId, "direct", e)}
+                />
+              ) : null}
+            </>
+          )}
+        </div>
+
+        {/* Bottom split dock: explicitly pick AGY or Pi on any board (including empty & same-board reparenting) */}
+        {isCardHoveredByDrag && drag ? (
+          <div class="gb-parent-dock" onClick={(e) => e.stopPropagation()}>
+            <div
+              class={`gb-parent-slot${dropTarget?.boardId === board.boardId && dropTarget.parent === "agy" ? (altPressed ? " is-fork" : " is-move") : ""}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.altKey !== altPressed) setAltPressed(e.altKey);
+                setDropTarget({ boardId: board.boardId, parent: "agy" });
+              }}
+              onDrop={(e) => executeNodeDrop(board.boardId, "agy", e)}
+            >
+              <AntigravityHubIcon size={14} />
+              <span>{altPressed ? "Fork" : "Move"} → AGY</span>
+            </div>
+            <div
+              class={`gb-parent-slot${dropTarget?.boardId === board.boardId && dropTarget.parent === "direct" ? (altPressed ? " is-fork" : " is-move") : ""}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.altKey !== altPressed) setAltPressed(e.altKey);
+                setDropTarget({ boardId: board.boardId, parent: "direct" });
+              }}
+              onDrop={(e) => executeNodeDrop(board.boardId, "direct", e)}
+            >
+              <DirectHubIcon size={14} />
+              <span>{altPressed ? "Fork" : "Move"} → Pi</span>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
 
   return (
     <div class="gb-view">
       <header class="gb-header">
         <div class="gb-header-left">
-          <span class="gb-header-icon" title="Global" aria-label="Global">
+          <button
+            type="button"
+            class="pi-icon-btn gb-home-btn"
+            title="Return to current board (Esc)"
+            aria-label="Global boards overview"
+            onClick={() => onCloseGlobal?.()}
+          >
             <GridOverviewIcon size={15} />
-          </span>
+          </button>
           <span class="gb-header-count">
             {boards.length} {boards.length === 1 ? "board" : "boards"}
           </span>
@@ -494,17 +941,6 @@ export function GlobalBoardsView({
         </div>
 
         <div class="gb-header-actions">
-          {hasOverflowDeck && deckExpanded ? (
-            <button
-              type="button"
-              class="gb-prune-btn gb-collapse-btn"
-              title="Collapse back to 2×2 quad"
-              onClick={() => setDeckExpanded(false)}
-            >
-              <span>Collapse</span>
-              <ChevronIcon size={12} direction="up" />
-            </button>
-          ) : null}
           {emptyCount > 0 ? (
             <button
               type="button"
@@ -536,279 +972,189 @@ export function GlobalBoardsView({
         </div>
       </header>
 
-      <div class="gb-scroll">
-        <div class="gb-grid">
-          {visibleBoards.map((board) => {
-            const isCurrent = board.boardId === currentBoardId;
-            const isRenaming = renamingId === board.boardId;
-            const isConfirming = confirmDeleteId === board.boardId;
-            const isBoardDragging = dragBoardId === board.boardId;
-            const isReorderOver = reorderTargetId === board.boardId && dragBoardId !== null;
-            const isDropOver =
-              dropTargetId === board.boardId && canDropOn(board.boardId, altPressed);
-            const nodes = board.nodes ?? [];
-            const { agy, direct } = groupBoardNodes(nodes);
-            const folder = folderLabel(board.workspaceCwd);
-            const showFolder =
-              folder.length > 0 && folder.toLowerCase() !== board.title.trim().toLowerCase();
+      <div class="gb-stage">
+        {drag && pages.length > 1 && activePage > 0 ? (
+          <div
+            class="gb-edge-sensor is-left"
+            onDragOver={(e) => {
+              e.preventDefault();
+              scheduleEdgeFlip(-1);
+            }}
+            onDragLeave={cancelEdgeFlip}
+          />
+        ) : null}
+        {drag && pages.length > 1 && activePage < pages.length - 1 ? (
+          <div
+            class="gb-edge-sensor is-right"
+            onDragOver={(e) => {
+              e.preventDefault();
+              scheduleEdgeFlip(1);
+            }}
+            onDragLeave={cancelEdgeFlip}
+          />
+        ) : null}
 
-            return (
-              <div
-                key={board.boardId}
-                draggable={!isRenaming && !isConfirming}
-                class={`gb-card${isCurrent ? " is-current" : ""}${isBoardDragging ? " is-board-dragging" : ""}${isReorderOver ? " is-reorder-target" : ""}${isDropOver ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
-                onClick={() => {
-                  if (!isRenaming && !isConfirming) {
-                    onSelectBoard(board.boardId);
+        <div
+          class={`gb-pages-viewport${pages.length > 1 ? " is-paged" : ""}`}
+          ref={viewportRef}
+          onScroll={handleViewportScroll}
+        >
+          {pages.map((slots, pageIdx) => (
+            <section
+              key={`page-${pageIdx}`}
+              class="gb-page"
+              aria-label={`Boards page ${pageIdx + 1}`}
+            >
+              <div class="gb-grid">
+                {slots.map((slot) => {
+                  if (slot.kind === "board") {
+                    return renderBoardCard(slot.board);
                   }
-                }}
-                onDragStart={(e) => handleBoardDragStart(board.boardId, e)}
-                onDragEnd={handleBoardDragEnd}
-                onDragOver={(e) => handleCardDragOver(board.boardId, e)}
-                onDragLeave={(e) => {
-                  const related = e.relatedTarget as Node | null;
-                  if (related && (e.currentTarget as HTMLElement).contains(related)) {
-                    return;
-                  }
-                  if (dropTargetId === board.boardId) setDropTargetId(null);
-                  if (reorderTargetId === board.boardId) setReorderTargetId(null);
-                }}
-                onDrop={(e) => handleCardDrop(board.boardId, e)}
-              >
-                <div class="gb-card-header">
-                  <div class="gb-card-title-wrap">
-                    {isRenaming ? (
-                      <input
-                        ref={renameInputRef}
-                        type="text"
-                        class="gb-rename-input"
-                        value={renameDraft}
-                        aria-label="Rename board"
-                        onClick={(e) => e.stopPropagation()}
-                        onInput={(e) =>
-                          setRenameDraft((e.target as HTMLInputElement).value)
-                        }
-                        onBlur={() => commitRename(board.boardId)}
-                        onKeyDown={(e) => {
-                          if (e.isComposing || e.keyCode === 229) return;
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            commitRename(board.boardId);
-                          } else if (e.key === "Escape") {
-                            e.preventDefault();
-                            setRenamingId(null);
+                  if (slot.kind === "deck") {
+                    const overflowActive = slot.boards.reduce(
+                      (s, b) => s + b.runningCount,
+                      0,
+                    );
+                    return (
+                      <button
+                        key="deck-portal"
+                        type="button"
+                        class="gb-deck-card"
+                        onClick={() => goToPage(1)}
+                        onDragOver={(e) => {
+                          if (!drag) return;
+                          e.preventDefault();
+                          if (deckFlipTimerRef.current === null) {
+                            deckFlipTimerRef.current = window.setTimeout(() => {
+                              deckFlipTimerRef.current = null;
+                              goToPage(1);
+                            }, 450);
                           }
                         }}
-                      />
-                    ) : (
-                      <span class="gb-card-title">{board.title}</span>
-                    )}
-                  </div>
-
-                  {isConfirming ? (
-                    <div
-                      class="board-switcher-confirm"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        class="board-switcher-confirm-no"
-                        onClick={() => setConfirmDeleteId(null)}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        class="board-switcher-confirm-yes"
-                        onClick={() => {
-                          setConfirmDeleteId(null);
-                          onDeleteBoard(board.boardId);
+                        onDragLeave={() => {
+                          if (deckFlipTimerRef.current !== null) {
+                            window.clearTimeout(deckFlipTimerRef.current);
+                            deckFlipTimerRef.current = null;
+                          }
                         }}
+                        aria-label={`Open page 2 with ${slot.boards.length} more boards`}
                       >
-                        Delete
+                        <div class="gb-deck-thumbs">
+                          {slot.boards.slice(0, 4).map((b) => {
+                            const previewNodes = (b.nodes ?? []).slice(0, 4);
+                            return (
+                              <div key={b.boardId} class="gb-deck-thumb">
+                                <div class="gb-deck-thumb-head">
+                                  <span class="gb-deck-thumb-title">{b.title}</span>
+                                  {b.runningCount > 0 ? (
+                                    <span class="pi-led pi-led-sm is-thinking" />
+                                  ) : null}
+                                </div>
+                                <div class="gb-deck-thumb-icons">
+                                  {previewNodes.map((n) => (
+                                    <BrandIcon key={n.nodeId} brand={n.brand} size={13} />
+                                  ))}
+                                  <span class="gb-deck-thumb-count">{b.nodeCount}</span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div class="gb-deck-footer">
+                          <span>
+                            +{slot.boards.length}{" "}
+                            {slot.boards.length === 1 ? "board" : "boards"} →
+                          </span>
+                          {overflowActive > 0 ? (
+                            <span class="ov-count-pill is-active">
+                              <span class="pi-led pi-led-sm is-thinking" />
+                              <span>{overflowActive} active</span>
+                            </span>
+                          ) : null}
+                        </div>
                       </button>
-                    </div>
-                  ) : (
-                    <div
-                      class="gb-card-right-slot"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div class="gb-card-status">
-                        {nodes.length > 0 ? (
-                          <BoardStatusCapsule
-                            items={nodes.map((n) => ({
-                              status: n.status,
-                              activityKind: n.activityKind,
-                            }))}
-                            compact={true}
-                          />
-                        ) : (
-                          <span class="gb-card-empty-badge">Empty</span>
-                        )}
-                      </div>
-                      <div class="gb-card-actions">
-                        <button
-                          type="button"
-                          class="gb-card-act-btn"
-                          title="Rename board"
-                          aria-label={`Rename ${board.title}`}
-                          onClick={() => {
-                            setConfirmDeleteId(null);
-                            setRenameDraft(board.title);
-                            setRenamingId(board.boardId);
-                          }}
-                        >
-                          <PencilIcon size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          class="gb-card-act-btn is-del"
-                          title="Delete board"
-                          aria-label={`Delete ${board.title}`}
-                          onClick={() => {
-                            setRenamingId(null);
-                            setConfirmDeleteId(board.boardId);
-                          }}
-                        >
-                          <TrashIcon size={13} />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {showFolder ? <div class="gb-card-folder">{folder}</div> : null}
-
-                <div class="gb-mini-topo">
-                  {agy.length === 0 && direct.length === 0 ? (
-                    <div class="gb-empty-board">
-                      {drag ? "Drop here" : "No agents yet"}
-                    </div>
-                  ) : (
-                    <>
-                      {agy.length > 0 ? (
-                        <MiniGroup
-                          kind="agy"
-                          boardId={board.boardId}
-                          nodes={agy}
-                          draggingNodeId={drag?.nodeId ?? null}
-                          onOpenNode={onOpenNode}
-                          onStartDrag={handleStartDrag}
-                          onEndDrag={handleEndDrag}
-                        />
-                      ) : null}
-                      {direct.length > 0 ? (
-                        <MiniGroup
-                          kind="direct"
-                          boardId={board.boardId}
-                          nodes={direct}
-                          draggingNodeId={drag?.nodeId ?? null}
-                          onOpenNode={onOpenNode}
-                          onStartDrag={handleStartDrag}
-                          onEndDrag={handleEndDrag}
-                        />
-                      ) : null}
-                    </>
-                  )}
-                </div>
-
-                {isDropOver && drag ? (
-                  <div class={`gb-drop-banner${altPressed ? " is-fork" : ""}`}>
-                    {altPressed
-                      ? `Fork @${drag.handle} here`
-                      : `Move @${drag.handle} here · ⌥ Fork`}
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-
-          {overflowBoards.length > 0 ? (
-            <button
-              type="button"
-              class={`gb-deck-card${deckHovering ? " is-drag-hover" : ""}`}
-              onClick={() => setDeckExpanded(true)}
-              onDragOver={handleDeckDragOver}
-              onDragLeave={handleDeckDragLeave}
-              aria-expanded={false}
-              aria-label={`Expand ${overflowBoards.length} more boards`}
-            >
-              <div class="gb-deck-thumbs">
-                {overflowBoards.slice(0, 4).map((b) => {
-                  const previewNodes = (b.nodes ?? []).slice(0, 4);
+                    );
+                  }
                   return (
-                    <div key={b.boardId} class="gb-deck-thumb">
-                      <div class="gb-deck-thumb-head">
-                        <span class="gb-deck-thumb-title">{b.title}</span>
-                        {b.runningCount > 0 ? (
-                          <span class="pi-led pi-led-sm is-thinking" />
-                        ) : null}
-                      </div>
-                      <div class="gb-deck-thumb-icons">
-                        {previewNodes.map((n) => (
-                          <BrandIcon key={n.nodeId} brand={n.brand} size={12} />
-                        ))}
-                        <span class="gb-deck-thumb-count">{b.nodeCount}</span>
-                      </div>
-                    </div>
+                    <button
+                      key="new-board"
+                      type="button"
+                      class={`gb-new-card${dropTarget?.boardId === "__new__" ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
+                      onClick={onCreateBoard}
+                      onDragOver={(e) => {
+                        if (!drag) return;
+                        e.preventDefault();
+                        if (e.altKey !== altPressed) setAltPressed(e.altKey);
+                        setDropTarget({ boardId: "__new__", parent: null });
+                      }}
+                      onDragLeave={() => {
+                        if (dropTarget?.boardId === "__new__") setDropTarget(null);
+                      }}
+                      onDrop={(e) => executeNodeDrop("__new__", null, e)}
+                    >
+                      <PlusIcon size={20} />
+                      <span>
+                        {dropTarget?.boardId === "__new__" && drag
+                          ? altPressed
+                            ? `Fork @${drag.handle} to new board`
+                            : `Move @${drag.handle} to new board`
+                          : "New board"}
+                      </span>
+                    </button>
                   );
                 })}
               </div>
-              <div class="gb-deck-footer">
-                <span>
-                  {deckHovering
-                    ? "Hold to expand stack…"
-                    : `+${overflowBoards.length} ${overflowBoards.length === 1 ? "board" : "boards"}`}
-                </span>
-                {overflowActiveCount > 0 && !deckHovering ? (
-                  <span class="ov-count-pill is-active">
-                    <span class="pi-led pi-led-sm is-thinking" />
-                    <span>{overflowActiveCount} active</span>
-                  </span>
-                ) : null}
-                <ChevronIcon size={13} direction="down" />
-              </div>
-            </button>
-          ) : null}
-
-          {showInlineNewCard ? (
-            <button
-              type="button"
-              class={`gb-new-card${dropTargetId === "__new__" ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
-              onClick={onCreateBoard}
-              onDragOver={(e) => handleCardDragOver("__new__", e)}
-              onDragLeave={(e) => {
-                const related = e.relatedTarget as Node | null;
-                if (
-                  dropTargetId === "__new__" &&
-                  (!related || !(e.currentTarget as HTMLElement).contains(related))
-                ) {
-                  setDropTargetId(null);
-                }
-              }}
-              onDrop={(e) => handleCardDrop("__new__", e)}
-            >
-              <PlusIcon size={18} />
-              <span>
-                {dropTargetId === "__new__" && drag
-                  ? altPressed
-                    ? `Fork @${drag.handle} to new board`
-                    : `Move @${drag.handle} to new board`
-                  : "New board"}
-              </span>
-            </button>
-          ) : null}
+            </section>
+          ))}
         </div>
       </div>
 
+      {pages.length > 1 ? (
+        <nav class="gb-pager" aria-label="Board pages">
+          <button
+            type="button"
+            class="gb-pager-arrow"
+            disabled={activePage === 0}
+            aria-label="Previous page"
+            onClick={() => goToPage(activePage - 1)}
+          >
+            <ChevronIcon size={13} direction="left" />
+          </button>
+          <div class="gb-pager-dots">
+            {pages.map((_, idx) => (
+              <button
+                key={idx}
+                type="button"
+                class={`gb-pager-dot${idx === activePage ? " is-active" : ""}`}
+                aria-label={`Page ${idx + 1}`}
+                aria-current={idx === activePage ? "page" : undefined}
+                onClick={() => goToPage(idx)}
+              />
+            ))}
+          </div>
+          <button
+            type="button"
+            class="gb-pager-arrow"
+            disabled={activePage >= pages.length - 1}
+            aria-label="Next page"
+            onClick={() => goToPage(activePage + 1)}
+          >
+            <ChevronIcon size={13} direction="right" />
+          </button>
+        </nav>
+      ) : null}
+
       {drag && !showInlineNewCard ? (
         <div
-          class={`gb-new-drop-bar${dropTargetId === "__new__" ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
-          onDragOver={(e) => handleCardDragOver("__new__", e)}
-          onDragLeave={() => {
-            if (dropTargetId === "__new__") setDropTargetId(null);
+          class={`gb-new-drop-bar${dropTarget?.boardId === "__new__" ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDropTarget({ boardId: "__new__", parent: null });
           }}
-          onDrop={(e) => handleCardDrop("__new__", e)}
+          onDragLeave={() => {
+            if (dropTarget?.boardId === "__new__") setDropTarget(null);
+          }}
+          onDrop={(e) => executeNodeDrop("__new__", null, e)}
         >
           <PlusIcon size={15} />
           <span>

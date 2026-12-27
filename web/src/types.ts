@@ -165,6 +165,10 @@ export interface BoardNodePreview {
   mode: ExecMode;
   status: NodeStatus;
   activityKind: string;
+  activitySummary?: string;
+  startedAt?: number | null;
+  contextPct?: number | null;
+  decodeTps?: number | null;
   updatedAt: number;
 }
 
@@ -206,6 +210,11 @@ export interface HistorySessionMeta {
   createdAt: number;
   updatedAt: number;
   fileSize: number;
+  liveStatus?: NodeStatus | null;
+  liveActivityKind?: string | null;
+  boardId?: string | null;
+  boardTitle?: string | null;
+  nodeId?: string | null;
 }
 
 export interface PiSlashCommandEntry {
@@ -648,6 +657,7 @@ export type UiDispatchRequest =
       boardId?: string;
       nodeId: string;
       targetBoardId?: string;
+      targetParent?: "agy" | "direct";
       entryId?: string;
       name?: string;
     }
@@ -709,6 +719,7 @@ export type UiDispatchRequest =
       boardId?: string;
       nodeId: string;
       targetBoardId: string;
+      targetParent?: "agy" | "direct";
     }
   | {
       action: "focus_panel";

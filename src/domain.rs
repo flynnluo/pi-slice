@@ -352,7 +352,7 @@ pub struct BoardSnapshot {
     pub revision: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardNodePreview {
     pub node_id: String,
@@ -364,10 +364,18 @@ pub struct BoardNodePreview {
     pub mode: ExecMode,
     pub status: NodeStatus,
     pub activity_kind: String,
+    #[serde(default)]
+    pub activity_summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decode_tps: Option<f32>,
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardListEntry {
     pub board_id: String,
@@ -413,6 +421,16 @@ pub struct HistorySessionMeta {
     pub created_at: i64,
     pub updated_at: i64,
     pub file_size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_status: Option<NodeStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_activity_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -962,6 +980,8 @@ pub enum UiDispatchRequest {
         #[serde(default)]
         target_board_id: Option<String>,
         #[serde(default)]
+        target_parent: Option<String>,
+        #[serde(default)]
         entry_id: Option<String>,
         #[serde(default)]
         name: Option<String>,
@@ -1016,6 +1036,8 @@ pub enum UiDispatchRequest {
         board_id: Option<String>,
         node_id: String,
         target_board_id: String,
+        #[serde(default)]
+        target_parent: Option<String>,
     },
     FocusPanel {
         #[serde(default)]

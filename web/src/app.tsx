@@ -636,12 +636,18 @@ function App() {
   );
 
   const handleMoveNodeFromGlobal = useCallback(
-    (srcBoardId: string, nodeId: string, targetBoardId: string) => {
+    (
+      srcBoardId: string,
+      nodeId: string,
+      targetBoardId: string,
+      targetParent?: "agy" | "direct",
+    ) => {
       void handleDispatch({
         action: "move_node",
         boardId: srcBoardId,
         nodeId,
         targetBoardId,
+        ...(targetParent ? { targetParent } : {}),
       }).then((res) => {
         if (!res.ok && res.error) {
           showToast("error", res.error);
@@ -654,12 +660,18 @@ function App() {
   );
 
   const handleForkNodeFromGlobal = useCallback(
-    (srcBoardId: string, nodeId: string, targetBoardId: string) => {
+    (
+      srcBoardId: string,
+      nodeId: string,
+      targetBoardId: string,
+      targetParent?: "agy" | "direct",
+    ) => {
       void handleDispatch({
         action: "fork_node",
         boardId: srcBoardId,
         nodeId,
         targetBoardId,
+        ...(targetParent ? { targetParent } : {}),
       }).then((res) => {
         if (!res.ok && res.error) {
           showToast("error", res.error);
@@ -669,6 +681,14 @@ function App() {
       });
     },
     [handleDispatch],
+  );
+
+  const handleJumpToNodeFromHistory = useCallback(
+    (boardId: string, nodeId: string) => {
+      historyOpen.value = false;
+      handleOpenNodeFromGlobal(boardId, nodeId);
+    },
+    [handleOpenNodeFromGlobal],
   );
 
   // React to live FocusNode events dispatched from inline cards
@@ -931,6 +951,7 @@ function App() {
               onDeleteBoard={handleDeleteBoard}
               onPruneEmptyBoards={handlePruneEmptyBoards}
               onOpenHistory={handleOpenHistory}
+              onCloseGlobal={backToOverview}
               onMoveNode={handleMoveNodeFromGlobal}
               onForkNode={handleForkNodeFromGlobal}
             />
@@ -1074,6 +1095,7 @@ function App() {
         onSearch={(q) => void fetchHistory(q)}
         onSelectPreview={handleSelectHistoryPreview}
         onPull={handlePullHistory}
+        onJumpToNode={handleJumpToNodeFromHistory}
         onDeleteSession={handleDeleteHistory}
         renderBrandIcon={renderBrandGlyph}
       />

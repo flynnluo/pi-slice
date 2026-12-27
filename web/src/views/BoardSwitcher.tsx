@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import {
   CheckIcon,
   ChevronIcon,
+  CloseIcon,
   PencilIcon,
   PlusIcon,
   TrashIcon,
@@ -279,27 +280,31 @@ export function BoardSwitcher({
 
                     {!isRenaming ? (
                       isConfirming ? (
-                        <div class="board-switcher-confirm">
+                        <div class="pi-del-confirm-icons">
                           <button
                             type="button"
-                            class="board-switcher-confirm-yes"
+                            class="pi-del-cancel-btn"
+                            title="Cancel"
+                            aria-label="Cancel delete"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteId(null);
+                            }}
+                          >
+                            <CloseIcon size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            class="pi-del-confirm-pill"
+                            title={`Confirm delete "${label}"`}
+                            aria-label={`Confirm delete board ${label}`}
                             onClick={(e) => {
                               e.stopPropagation();
                               setConfirmDeleteId(null);
                               onDeleteBoard?.(entry.boardId);
                             }}
                           >
-                            Delete
-                          </button>
-                          <button
-                            type="button"
-                            class="board-switcher-confirm-no"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setConfirmDeleteId(null);
-                            }}
-                          >
-                            Cancel
+                            Confirm
                           </button>
                         </div>
                       ) : (

@@ -1,7 +1,7 @@
 {
   "name": "pi-slice",
   "displayName": "Pi Slice",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "logo": "assets/logo.svg",
   "description": "Standalone Antigravity multi-provider subagent workbench and native pi (--mode rpc) side-pane CLI with conversation-scoped boards, optional git worktree isolation, peer relay, and zero-spam handoff.",
   "suggestedPrompts": [

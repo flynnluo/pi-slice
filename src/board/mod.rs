@@ -8,11 +8,23 @@ use std::sync::RwLock;
 
 use crate::domain::{
     AgentNodeSummary, BoardEvent, BoardListEntry, BoardNodePreview, BoardSnapshot, LiveActivity,
-    NodeStatus, PeerEdge, WorktreeInfo,
+    NodeStatus, ParentKind, PeerEdge, WorktreeInfo,
 };
 use crate::util;
 
 pub use storage::{normalize_workspace_cwd, pending_board_id};
+
+/// Lightweight cross-board link between a live/mounted node and its archived `.jsonl` session.
+#[derive(Debug, Clone)]
+pub struct LiveSessionAttachment {
+    pub board_id: String,
+    pub board_title: String,
+    pub node_id: String,
+    pub session_id: String,
+    pub session_file: Option<String>,
+    pub status: NodeStatus,
+    pub activity_kind: String,
+}
 
 const MAX_RETAINED_EDGES_PER_BOARD: usize = 64;
 
@@ -174,6 +186,10 @@ impl BoardManager {
                         mode: n.mode,
                         status: n.status,
                         activity_kind: n.activity.kind,
+                        activity_summary: util::truncate_chars(n.activity.summary.trim(), 80),
+                        started_at: n.started_at,
+                        context_pct: n.context_pct,
+                        decode_tps: n.decode_tps,
                         updated_at: n.updated_at,
                     })
                     .collect();
@@ -812,20 +828,60 @@ impl BoardManager {
         matches
     }
 
-    /// Moves a node cleanly from `from_board_id` to `to_board_id` without killing its warm
-    /// subprocess, deduplicating `@handle` against the destination board and clearing edges
-    /// bound to the source board.
+    /// Returns lightweight attachment records for every node across every persisted board
+    /// so History scans can display live status LEDs and jump straight to mounted nodes.
+    pub fn list_live_session_attachments(&self) -> Vec<LiveSessionAttachment> {
+        let guard = self.boards.read().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        for board in guard.values() {
+            for node in &board.nodes {
+                out.push(LiveSessionAttachment {
+                    board_id: board.board_id.clone(),
+                    board_title: board.title.clone(),
+                    node_id: node.node_id.clone(),
+                    session_id: node.session_id.clone(),
+                    session_file: node.session_file.clone(),
+                    status: node.status,
+                    activity_kind: node.activity.kind.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Moves a node cleanly from `from_board_id` to `to_board_id` (or reparents in place
+    /// on the same board when `target_parent` differs) without killing its warm subprocess.
     pub fn move_node(
         &self,
         from_board_id: &str,
         node_id: &str,
         to_board_id: &str,
+        target_parent: Option<ParentKind>,
     ) -> Result<AgentNodeSummary, String> {
+        let mut guard = self.boards.write().unwrap_or_else(|e| e.into_inner());
         if from_board_id == to_board_id {
-            return Err("Node is already on this board".to_string());
+            let Some(new_parent) = target_parent else {
+                return Err("Node is already on this board".to_string());
+            };
+            let board = guard
+                .get_mut(from_board_id)
+                .ok_or_else(|| format!("board not found: {from_board_id}"))?;
+            let Some(node) = board.nodes.iter_mut().find(|n| n.node_id == node_id) else {
+                return Err(format!("node '{node_id}' not found on board '{from_board_id}'"));
+            };
+            if node.parent == new_parent {
+                return Err("Node is already under that hub".to_string());
+            }
+            let now = util::now_ms();
+            node.parent = new_parent;
+            node.updated_at = now;
+            let updated = node.clone();
+            board.revision = board.revision.saturating_add(1);
+            board.updated_at = now;
+            storage::save_board(&self.data_dir, board)?;
+            return Ok(updated);
         }
 
-        let mut guard = self.boards.write().unwrap_or_else(|e| e.into_inner());
         if !guard.contains_key(from_board_id) {
             return Err(format!("source board not found: {from_board_id}"));
         }
@@ -857,6 +913,9 @@ impl BoardManager {
             let unique_handle = make_unique_handle(&node.handle, &existing);
             node.handle = unique_handle;
             node.board_id = to_board_id.to_string();
+            if let Some(tp) = target_parent {
+                node.parent = tp;
+            }
             node.updated_at = now;
             dst.nodes.push(node.clone());
             dst.revision = dst.revision.saturating_add(1);
@@ -1281,10 +1340,20 @@ mod tests {
         mgr.add_node(&src.board_id, n1.clone()).unwrap();
         mgr.add_node(&dst.board_id, n2).unwrap();
 
-        let moved = mgr.move_node(&src.board_id, &n1.node_id, &dst.board_id).unwrap();
+        let moved = mgr
+            .move_node(&src.board_id, &n1.node_id, &dst.board_id, Some(ParentKind::Direct))
+            .unwrap();
         assert_eq!(moved.board_id, dst.board_id);
         assert_eq!(moved.handle, "gemini-2");
+        assert_eq!(moved.parent, ParentKind::Direct);
         assert_eq!(mgr.get_snapshot(&src.board_id).unwrap().nodes.len(), 0);
+        assert_eq!(mgr.get_snapshot(&dst.board_id).unwrap().nodes.len(), 2);
+
+        // Same-board reparenting Direct -> Agy
+        let reparented = mgr
+            .move_node(&dst.board_id, &moved.node_id, &dst.board_id, Some(ParentKind::Agy))
+            .unwrap();
+        assert_eq!(reparented.parent, ParentKind::Agy);
         assert_eq!(mgr.get_snapshot(&dst.board_id).unwrap().nodes.len(), 2);
 
         let _ = fs::remove_dir_all(&data_dir);

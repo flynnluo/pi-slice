@@ -9,6 +9,7 @@ import {
   DirectHubIcon,
   StatusLed,
   brandColorVar,
+  statusOpticColor,
 } from "../icons";
 import {
   beamPulses,
@@ -19,7 +20,7 @@ import {
   isActiveStatus,
   peerEdges,
 } from "../store/board";
-import type { AgentNodeSummary, BeamPulse, PeerEdge } from "../types";
+import type { AgentNodeSummary, BeamPulse, NodeStatus, PeerEdge } from "../types";
 
 export interface RelationshipGraphProps {
   onSelectNode: (nodeId: string) => void;
@@ -95,7 +96,7 @@ interface GraphLayout {
 }
 
 interface HubRhythm {
-  mode: "idle" | "spawning" | "thinking" | "tool" | "streaming";
+  mode: "idle" | "spawning" | "thinking" | "tool" | "streaming" | "compacting";
   activeCount: number;
   streamingCount: number;
   cleanSettledCount: number;
@@ -109,11 +110,11 @@ type HubMilestoneKind = "wake" | "done" | "abort" | "error";
 interface HubMilestone {
   seq: number;
   kind: HubMilestoneKind;
-  color: string;
 }
 
 interface HubMotionState {
   haloOn: boolean;
+  macroMode: "idle" | "thinking" | "streaming";
   driftSeq: number;
   milestone: HubMilestone | null;
 }
@@ -145,6 +146,8 @@ function resolveHubRhythm(hubNodes: AgentNodeSummary[]): HubRhythm {
       mode = "tool";
     } else if (active.some((n) => n.status === "spawning")) {
       mode = active.some((n) => n.status === "running") ? "thinking" : "spawning";
+    } else if (active.every((n) => n.status === "compacting")) {
+      mode = "compacting";
     } else {
       mode = "thinking";
     }
@@ -172,7 +175,6 @@ function resolveHubRhythm(hubNodes: AgentNodeSummary[]): HubRhythm {
 
 function useHubMotion(
   rhythm: HubRhythm,
-  emitColor: string,
   enabled: boolean,
 ): HubMotionState {
   const [macroMode, setMacroMode] = useState<"idle" | "thinking" | "streaming">(
@@ -265,26 +267,21 @@ function useHubMotion(
     if (!prev || !enabled) return;
 
     let kind: HubMilestoneKind | null = null;
-    let color = emitColor;
 
     if (curr.errorCount > prev.errorCount) {
       kind = "error";
-      color = "var(--led-red)";
     } else if (curr.abortedCount > prev.abortedCount) {
       kind = "abort";
-      color = "var(--led-orange)";
     } else if (
       curr.cleanSettledCount > prev.cleanSettledCount ||
       (prev.activeCount > 0 && curr.activeCount === 0)
     ) {
       kind = "done";
-      color = "var(--led-green)";
     } else if (
       (prev.activeCount === 0 && curr.activeCount > 0) ||
       (prev.streamingCount === 0 && curr.streamingCount > 0)
     ) {
       kind = "wake";
-      color = emitColor;
     }
 
     if (!kind) return;
@@ -294,7 +291,7 @@ function useHubMotion(
     lastKindAtRef.current[kind] = nowMs;
 
     seqRef.current += 1;
-    setMilestone({ seq: seqRef.current, kind, color });
+    setMilestone({ seq: seqRef.current, kind });
 
     if (msTimerRef.current !== null) window.clearTimeout(msTimerRef.current);
     msTimerRef.current = window.setTimeout(() => {
@@ -312,7 +309,6 @@ function useHubMotion(
     }
   }, [
     enabled,
-    emitColor,
     rhythm.activeCount,
     rhythm.streamingCount,
     rhythm.cleanSettledCount,
@@ -329,6 +325,7 @@ function useHubMotion(
 
   return {
     haloOn: enabled && (rhythm.activeCount > 0 || closingHold),
+    macroMode,
     driftSeq,
     milestone,
   };
@@ -655,7 +652,11 @@ export function RelationshipGraph({
   const [canvasWidth, setCanvasWidth] = useState(compact ? 290 : 380);
   const [deckExpanded, setDeckExpanded] = useState(false);
   const now = clockNow.value;
-  const [brandTick, setBrandTick] = useState(0);
+  const [nodeMilestones, setNodeMilestones] = useState<
+    Record<string, { seq: number; kind: "done" | "abort" | "error" }>
+  >({});
+  const prevNodeStatusRef = useRef<Map<string, NodeStatus>>(new Map());
+  const nodeMsSeqRef = useRef(0);
 
   const nodes = getAllNodes();
   const edges = peerEdges.value;
@@ -718,34 +719,62 @@ export function RelationshipGraph({
     else agyAllNodes.push(n);
   }
 
+  // Per-node completion / abort / error subtle card edge afterglow
+  useEffect(() => {
+    const prev = prevNodeStatusRef.current;
+    const next = new Map<string, NodeStatus>();
+    const newlyTriggered: Array<{ id: string; kind: "done" | "abort" | "error" }> = [];
+    for (const n of nodes) {
+      next.set(n.nodeId, n.status);
+      const old = prev.get(n.nodeId);
+      if (old && old !== n.status) {
+        const wasActive = isActiveStatus(old);
+        if (n.status === "error") newlyTriggered.push({ id: n.nodeId, kind: "error" });
+        else if (n.status === "aborted") newlyTriggered.push({ id: n.nodeId, kind: "abort" });
+        else if (wasActive && (n.status === "idle" || n.status === "hibernated")) {
+          newlyTriggered.push({ id: n.nodeId, kind: "done" });
+        }
+      }
+    }
+    prevNodeStatusRef.current = next;
+    if (newlyTriggered.length === 0) return;
+
+    const addedSeqs: Array<{ id: string; seq: number }> = [];
+    setNodeMilestones((curr) => {
+      const updated = { ...curr };
+      for (const item of newlyTriggered) {
+        nodeMsSeqRef.current += 1;
+        updated[item.id] = { seq: nodeMsSeqRef.current, kind: item.kind };
+        addedSeqs.push({ id: item.id, seq: nodeMsSeqRef.current });
+      }
+      return updated;
+    });
+
+    const t = window.setTimeout(() => {
+      setNodeMilestones((curr) => {
+        let changed = false;
+        const copy = { ...curr };
+        for (const a of addedSeqs) {
+          if (copy[a.id]?.seq === a.seq) {
+            delete copy[a.id];
+            changed = true;
+          }
+        }
+        return changed ? copy : curr;
+      });
+    }, 2200);
+    return () => window.clearTimeout(t);
+  }, [nodes]);
+
   const agyRhythm = resolveHubRhythm(agyAllNodes);
   const directRhythm = resolveHubRhythm(directAllNodes);
-  const needsBrandCycle =
-    agyRhythm.activeBrands.length >= 2 || directRhythm.activeBrands.length >= 2;
-
-  useEffect(() => {
-    if (collapsed || !needsBrandCycle) return;
-    const t = window.setInterval(() => setBrandTick((v) => v + 1), 6500);
-    return () => window.clearInterval(t);
-  }, [collapsed, needsBrandCycle]);
-
-  const agyEmitColor =
-    agyRhythm.activeBrands.length > 0
-      ? brandColorVar(agyRhythm.activeBrands[brandTick % agyRhythm.activeBrands.length])
-      : "#3186FF";
-  const directEmitColor =
-    directRhythm.activeBrands.length > 0
-      ? brandColorVar(directRhythm.activeBrands[brandTick % directRhythm.activeBrands.length])
-      : "#4D9ABF";
 
   const agyMotion = useHubMotion(
     agyRhythm,
-    agyEmitColor,
     !collapsed && !foldedDomains?.agy,
   );
   const directMotion = useHubMotion(
     directRhythm,
-    directEmitColor,
     !collapsed && !foldedDomains?.direct,
   );
 
@@ -901,21 +930,17 @@ export function RelationshipGraph({
     label: string,
     isAgy: boolean,
     rhythm: HubRhythm,
-    emitColor: string,
     motion: HubMotionState,
   ) => {
     const hubDomain: "agy" | "direct" = isAgy ? "agy" : "direct";
     const isFolded = Boolean(foldedDomains?.[hubDomain]);
     const isActive = rhythm.activeCount > 0;
-    const isStaticError = !isActive && rhythm.errorCount > 0;
     const ms = motion.milestone;
-    const haloColor = ms ? ms.color : emitColor;
     const badgeClasses = [
       "rel-hub-badge",
       motion.haloOn ? "is-halo-on" : "",
+      motion.macroMode === "streaming" && !isFolded ? "is-tempo-streaming" : "",
       isActive && !isFolded ? "is-emitting" : "",
-      isStaticError ? "is-has-error" : "",
-      ms && !isFolded ? `is-ms-${ms.kind}` : "",
       isAgy && agyReceivingBeam ? "is-receiving-beam" : "",
       isFolded ? "is-folded" : "",
       onToggleDomainFold ? "is-interactive" : "",
@@ -961,7 +986,6 @@ export function RelationshipGraph({
             left: `${HUB_X}px`,
             top: `${hub.badgeY}px`,
             width: `${HUB_ZONE_W}px`,
-            "--hub-emit-color": haloColor,
           } as JSX.CSSProperties
         }
         title={
@@ -1046,7 +1070,7 @@ export function RelationshipGraph({
             const isError = node.status === "error";
             const isAborted = node.status === "aborted";
             const isHi = highlightedIds.has(node.nodeId);
-            const color = brandColorVar(node.brand);
+            const color = statusOpticColor(node.status, node.activity.kind);
             const beamMode = resolveBeamMode(node);
 
             return (
@@ -1057,10 +1081,15 @@ export function RelationshipGraph({
               >
                 {active ? (
                   <>
+                    <path d={d} class="graph-beam-glow-track" />
                     <path d={d} class="graph-beam-active-base" />
                     <path d={d} pathLength={100} class="graph-beam-active" />
+                    <path d={d} pathLength={100} class="graph-beam-particle-a" />
                     {beamMode === "is-beam-streaming" ? (
-                      <path d={d} pathLength={100} class="graph-beam-active-secondary" />
+                      <path d={d} pathLength={100} class="graph-beam-particle-b" />
+                    ) : null}
+                    {beamMode === "is-beam-tool" ? (
+                      <path d={d} pathLength={100} class="graph-beam-tool-return" />
                     ) : null}
                   </>
                 ) : isError ? (
@@ -1156,10 +1185,10 @@ export function RelationshipGraph({
         </svg>
 
         {layout.agyHub
-          ? renderHub(layout.agyHub, "AGY", true, agyRhythm, agyEmitColor, agyMotion)
+          ? renderHub(layout.agyHub, "AGY", true, agyRhythm, agyMotion)
           : null}
         {layout.directHub
-          ? renderHub(layout.directHub, "Pi", false, directRhythm, directEmitColor, directMotion)
+          ? renderHub(layout.directHub, "Pi", false, directRhythm, directMotion)
           : null}
 
         {layout.cards.map((pos) => {
@@ -1169,6 +1198,9 @@ export function RelationshipGraph({
           const isAborted = node.status === "aborted";
           const isHi = hovered === node.nodeId;
           const color = brandColorVar(node.brand);
+          const opticColor = statusOpticColor(node.status, node.activity.kind);
+          const beamVars = beamTimingVars(node.nodeId, opticColor);
+          const ms = nodeMilestones[node.nodeId];
           const modeLabel = node.mode === "write" ? "Write" : "Read Only";
           const timeLabel = active
             ? formatDurationCompact((now - (node.startedAt ?? node.createdAt)) / 1000)
@@ -1213,11 +1245,13 @@ export function RelationshipGraph({
               class={`rel-card${pos.isChild ? " is-child" : ""}${active ? " is-active" : ""}${isHi ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}${isError ? " is-error" : ""}${isAborted ? " is-aborted" : ""}`}
               style={
                 {
+                  ...beamVars,
                   left: `${pos.x}px`,
                   top: `${pos.y}px`,
                   width: `${pos.width}px`,
                   height: `${pos.height}px`,
                   "--tile-brand": color,
+                  "--optic-color": opticColor,
                 } as JSX.CSSProperties
               }
               title={`@${node.handle} · ${modelLabel}${thinkingLabel ? `:${thinkingLabel}` : ""} (${node.status})`}
@@ -1231,6 +1265,19 @@ export function RelationshipGraph({
                 }
               }}
             >
+              {active ? (
+                <span class="rel-card-optics" aria-hidden="true">
+                  <span class="rel-card-glass-wash" />
+                  <span class="rel-card-edge-sheen" />
+                </span>
+              ) : null}
+              {ms ? (
+                <span
+                  key={`cms-${ms.seq}`}
+                  class={`rel-card-afterglow is-ms-${ms.kind}`}
+                  aria-hidden="true"
+                />
+              ) : null}
               <BrandIcon
                 brand={node.brand}
                 size={pos.isChild ? 18 : 20}

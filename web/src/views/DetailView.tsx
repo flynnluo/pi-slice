@@ -19,7 +19,6 @@ import {
   ForkIcon,
   PlusIcon,
   StatusLed,
-  StopIcon,
   TrashIcon,
   WorktreeBranchIcon,
 } from "../icons";
@@ -588,33 +587,27 @@ function TimelineItemView({
         )}
       </div>
 
-      {item.role === "assistant" && (
+      {item.role === "assistant" && !item.streaming && (
         <div class="dv-assistant-footer">
-          {item.streaming ? (
-            <span class="dv-streaming-pill">Streaming…</span>
-          ) : (
-            <>
-              <span class="dv-assistant-meta">
-                {shortModelLabel(item.model)}
-                {item.usage && item.usage.total > 0
-                  ? ` · ${formatTokens(item.usage.total)} tok`
-                  : ""}
-                {item.usage && item.usage.cacheRead > 0
-                  ? ` · ${formatTokens(item.usage.cacheRead)} cached`
-                  : ""}
-              </span>
-              {assistantText.length > 0 && (
-                <button
-                  type="button"
-                  class={`dv-reply-copy-btn${copied ? " is-copied" : ""}`}
-                  onClick={handleCopyReply}
-                  title={copied ? "Copied" : "Copy response"}
-                  aria-label="Copy response"
-                >
-                  {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                </button>
-              )}
-            </>
+          <span class="dv-assistant-meta">
+            {shortModelLabel(item.model)}
+            {item.usage && item.usage.total > 0
+              ? ` · ${formatTokens(item.usage.total)} tok`
+              : ""}
+            {item.usage && item.usage.cacheRead > 0
+              ? ` · ${formatTokens(item.usage.cacheRead)} cached`
+              : ""}
+          </span>
+          {assistantText.length > 0 && (
+            <button
+              type="button"
+              class={`dv-reply-copy-btn${copied ? " is-copied" : ""}`}
+              onClick={handleCopyReply}
+              title={copied ? "Copied" : "Copy response"}
+              aria-label="Copy response"
+            >
+              {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+            </button>
           )}
         </div>
       )}
@@ -902,7 +895,7 @@ export function DetailView({
   onBack,
   onSelectNode,
   onBeamToAgy,
-  onAbort,
+  onAbort: _onAbort,
   onDelete,
   onRename,
   onForkNode,
@@ -1005,8 +998,6 @@ export function DetailView({
       </section>
     );
   }
-
-  const running = isActiveStatus(node.status);
 
   const startRename = () => {
     setRenameDraft(node.handle);
@@ -1267,36 +1258,6 @@ export function DetailView({
                 <span>{node.worktree.branch}</span>
               </button>
             )}
-
-            <span class={`dv-metric-chip is-${node.status}`}>
-              <StatusLed
-                status={node.status}
-                activityKind={node.activity.kind}
-                size="sm"
-              />
-              <span>
-                {node.tokenTotal > 0 ? formatTokens(node.tokenTotal) : node.status}
-              </span>
-            </span>
-
-            {node.contextPct != null && (
-              <span
-                class={`dv-metric-item dv-ctx-pill${node.contextPct >= 80 ? " is-high" : ""}`}
-                title={
-                  node.contextPct >= 80
-                    ? "Context usage is high — consider running /compact"
-                    : "Context window usage"
-                }
-              >
-                {Math.round(node.contextPct)}% ctx
-              </span>
-            )}
-
-            {running && node.decodeTps != null && node.decodeTps > 0 && (
-              <span class="dv-metric-item" title="Decode speed">
-                {node.decodeTps.toFixed(0)} tok/s
-              </span>
-            )}
           </div>
 
           <div class="dv-actions">
@@ -1319,18 +1280,6 @@ export function DetailView({
                 <BeamToAgyIcon size={16} />
               )}
             </button>
-
-            {running && (
-              <button
-                type="button"
-                class="dv-icon-btn dv-stop-btn"
-                onClick={() => onAbort(node.nodeId)}
-                aria-label={`Stop @${node.handle}`}
-                title="Stop current turn"
-              >
-                <StopIcon size={14} />
-              </button>
-            )}
 
             {onForkNode ? (() => {
               const otherBoards = boards.filter(

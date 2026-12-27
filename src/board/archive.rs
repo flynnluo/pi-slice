@@ -323,6 +323,11 @@ fn scan_session_meta(path: &Path) -> Option<HistorySessionMeta> {
         created_at,
         updated_at,
         file_size,
+        live_status: None,
+        live_activity_kind: None,
+        board_id: None,
+        board_title: None,
+        node_id: None,
     })
 }
 
@@ -670,6 +675,11 @@ pub fn load_session_timeline(file_path: &Path, max_items: usize) -> Result<Histo
         created_at,
         updated_at,
         file_size,
+        live_status: None,
+        live_activity_kind: None,
+        board_id: None,
+        board_title: None,
+        node_id: None,
     };
 
     Ok(HistoryPreview {

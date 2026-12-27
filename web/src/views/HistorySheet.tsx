@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { BackIcon, CloseIcon, TrashIcon } from "../icons";
+import { BackIcon, CloseIcon, StatusLed, TrashIcon } from "../icons";
+import { isActiveStatus } from "../store/board";
 import type {
   HistoryPreview,
   HistorySessionMeta,
@@ -23,6 +24,7 @@ export interface HistorySheetProps {
   onSearch: (query: string) => void;
   onSelectPreview: (filePath: string) => void;
   onPull: (filePath: string, mode: PullMode) => void;
+  onJumpToNode?: (boardId: string, nodeId: string) => void;
   onDeleteSession?: (filePath: string) => Promise<void> | void;
   renderBrandIcon?: (brand: ProviderBrand, size?: number) => ComponentChildren;
 }
@@ -206,6 +208,7 @@ export function HistorySheet({
   onSearch,
   onSelectPreview,
   onPull,
+  onJumpToNode,
   onDeleteSession,
   renderBrandIcon,
 }: HistorySheetProps) {
@@ -377,94 +380,127 @@ export function HistorySheet({
           const isDeleting = deletingPath === session.filePath;
           const isSelected = selectedPath === session.filePath;
           const snippet = cleanMarkdownSnippet(session.preview);
+          const isMounted = Boolean(session.boardId && session.nodeId);
+          const isLiveRunning =
+            session.liveStatus != null && isActiveStatus(session.liveStatus);
+          const metaParts: string[] = [shortModel(session.model)];
+          metaParts.push(
+            `${session.messageCount} ${session.messageCount === 1 ? "msg" : "msgs"}`,
+          );
+          if (session.cwd) metaParts.push(compactCwd(session.cwd));
+
           return (
             <div
               key={session.filePath}
-              class={`hs-session-card${isSelected ? " is-selected" : ""}`}
+              class={`hs-session-card${isSelected ? " is-selected" : ""}${isConfirming ? " is-confirming" : ""}${isConfirming && isLiveRunning ? " is-confirm-running" : ""}`}
             >
-              {isConfirming ? (
-                <div class="hs-del-confirm-bar">
-                  <span>Delete "{session.title || session.sessionId.slice(0, 8)}"?</span>
-                  <div class="hs-del-confirm-actions">
-                    <button
-                      type="button"
-                      class="hs-btn-ghost-sm"
-                      disabled={isDeleting}
-                      onClick={() => setConfirmDeletePath(null)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      class="hs-btn-danger-sm"
-                      disabled={isDeleting}
-                      onClick={() => void handleConfirmDelete(session.filePath)}
-                    >
-                      {isDeleting ? "Deleting…" : "Delete"}
-                    </button>
+              <button
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                class="hs-session-row"
+                onClick={() => handleOpenPreview(session.filePath)}
+              >
+                <div class="hs-session-top">
+                  <div class="hs-session-brand">
+                    {renderBrandIcon && (
+                      <span class="hs-brand-icon">
+                        {renderBrandIcon(session.brand, 15)}
+                      </span>
+                    )}
+                    <span class="hs-session-title">
+                      {session.title || session.sessionId.slice(0, 8)}
+                    </span>
+                    {session.liveStatus ? (
+                      <StatusLed
+                        status={session.liveStatus}
+                        activityKind={session.liveActivityKind}
+                        size="sm"
+                      />
+                    ) : (
+                      <span
+                        class="hs-archived-dot"
+                        title="Archived (not mounted on any board)"
+                        aria-label="Archived"
+                      />
+                    )}
+                    {isMounted && session.boardTitle ? (
+                      <span class="hs-board-tag" title={`Mounted on ${session.boardTitle}`}>
+                        {session.boardTitle}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div class="hs-card-right-slot" aria-hidden={isConfirming || undefined}>
+                    <span class="hs-session-time">
+                      {formatRelativeTime(session.updatedAt)}
+                    </span>
                   </div>
                 </div>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    class="hs-session-row"
-                    onClick={() => handleOpenPreview(session.filePath)}
-                  >
-                    <div class="hs-session-top">
-                      <div class="hs-session-brand">
-                        {renderBrandIcon && (
-                          <span class="hs-brand-icon">
-                            {renderBrandIcon(session.brand, 14)}
-                          </span>
-                        )}
-                        <span class="hs-session-title">
-                          {session.title || session.sessionId.slice(0, 8)}
-                        </span>
-                      </div>
-                      <div class="hs-session-right">
-                        <span class="hs-session-time">
-                          {formatRelativeTime(session.updatedAt)}
-                        </span>
-                      </div>
+
+                {isConfirming && isLiveRunning ? (
+                  <div class="hs-live-warn-strip" role="alert">
+                    Running on {session.boardTitle || "a board"} — stop &amp; delete?
+                  </div>
+                ) : null}
+
+                <div class="hs-session-meta" title={session.cwd || undefined}>
+                  {metaParts.join(" · ")}
+                </div>
+
+                {snippet ? (
+                  <div class="hs-session-snippet">{snippet}</div>
+                ) : null}
+              </button>
+
+              {onDeleteSession ? (
+                <div
+                  class={`hs-row-action-overlay${isConfirming ? " is-confirming" : ""}`}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {isConfirming ? (
+                    <div class="pi-del-confirm-icons">
+                      <button
+                        type="button"
+                        class="pi-del-cancel-btn"
+                        disabled={isDeleting}
+                        title="Cancel"
+                        aria-label="Cancel delete"
+                        onClick={() => setConfirmDeletePath(null)}
+                      >
+                        <CloseIcon size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        class="pi-del-confirm-pill"
+                        disabled={isDeleting}
+                        title={
+                          isLiveRunning
+                            ? "Stop running agent and delete session"
+                            : "Confirm delete session file"
+                        }
+                        aria-label={`Confirm delete ${session.title}`}
+                        onClick={() => void handleConfirmDelete(session.filePath)}
+                      >
+                        {isDeleting ? "…" : "Confirm"}
+                      </button>
                     </div>
-
-                    {snippet && (
-                      <div class="hs-session-snippet">{snippet}</div>
-                    )}
-
-                    <div class="hs-session-meta">
-                      <span class="hs-meta-pill">{shortModel(session.model)}</span>
-                      <span>
-                        {session.messageCount}{" "}
-                        {session.messageCount === 1 ? "msg" : "msgs"}
-                      </span>
-                      {session.cwd && (
-                        <span class="hs-meta-cwd" title={session.cwd}>
-                          {compactCwd(session.cwd)}
-                        </span>
-                      )}
-                    </div>
-                  </button>
-
-                  {onDeleteSession ? (
+                  ) : (
                     <button
                       type="button"
                       class="hs-row-del-btn"
-                      title="Delete session file"
+                      title={
+                        isLiveRunning
+                          ? "Running — click to confirm stop & delete"
+                          : "Delete session file"
+                      }
                       aria-label={`Delete session ${session.title}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setConfirmDeletePath(session.filePath);
-                      }}
+                      onClick={() => setConfirmDeletePath(session.filePath)}
                     >
-                      <TrashIcon size={16} />
+                      <TrashIcon size={14} />
                     </button>
-                  ) : null}
-                </>
-              )}
+                  )}
+                </div>
+              ) : null}
             </div>
           );
         })
@@ -472,20 +508,37 @@ export function HistorySheet({
     </div>
   );
 
+  const selectedIsMounted = Boolean(
+    selectedMeta?.boardId && selectedMeta?.nodeId && onJumpToNode,
+  );
+
   const footerActions = inPreview && selectedPath ? (
     <div class={`hs-footer${isWide ? " is-wide" : ""}`}>
       <div class="hs-footer-hint">
-        Fork clones safely; Resume opens original.
+        {selectedIsMounted
+          ? `Mounted on ${selectedMeta?.boardTitle || "board"}. Jump or Fork a copy.`
+          : "Fork clones safely; Resume opens original."}
       </div>
       <div class="hs-footer-actions">
-        <button
-          type="button"
-          class="hs-btn hs-btn-secondary"
-          onClick={() => onPull(selectedPath, "adopt")}
-          title="Attach and continue the original .jsonl session directly"
-        >
-          Resume
-        </button>
+        {selectedIsMounted ? (
+          <button
+            type="button"
+            class="hs-btn hs-btn-secondary"
+            onClick={() => onJumpToNode?.(selectedMeta!.boardId!, selectedMeta!.nodeId!)}
+            title={`Jump to live session on ${selectedMeta?.boardTitle || "board"}`}
+          >
+            Jump to Board
+          </button>
+        ) : (
+          <button
+            type="button"
+            class="hs-btn hs-btn-secondary"
+            onClick={() => onPull(selectedPath, "adopt")}
+            title="Attach and continue the original .jsonl session directly"
+          >
+            Resume
+          </button>
+        )}
         <button
           type="button"
           class="hs-btn hs-btn-primary"
@@ -520,32 +573,37 @@ export function HistorySheet({
 
           {onDeleteSession && selectedPath ? (
             confirmDeletePath === selectedPath ? (
-              <div class="hs-del-confirm-actions">
+              <div class="pi-del-confirm-icons">
                 <button
                   type="button"
-                  class="hs-btn-ghost-sm"
+                  class="pi-del-cancel-btn"
                   disabled={deletingPath === selectedPath}
+                  title="Cancel"
+                  aria-label="Cancel delete"
                   onClick={() => setConfirmDeletePath(null)}
                 >
-                  Cancel
+                  <CloseIcon size={13} />
                 </button>
                 <button
                   type="button"
-                  class="hs-btn-danger-sm"
+                  class="pi-del-confirm-pill"
                   disabled={deletingPath === selectedPath}
+                  title="Confirm delete archived session"
+                  aria-label="Confirm delete session"
                   onClick={() => void handleConfirmDelete(selectedPath)}
                 >
-                  {deletingPath === selectedPath ? "Deleting…" : "Confirm Delete"}
+                  {deletingPath === selectedPath ? "…" : "Confirm"}
                 </button>
               </div>
             ) : (
               <button
                 type="button"
-                class="hs-btn-ghost-sm"
+                class="hs-row-del-btn is-preview"
                 title="Delete archived .jsonl session"
+                aria-label="Delete session"
                 onClick={() => setConfirmDeletePath(selectedPath)}
               >
-                Delete
+                <TrashIcon size={14} />
               </button>
             )
           ) : null}
