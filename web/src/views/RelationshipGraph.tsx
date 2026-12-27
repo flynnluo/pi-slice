@@ -34,12 +34,12 @@ export interface RelationshipGraphProps {
 const MAX_COLLAPSED_SLOTS = 4;
 const DECK_ID = "__stacked_deck__";
 
-const HUB_X = 10;
+const HUB_X = 18;
 const HUB_BADGE = 42;
 const HUB_ZONE_W = 54;
 const HUB_CAPTION_H = 0;
-const CURVE_GAP = 32;
-const CARD_X = HUB_X + HUB_ZONE_W + CURVE_GAP; // 96px
+const CURVE_GAP = 28;
+const CARD_X = HUB_X + HUB_ZONE_W + CURVE_GAP; // 100px
 
 const CARD_H = 48;
 const CARD_GAP = 8;
@@ -331,17 +331,37 @@ function useHubMotion(
   };
 }
 
-function beamTimingVars(nodeId: string, color: string): JSX.CSSProperties {
+function beamCycleForMode(beamMode?: string): string {
+  switch (beamMode) {
+    case "is-beam-streaming":
+      return "1.25s";
+    case "is-beam-tool":
+      return "1.35s";
+    case "is-beam-thinking":
+      return "1.70s";
+    case "is-beam-spawning":
+      return "1.85s";
+    default:
+      return "1.60s";
+  }
+}
+
+function beamTimingVars(
+  nodeId: string,
+  color: string,
+  beamMode?: string,
+): JSX.CSSProperties {
   let hash = 2166136261;
   for (let i = 0; i < nodeId.length; i += 1) {
     hash ^= nodeId.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
   const u = Math.abs(hash);
-  const durFactor = 0.82 + (u % 37) / 100;
-  const delaySec = -((u % 24) * 0.1).toFixed(2);
+  const durFactor = 0.9 + (u % 21) / 100;
+  const delaySec = -((u % 15) * 0.1).toFixed(2);
   return {
     "--beam-color": color,
+    "--beam-cycle": beamCycleForMode(beamMode),
     "--beam-dur": `${durFactor.toFixed(2)}`,
     "--beam-delay": `${delaySec}s`,
   } as JSX.CSSProperties;
@@ -972,6 +992,8 @@ export function RelationshipGraph({
             aria-hidden="true"
           />
         ) : null}
+        <span class="rel-hub-core" aria-hidden="true" />
+        <span class="rel-hub-rim" aria-hidden="true" />
         <span class="rel-hub-icon">
           {isAgy ? <AntigravityHubIcon size={24} /> : <DirectHubIcon size={24} />}
         </span>
@@ -1077,7 +1099,7 @@ export function RelationshipGraph({
               <g
                 key={`edge-${node.nodeId}`}
                 class={active ? beamMode : undefined}
-                style={beamTimingVars(node.nodeId, color)}
+                style={beamTimingVars(node.nodeId, color, beamMode)}
               >
                 {active ? (
                   <>
@@ -1199,7 +1221,8 @@ export function RelationshipGraph({
           const isHi = hovered === node.nodeId;
           const color = brandColorVar(node.brand);
           const opticColor = statusOpticColor(node.status, node.activity.kind);
-          const beamVars = beamTimingVars(node.nodeId, opticColor);
+          const beamMode = resolveBeamMode(node);
+          const beamVars = beamTimingVars(node.nodeId, opticColor, beamMode);
           const ms = nodeMilestones[node.nodeId];
           const modeLabel = node.mode === "write" ? "Write" : "Read Only";
           const timeLabel = active
@@ -1216,13 +1239,13 @@ export function RelationshipGraph({
             const hasCtx = node.contextPct != null && Number.isFinite(node.contextPct);
             if (node.activity.kind === "streaming" && hasTps) {
               tailText =
-                pos.width >= 260
+                pos.width >= 255
                   ? `${compactLivePhase(node)} · ${Math.round(node.decodeTps!)} tok/s`
                   : `${Math.round(node.decodeTps!)} tok/s`;
             } else {
               const phase = compactLivePhase(node);
               tailText =
-                hasCtx && pos.width >= 260
+                hasCtx && pos.width >= 255
                   ? `${phase} · ${Math.round(node.contextPct!)}% ctx`
                   : phase;
             }
@@ -1268,7 +1291,8 @@ export function RelationshipGraph({
               {active ? (
                 <span class="rel-card-optics" aria-hidden="true">
                   <span class="rel-card-glass-wash" />
-                  <span class="rel-card-edge-sheen" />
+                  <span class="rel-card-impact-ripple" />
+                  <span class="rel-card-impact-point" />
                 </span>
               ) : null}
               {ms ? (
@@ -1300,12 +1324,14 @@ export function RelationshipGraph({
                   />
                 </div>
                 <div class="rel-card-meta">
-                  <span class="rel-card-model">{modelLabel}</span>
-                  {thinkingLabel ? (
-                    <span class="rel-card-sep">· {thinkingLabel}</span>
-                  ) : null}
+                  <span class="rel-card-meta-left">
+                    <span class="rel-card-model">{modelLabel}</span>
+                    {thinkingLabel ? (
+                      <span class="rel-card-sep">· {thinkingLabel}</span>
+                    ) : null}
+                  </span>
                   {tailText ? (
-                    <span class={`rel-card-tail${tailClass}`}>· {tailText}</span>
+                    <span class={`rel-card-tail${tailClass}`}>{tailText}</span>
                   ) : null}
                 </div>
               </div>

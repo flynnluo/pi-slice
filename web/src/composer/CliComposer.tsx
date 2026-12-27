@@ -502,11 +502,20 @@ function derivePalette(
       (cmd) =>
         cmd.name.startsWith(q) ||
         cmd.aliases.some((al) => al.startsWith(q)) ||
-        cmd.description.toLowerCase().includes(q.slice(1)),
+        cmd.description.toLowerCase().includes(q.slice(1)) ||
+        (cmd.name === "/name" && !activeNode && "board".includes(q.slice(1))),
     ).map((command) => ({
       kind: "command",
       id: `cmd-${command.name}`,
-      command,
+      command:
+        command.name === "/name" && !activeNode
+          ? {
+              ...command,
+              usage: "/name <board title>",
+              argHint: "<board name>",
+              description: "Rename current board",
+            }
+          : command,
     }));
 
     const localItems: PaletteItem[] = piCommands
@@ -1663,13 +1672,57 @@ export function CliComposer({
             }
 
             case "/name": {
+              if (/^board(?:\s+|$)/i.test(rest)) {
+                const title = rest.replace(/^board\s*/i, "").trim();
+                if (!title) {
+                  onNotify?.("warning", "Usage: /name board <title>");
+                  return;
+                }
+                if (!currentBoardId) {
+                  onNotify?.("warning", "No active board to rename");
+                  return;
+                }
+                pushHistory(trimmed);
+                const res = await onDispatch({
+                  action: "rename_board",
+                  boardId: currentBoardId,
+                  title,
+                });
+                if (!res.ok) {
+                  onNotify?.("error", res.error || "Failed to rename board");
+                  return;
+                }
+                onNotify?.("info", res.message || `Renamed board → ${title}`);
+                setText("");
+                return;
+              }
               if (!activeNode) {
-                onNotify?.("warning", "Open a node to rename its handle");
+                const title = rest.trim();
+                if (!title) {
+                  onNotify?.("warning", "Usage: /name <board title>");
+                  return;
+                }
+                if (!currentBoardId) {
+                  onNotify?.("warning", "No active board to rename");
+                  return;
+                }
+                pushHistory(trimmed);
+                const res = await onDispatch({
+                  action: "rename_board",
+                  boardId: currentBoardId,
+                  title,
+                });
+                if (!res.ok) {
+                  onNotify?.("error", res.error || "Failed to rename board");
+                  return;
+                }
+                onNotify?.("info", res.message || `Renamed board → ${title}`);
+                setText("");
                 return;
               }
               const handle = rest.replace(/^@+/, "").trim();
               if (!handle) {
-                onNotify?.("warning", "Usage: /name <handle>");
+                onNotify?.("warning", "Usage: /name <handle> or /name board <title>");
                 return;
               }
               pushHistory(trimmed);
@@ -1682,6 +1735,7 @@ export function CliComposer({
                 onNotify?.("error", res.error || "Failed to rename node");
                 return;
               }
+              onNotify?.("info", res.message || `Renamed node → @${handle}`);
               setText("");
               return;
             }

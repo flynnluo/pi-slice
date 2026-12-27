@@ -48,6 +48,7 @@ export interface ToastMessage {
   id: number;
   level: NoticeLevel;
   message: string;
+  exiting?: boolean;
 }
 
 export interface EventLoopOptions {
@@ -101,8 +102,15 @@ const nodeSignals = new Map<string, Signal<AgentNodeSummary | null>>();
 const pulseTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const beamConfirmTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+const TOAST_EXIT_MS = 180;
+const TOAST_RESUME_MIN_MS = 1200;
+
 let toastSeq = 0;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let toastExitTimer: ReturnType<typeof setTimeout> | null = null;
+let toastDeadlineAt = 0;
+let toastRemainingMs = 0;
+let toastPaused = false;
 let clockTimer: ReturnType<typeof setTimeout> | null = null;
 let clockRunning = false;
 let localPulseSeq = 0;
@@ -225,6 +233,54 @@ export function findNodeByHandle(handle: string): AgentNodeSummary | null {
 // UI State & Feedback Helpers
 // ============================================================================
 
+function clearToastTimers(): void {
+  if (toastTimer !== null) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  if (toastExitTimer !== null) {
+    clearTimeout(toastExitTimer);
+    toastExitTimer = null;
+  }
+}
+
+function startToastExit(id: number): void {
+  if (toastTimer !== null) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  if (toastExitTimer !== null) {
+    clearTimeout(toastExitTimer);
+    toastExitTimer = null;
+  }
+  const cur = toastMessage.peek();
+  if (!cur || cur.id !== id) return;
+  toastPaused = false;
+  toastDeadlineAt = 0;
+  toastRemainingMs = 0;
+  toastMessage.value = { ...cur, exiting: true };
+  toastExitTimer = setTimeout(() => {
+    if (toastMessage.peek()?.id === id) {
+      toastMessage.value = null;
+    }
+    toastExitTimer = null;
+  }, TOAST_EXIT_MS);
+}
+
+function scheduleToastHide(id: number, delayMs: number): void {
+  if (toastTimer !== null) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  toastPaused = false;
+  toastRemainingMs = delayMs;
+  toastDeadlineAt = Date.now() + delayMs;
+  toastTimer = setTimeout(() => {
+    toastTimer = null;
+    startToastExit(id);
+  }, delayMs);
+}
+
 export function showToast(
   level: NoticeLevel,
   message: string,
@@ -232,28 +288,36 @@ export function showToast(
 ): void {
   const trimmed = message.trim();
   if (!trimmed) return;
-  if (toastTimer !== null) {
-    clearTimeout(toastTimer);
-    toastTimer = null;
-  }
+  clearToastTimers();
+  toastPaused = false;
+  toastDeadlineAt = 0;
+  toastRemainingMs = durationMs;
   const id = ++toastSeq;
-  toastMessage.value = { id, level, message: trimmed };
+  toastMessage.value = { id, level, message: trimmed, exiting: false };
   if (durationMs > 0) {
-    toastTimer = setTimeout(() => {
-      if (toastMessage.peek()?.id === id) {
-        toastMessage.value = null;
-      }
-      toastTimer = null;
-    }, durationMs);
+    scheduleToastHide(id, durationMs);
   }
 }
 
+export function pauseToastTimer(): void {
+  const cur = toastMessage.peek();
+  if (!cur || cur.exiting || toastPaused || toastTimer === null) return;
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  toastRemainingMs = Math.max(0, toastDeadlineAt - Date.now());
+  toastPaused = true;
+}
+
+export function resumeToastTimer(): void {
+  const cur = toastMessage.peek();
+  if (!cur || cur.exiting || !toastPaused) return;
+  scheduleToastHide(cur.id, Math.max(toastRemainingMs, TOAST_RESUME_MIN_MS));
+}
+
 export function dismissToast(): void {
-  if (toastTimer !== null) {
-    clearTimeout(toastTimer);
-    toastTimer = null;
-  }
-  toastMessage.value = null;
+  const cur = toastMessage.peek();
+  if (!cur) return;
+  startToastExit(cur.id);
 }
 
 export function openGlobalView(): void {

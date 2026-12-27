@@ -45,10 +45,12 @@ import {
   modelsCatalog,
   openGlobalView,
   openNodeDetail,
+  pauseToastTimer,
   pendingAutoFollowBoard,
   pendingFocusEvent,
   piCommands,
   removeNodeSummary,
+  resumeToastTimer,
   scopedModels,
   selectedNodeId,
   showToast,
@@ -1102,12 +1104,16 @@ function App() {
 
       {toast ? (
         <div
-          class={`pi-toast is-${toast.level}`}
+          key={toast.id}
+          class={`pi-toast is-${toast.level}${toast.exiting ? " is-exiting" : ""}`}
           role="status"
           aria-live="polite"
+          onMouseEnter={pauseToastTimer}
+          onMouseLeave={resumeToastTimer}
           onClick={dismissToast}
         >
-          <span>{toast.message}</span>
+          <span class="pi-toast-dot" aria-hidden="true" />
+          <span class="pi-toast-text">{toast.message}</span>
         </div>
       ) : null}
     </div>
