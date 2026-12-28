@@ -61,15 +61,15 @@ type PageSlot =
   | { kind: "new" };
 
 const BOARD_ORDER_KEY = "pi-slice-board-order";
-const MINI_HUB_SIZE = 34;
+const MINI_HUB_SIZE = 32;
 const MINI_HUB_X = 8;
-const MINI_HUB_Y = 8;
-const MINI_TRUNK_X = MINI_HUB_X + MINI_HUB_SIZE / 2; // 25px
+const MINI_HUB_Y = 4;
+const MINI_TRUNK_X = MINI_HUB_X + MINI_HUB_SIZE / 2; // 24px
 const MINI_ROW_H = 54;
-const MINI_ROW_GAP = 10;
+const MINI_ROW_GAP = 7;
 const MINI_PILL_X = 42;
 const MINI_CHILD_INDENT = 16;
-const MINI_LIST_TOP = MINI_HUB_Y + MINI_HUB_SIZE + 12; // 54px
+const MINI_LIST_TOP = MINI_HUB_Y + MINI_HUB_SIZE + 8; // 44px
 const MAX_GLOBAL_NODES_PER_BOARD = 4;
 
 interface GroupedMiniNode {

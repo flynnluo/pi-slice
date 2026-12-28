@@ -1095,6 +1095,198 @@ export function ForkIcon({ size = 16, className }: IconProps): JSX.Element {
 }
 
 // ============================================================================
+// Semantic Tool & Navigation Icons (Lucide-spec 24×24, stroke 1.75)
+// ============================================================================
+
+export function FileReadIcon({ size = 13, className }: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      class={className}
+      aria-hidden="true"
+    >
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+      <polyline points="14 2 14 8 20 8" />
+      <line x1="8" y1="13" x2="16" y2="13" />
+      <line x1="8" y1="17" x2="13" y2="17" />
+    </svg>
+  );
+}
+
+export function SearchIcon({ size = 13, className }: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      class={className}
+      aria-hidden="true"
+    >
+      <circle cx="11" cy="11" r="7" />
+      <line x1="20" y1="20" x2="16" y2="16" />
+    </svg>
+  );
+}
+
+export function FolderFindIcon({ size = 13, className }: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      class={className}
+      aria-hidden="true"
+    >
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+    </svg>
+  );
+}
+
+export function FileEditIcon({ size = 13, className }: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      class={className}
+      aria-hidden="true"
+    >
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" />
+      <path d="M18.4 3.6a2 2 0 0 1 2.8 2.8L13 14.6l-3.5 1 1-3.5Z" />
+    </svg>
+  );
+}
+
+export function TerminalIcon({ size = 13, className }: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      class={className}
+      aria-hidden="true"
+    >
+      <polyline points="4 17 10 11 4 5" />
+      <line x1="12" y1="19" x2="20" y2="19" />
+    </svg>
+  );
+}
+
+export function WrenchIcon({ size = 13, className }: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      class={className}
+      aria-hidden="true"
+    >
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" />
+    </svg>
+  );
+}
+
+export function ThoughtIcon({ size = 13, className }: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      class={className}
+      aria-hidden="true"
+    >
+      <path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3Z" />
+      <path d="M19 15l.7 1.8L21.5 17.5l-1.8.7L19 20l-.7-1.8-1.8-.7 1.8-.7L19 15Z" />
+    </svg>
+  );
+}
+
+export function ArrowDownIcon({ size = 13, className }: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.9"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      class={className}
+      aria-hidden="true"
+    >
+      <line x1="12" y1="5" x2="12" y2="19" />
+      <polyline points="6 13 12 19 18 13" />
+    </svg>
+  );
+}
+
+export function ToolGlyph({
+  toolName,
+  size = 13,
+  className,
+}: {
+  toolName: string;
+  size?: number;
+  className?: string;
+}): JSX.Element {
+  const k = toolName.trim().toLowerCase();
+  if (k === "read" || k === "cat" || k === "head" || k === "tail" || k === "read_file") {
+    return <FileReadIcon size={size} className={className} />;
+  }
+  if (k === "grep" || k === "rg" || k === "search") {
+    return <SearchIcon size={size} className={className} />;
+  }
+  if (k === "find" || k === "glob" || k === "fd" || k === "ls" || k === "list") {
+    return <FolderFindIcon size={size} className={className} />;
+  }
+  if (k === "edit" || k === "write" || k === "patch" || k === "apply_patch" || k === "edit_file" || k === "write_file") {
+    return <FileEditIcon size={size} className={className} />;
+  }
+  if (k === "bash" || k === "shell" || k === "exec" || k === "powershell" || k === "sh" || k === "zsh") {
+    return <TerminalIcon size={size} className={className} />;
+  }
+  return <WrenchIcon size={size} className={className} />;
+}
+
+// ============================================================================
 // Cloud / Router / Inference Platform Icons (for /login & /logout)
 // ============================================================================
 

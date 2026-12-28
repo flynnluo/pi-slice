@@ -35,11 +35,11 @@ const HUB_BADGE = 36;
 const HUB_ZONE_W = 36;
 const HUB_CAPTION_H = 0;
 
-const CARD_H = 48;
+const CARD_H = 52;
 const CARD_GAP = 8;
 const DECK_H = 38;
 const CHILD_INDENT = 22;
-const CHILD_H = 44;
+const CHILD_H = 48;
 const CHILD_GAP = 6;
 const TREE_GAP_Y = 24;
 const TOP_PAD = 10;
@@ -641,13 +641,13 @@ function computeGraphLayout(
   let curveGap: number;
   let cardW: number;
   if (usableW >= 500) {
-    curveGap = Math.min(84, Math.max(68, Math.round(usableW * 0.125)));
-    cardW = Math.min(305, Math.max(275, Math.round(usableW * 0.50)));
+    curveGap = Math.min(76, Math.max(56, Math.round(usableW * 0.115)));
+    cardW = Math.min(332, Math.max(296, Math.round(usableW * 0.58)));
   } else if (usableW >= 360) {
-    curveGap = Math.min(56, Math.max(48, Math.round(usableW * 0.125)));
-    cardW = Math.min(275, Math.max(248, usableW - HUB_ZONE_W - curveGap - 28));
+    curveGap = Math.min(48, Math.max(38, Math.round(usableW * 0.105)));
+    cardW = Math.min(312, Math.max(276, usableW - HUB_ZONE_W - curveGap - 24));
   } else {
-    curveGap = Math.max(30, Math.round(usableW * 0.10));
+    curveGap = Math.max(28, Math.round(usableW * 0.095));
     cardW = Math.max(176, usableW - HUB_ZONE_W - curveGap - 16);
   }
   if (HUB_ZONE_W + curveGap + cardW > usableW - 12) {

@@ -235,12 +235,12 @@
 .card-pill {
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  padding: 0 6px;
+  height: 21px;
+  padding: 0 7px;
   border-radius: 5px;
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   font-weight: 600;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.005em;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -262,10 +262,10 @@
 
 .card-pill-mode {
   font-family: var(--font-ui);
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   font-weight: 500;
-  letter-spacing: 0.01em;
-  padding: 2px 5.5px;
+  letter-spacing: 0.005em;
+  padding: 0 7px;
   background: var(--bg-tertiary);
   color: var(--text-secondary);
 }
@@ -296,7 +296,7 @@
 }
 
 .card-timer {
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
   white-space: nowrap;
@@ -329,26 +329,28 @@
 
 .card-actions.is-active-only,
 .card-actions.is-beamed-pin,
-.card-actions.is-menu-open {
+.card-actions.is-menu-open,
+.card-actions.is-confirming {
   opacity: 1;
   pointer-events: auto;
 }
 
-.subagent-card:not(:hover):not(:focus-within) .card-actions.is-active-only:not(.is-menu-open) > *:not(.card-stop-btn) {
+.subagent-card:not(:hover):not(:focus-within) .card-actions.is-active-only:not(.is-menu-open):not(.is-confirming) > *:not(.card-stop-btn) {
   display: none;
 }
 
-.subagent-card:not(:hover):not(:focus-within) .card-actions.is-active-only.is-beamed-pin:not(.is-menu-open) > .card-beam-btn {
+.subagent-card:not(:hover):not(:focus-within) .card-actions.is-active-only.is-beamed-pin:not(.is-menu-open):not(.is-confirming) > .card-beam-btn {
   display: inline-flex;
 }
 
-.subagent-card:not(:hover):not(:focus-within) .card-actions.is-beamed-pin:not(.is-active-only):not(.is-menu-open) > *:not(.card-beam-btn) {
+.subagent-card:not(:hover):not(:focus-within) .card-actions.is-beamed-pin:not(.is-active-only):not(.is-menu-open):not(.is-confirming) > *:not(.card-beam-btn) {
   display: none;
 }
 
 .subagent-card:hover .card-actions,
 .subagent-card:focus-within .card-actions,
-.card-actions.is-menu-open {
+.card-actions.is-menu-open,
+.card-actions.is-confirming {
   opacity: 1;
   pointer-events: auto;
   padding-left: 16px;
@@ -357,8 +359,14 @@
 
 .subagent-card:hover .card-actions > *,
 .subagent-card:focus-within .card-actions > *,
-.card-actions.is-menu-open > * {
+.card-actions.is-menu-open > *,
+.card-actions.is-confirming > * {
   display: inline-flex;
+}
+
+.card-delete-wrap {
+  display: inline-flex;
+  align-items: center;
 }
 
 .card-action-btn {
@@ -414,7 +422,7 @@
   gap: 5px;
   min-width: 0;
   padding-left: 24px;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   color: var(--text-tertiary);
   white-space: nowrap;
   overflow: hidden;
@@ -422,12 +430,12 @@
 
 .card-model {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: var(--fs-sm);
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 190px;
+  max-width: 210px;
 }
 
 .card-meta-dot {
@@ -437,7 +445,7 @@
 
 .card-thinking-tag {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: var(--fs-sm);
   color: var(--text-tertiary);
   flex-shrink: 0;
 }
@@ -446,15 +454,15 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 18px;
-  padding: 0 6px;
+  height: 20px;
+  padding: 0 7px;
   border: 1px solid var(--border-secondary);
   border-radius: 5px;
   background: var(--bg-primary);
   color: var(--text-secondary);
   font-family: var(--font-code);
-  font-size: 10px;
-  max-width: 120px;
+  font-size: var(--fs-xs);
+  max-width: 128px;
   flex-shrink: 1;
 }
 
@@ -479,7 +487,7 @@
 
 .card-meta-metric {
   font-family: var(--font-code);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
   flex-shrink: 0;
@@ -508,30 +516,18 @@
 .card-ticker-text {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  animation: pi-ticker-slide 140ms var(--ease-spring) both;
-}
-
-@keyframes pi-ticker-slide {
-  from {
-    opacity: 0;
-    transform: translateY(3px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 .card-brief {
   margin: 0;
   padding-left: 24px;
-  font-size: 12.5px;
-  line-height: 1.48;
+  font-size: var(--fs-ui);
+  line-height: 1.5;
   color: var(--text-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -542,15 +538,15 @@
 
 .card-brief.is-single {
   -webkit-line-clamp: 1;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   color: var(--text-tertiary);
 }
 
 .card-conclusion {
   margin: 0;
   padding-left: 24px;
-  font-size: 12.5px;
-  line-height: 1.48;
+  font-size: var(--fs-ui);
+  line-height: 1.5;
   color: var(--text-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -565,8 +561,8 @@
   border-radius: 7px;
   background: var(--bg-danger);
   color: var(--text-danger);
-  font-size: 11.5px;
-  line-height: 1.4;
+  font-size: var(--fs-sm);
+  line-height: 1.42;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -574,7 +570,7 @@
 
 .card-aborted-line {
   padding-left: 24px;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   color: var(--text-warning);
 }
 
@@ -592,15 +588,15 @@
 .card-file-pill {
   display: inline-flex;
   align-items: center;
-  max-width: 180px;
-  height: 20px;
-  padding: 0 6px;
+  max-width: 186px;
+  height: 22px;
+  padding: 0 7px;
   border-radius: 5px;
   border: 1px solid var(--border-secondary);
   background: var(--bg-primary);
   color: var(--text-secondary);
   font-family: var(--font-code);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -615,26 +611,26 @@
 }
 
 .card-file-more {
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   color: var(--text-tertiary);
 }
 
 .card-diff-stat {
   margin-left: auto;
-  max-width: 180px;
+  max-width: 186px;
   overflow: hidden;
   text-overflow: ellipsis;
   font-family: var(--font-code);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   color: var(--text-tertiary);
   white-space: nowrap;
 }
 
 .card-intervention-pill {
-  padding: 1px 6px;
+  padding: 2px 7px;
   border-radius: var(--radius-pill);
   background: var(--bg-warning);
   color: var(--text-warning);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   font-weight: 500;
 }

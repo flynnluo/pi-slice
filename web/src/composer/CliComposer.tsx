@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { CloseIcon, ComposerStopIcon, ProviderIcon, SendArrowIcon } from "../icons";
-import { authState } from "../store/board";
+import { authState, clockNow } from "../store/board";
 import type {
   AgentNodeSummary,
   AgentRole,
@@ -115,6 +115,22 @@ function formatNumber(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return String(n);
+}
+
+function formatElapsedShort(startedAt: number | null, now: number): string {
+  if (!startedAt) return "0s";
+  const sec = Math.max(0, Math.floor((now - startedAt) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  if (min < 60) return rem > 0 ? `${min}m ${rem}s` : `${min}m`;
+  const hr = Math.floor(min / 60);
+  return `${hr}h ${min % 60}m`;
+}
+
+/** Isolated 1s clock subscriber so elapsed ticks never re-render CliComposer. */
+function DetailElapsedTime({ startedAt }: { startedAt: number | null }) {
+  return <span class="cli-status-elapsed">{formatElapsedShort(startedAt, clockNow.value)}</span>;
 }
 
 function formatDetailPhase(node: AgentNodeSummary): { label: string; tone: string } {
@@ -2842,9 +2858,18 @@ export function CliComposer({
         const ctxPct = hasCtx ? Math.round(activeNode.contextPct!) : 0;
         return (
           <div class="cli-detail-status-strip" aria-live="polite">
-            <span class={`cli-status-phase is-${phase.tone}`}>{phase.label}</span>
-            {(hasTokens || hasCtx || hasTps) && (
+            <span class={`cli-status-phase is-${phase.tone}`}>
+              {isLive && <span class={`cli-status-dot is-${phase.tone}`} aria-hidden="true" />}
+              <span>{phase.label}</span>
+            </span>
+            {(isLive || hasTokens || hasCtx || hasTps) && (
               <span class="cli-status-metrics">
+                {isLive && (
+                  <DetailElapsedTime startedAt={activeNode.startedAt ?? activeNode.createdAt} />
+                )}
+                {isLive && (hasTokens || hasCtx || hasTps) && (
+                  <span aria-hidden="true">·</span>
+                )}
                 {hasTokens && <span>{formatNumber(activeNode.tokenTotal)} tok</span>}
                 {hasTokens && (hasCtx || hasTps) && (
                   <span aria-hidden="true">·</span>

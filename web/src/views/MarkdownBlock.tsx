@@ -1,4 +1,5 @@
 import { useMemo } from "preact/hooks";
+import { highlightCode } from "./highlight";
 
 export interface MarkdownBlockProps {
   text: string;
@@ -313,7 +314,7 @@ function renderCodeBlock(code: string, lang: string, unclosed: boolean): string 
     `<button type="button" class="code-copy-btn" data-code="${escapeAttr(code)}" title="Copy code">Copy</button>` +
     `</div>` +
     `</div>` +
-    `<pre class="md-code-pre"><code>${escapeHtml(code)}</code></pre>` +
+    `<pre class="md-code-pre"><code>${highlightCode(code, displayLang)}</code></pre>` +
     `</div>`
   );
 }

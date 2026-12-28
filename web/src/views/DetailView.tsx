@@ -11,14 +11,19 @@ import type {
   TimelineItem,
 } from "../types";
 import {
+  ArrowDownIcon,
   BackIcon,
   BeamToAgyIcon,
   CheckIcon,
   ChevronIcon,
+  CloseIcon,
   CopyIcon,
   ForkIcon,
   PlusIcon,
+  SearchIcon,
   StatusLed,
+  ThoughtIcon,
+  ToolGlyph,
   TrashIcon,
   WorktreeBranchIcon,
 } from "../icons";
@@ -49,10 +54,6 @@ export interface DetailViewProps {
 }
 
 type ToolCallBlock = Extract<TimelineBlock, { type: "tool_call" }>;
-
-type BlockRun =
-  | { kind: "single"; block: TimelineBlock; index: number }
-  | { kind: "tool_group"; tools: Array<{ block: ToolCallBlock; index: number }> };
 
 const copyResetTimers = new WeakMap<HTMLElement, number>();
 
@@ -133,28 +134,6 @@ function formatJsonPretty(value: unknown): string {
   }
 }
 
-function groupTimelineBlocks(blocks: TimelineBlock[]): BlockRun[] {
-  const runs: BlockRun[] = [];
-  let i = 0;
-  while (i < blocks.length) {
-    const cur = blocks[i];
-    if (cur.type === "tool_call") {
-      const tools: Array<{ block: ToolCallBlock; index: number }> = [];
-      while (i < blocks.length) {
-        const candidate = blocks[i];
-        if (candidate.type !== "tool_call") break;
-        tools.push({ block: candidate, index: i });
-        i++;
-      }
-      runs.push({ kind: "tool_group", tools });
-    } else {
-      runs.push({ kind: "single", block: cur, index: i });
-      i++;
-    }
-  }
-  return runs;
-}
-
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
@@ -185,6 +164,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 
 const READONLY_SEARCH_TOOLS = new Set([
   "read",
+  "read_file",
   "grep",
   "find",
   "ls",
@@ -200,6 +180,46 @@ const READONLY_SEARCH_TOOLS = new Set([
 
 function isReadonlySearchTool(toolName: string): boolean {
   return READONLY_SEARCH_TOOLS.has(toolName.trim().toLowerCase());
+}
+
+function isReadonlyExplorationTool(block: ToolCallBlock): boolean {
+  return (
+    isReadonlySearchTool(block.toolName) &&
+    !block.isError &&
+    !hasToolDiff(block)
+  );
+}
+
+function SmoothCollapse({
+  open,
+  children,
+  className,
+}: {
+  open: boolean;
+  children: ComponentChildren;
+  className?: string;
+}) {
+  const [mounted, setMounted] = useState(open);
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setMounted(false), 190);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
+  return (
+    <div
+      class={`dv-collapse${open ? " is-open" : ""}${className ? ` ${className}` : ""}`}
+      aria-hidden={!open}
+    >
+      <div class="dv-collapse-inner">
+        {mounted || open ? children : null}
+      </div>
+    </div>
+  );
 }
 
 function formatRelativeToolPath(
@@ -221,132 +241,13 @@ function formatRelativeToolPath(
   return { dir: rel.slice(0, slash + 1), base: rel.slice(slash + 1) };
 }
 
-function formatBurstSummary(tools: Array<{ block: ToolCallBlock; index: number }>): string {
-  const counts = new Map<string, number>();
-  let totalMs = 0;
-  for (const { block } of tools) {
-    const k = block.toolName.trim().toLowerCase();
-    counts.set(k, (counts.get(k) ?? 0) + 1);
-    if (block.durationMs != null && block.durationMs > 0) {
-      totalMs += block.durationMs;
-    }
+function shortTargetLabel(raw: string, cwd: string): string {
+  const rel = formatRelativeToolPath(raw, cwd);
+  if (rel) {
+    return rel.base || rel.dir;
   }
-  const dur = totalMs > 0 ? ` · ${formatDuration(totalMs)}` : "";
-  if (counts.size === 1) {
-    const [[name, count]] = Array.from(counts.entries());
-    const label =
-      name === "read"
-        ? `Read ${count} files`
-        : name === "grep" || name === "rg"
-          ? `Searched ${count} times`
-          : name === "find" || name === "glob" || name === "fd"
-            ? `Found ${count} paths`
-            : `${name} ×${count}`;
-    return `${label}${dur}`;
-  }
-  const parts = Array.from(counts.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 3)
-    .map(([k, v]) => `${v} ${k}`)
-    .join(", ");
-  return `Explored ${tools.length} steps (${parts})${dur}`;
-}
-
-type ToolSegment =
-  | { kind: "single"; block: ToolCallBlock; index: number }
-  | { kind: "burst"; tools: Array<{ block: ToolCallBlock; index: number }> };
-
-function splitToolSegments(tools: Array<{ block: ToolCallBlock; index: number }>): ToolSegment[] {
-  const out: ToolSegment[] = [];
-  let i = 0;
-  while (i < tools.length) {
-    const entry = tools[i];
-    const hasDiff = Boolean(
-      entry.block.diff &&
-        (entry.block.diff.unified ||
-          entry.block.diff.before != null ||
-          entry.block.diff.after != null),
-    );
-    const collapsible =
-      isReadonlySearchTool(entry.block.toolName) &&
-      entry.block.status !== "running" &&
-      !entry.block.isError &&
-      !hasDiff;
-    if (!collapsible) {
-      out.push({ kind: "single", ...entry });
-      i += 1;
-      continue;
-    }
-    let j = i;
-    while (j < tools.length) {
-      const cand = tools[j];
-      const candDiff = Boolean(
-        cand.block.diff &&
-          (cand.block.diff.unified ||
-            cand.block.diff.before != null ||
-            cand.block.diff.after != null),
-      );
-      if (
-        !isReadonlySearchTool(cand.block.toolName) ||
-        cand.block.status === "running" ||
-        cand.block.isError ||
-        candDiff
-      ) {
-        break;
-      }
-      j += 1;
-    }
-    if (j - i >= 3) {
-      out.push({ kind: "burst", tools: tools.slice(i, j) });
-    } else {
-      for (let k = i; k < j; k += 1) {
-        out.push({ kind: "single", ...tools[k] });
-      }
-    }
-    i = j;
-  }
-  return out;
-}
-
-function ToolBurstRow({
-  tools,
-  cwd,
-  onOpenFile,
-}: {
-  tools: Array<{ block: ToolCallBlock; index: number }>;
-  cwd: string;
-  onOpenFile: (fileRef: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div class={`dv-tool-burst${open ? " is-open" : ""}`}>
-      <button
-        type="button"
-        class="dv-tool-burst-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        <span class="dv-tool-dot is-done" aria-hidden="true" />
-        <span class="dv-tool-burst-label">{formatBurstSummary(tools)}</span>
-        <span class="dv-tool-spacer" />
-        <span class="dv-tool-chevron" aria-hidden="true">
-          {open ? "▾" : "▸"}
-        </span>
-      </button>
-      {open ? (
-        <div class="dv-tool-burst-body">
-          {tools.map(({ block, index }) => (
-            <ToolCallCard
-              key={block.toolCallId || `tc-${index}`}
-              block={block}
-              cwd={cwd}
-              onOpenFile={onOpenFile}
-            />
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
+  const trimmed = raw.trim().replace(/\s+/g, " ");
+  return trimmed.length > 36 ? `${trimmed.slice(0, 35)}…` : trimmed;
 }
 
 const SEARCH_TOOLS = new Set(["grep", "rg", "search", "find", "glob", "fd"]);
@@ -407,103 +308,278 @@ function hasToolDiff(block: ToolCallBlock): boolean {
   );
 }
 
-function isPureExplorationItem(item: TimelineItem): boolean {
-  if (
-    item.role !== "assistant" ||
-    item.streaming ||
-    item.errorMessage ||
-    item.blocks.length === 0
-  ) {
-    return false;
-  }
-  return item.blocks.every((b) => {
-    if (b.type === "thinking") return true;
-    if (b.type === "tool_call") {
-      return (
-        isReadonlySearchTool(b.toolName) &&
-        b.status !== "running" &&
-        !b.isError &&
-        !hasToolDiff(b)
-      );
-    }
-    return false;
-  });
+function isExplorationBlock(block: TimelineBlock): boolean {
+  if (block.type === "thinking") return true;
+  if (block.type === "tool_call") return isReadonlyExplorationTool(block);
+  return false;
+}
+
+function isExplorationItem(item: TimelineItem): boolean {
+  if (item.role !== "assistant" || item.errorMessage) return false;
+  if (item.blocks.length === 0) return false;
+  return item.blocks.every(isExplorationBlock);
 }
 
 type TimelineEntry =
   | { kind: "item"; item: TimelineItem; index: number }
-  | { kind: "exploration_bundle"; id: string; items: TimelineItem[] };
+  | { kind: "exploration_group"; id: string; items: TimelineItem[] };
 
 function groupTimelineEntries(items: TimelineItem[]): TimelineEntry[] {
   const entries: TimelineEntry[] = [];
   let i = 0;
   while (i < items.length) {
-    if (!isPureExplorationItem(items[i])) {
+    if (!isExplorationItem(items[i])) {
       entries.push({ kind: "item", item: items[i], index: i });
       i += 1;
       continue;
     }
-    let j = i;
-    while (j < items.length && isPureExplorationItem(items[j])) {
-      j += 1;
+    const run: TimelineItem[] = [];
+    while (i < items.length) {
+      const cand = items[i];
+      if (isExplorationItem(cand)) {
+        run.push(cand);
+        i += 1;
+        continue;
+      }
+      // Absorb a freshly-started empty streaming assistant shell into the active exploration run
+      if (
+        cand.role === "assistant" &&
+        cand.streaming &&
+        !cand.errorMessage &&
+        cand.blocks.length === 0
+      ) {
+        run.push(cand);
+        i += 1;
+        continue;
+      }
+      break;
     }
-    const run = items.slice(i, j);
     const totalBlocks = run.reduce((acc, it) => acc + it.blocks.length, 0);
-    const followedByAssistant = j < items.length && items[j].role === "assistant";
-    if (run.length >= 2 || (totalBlocks >= 3 && followedByAssistant)) {
+    if (totalBlocks > 0) {
       entries.push({
-        kind: "exploration_bundle",
+        kind: "exploration_group",
         id: `exp-${run[0].id}`,
         items: run,
       });
     } else {
-      for (let k = i; k < j; k += 1) {
-        entries.push({ kind: "item", item: items[k], index: k });
+      for (let k = 0; k < run.length; k += 1) {
+        entries.push({ kind: "item", item: run[k], index: i - run.length + k });
       }
     }
-    i = j;
   }
   return entries;
 }
 
-function formatExplorationSummary(items: TimelineItem[]): string {
+interface ExplorationBlockEntry {
+  key: string;
+  block: TimelineBlock;
+  streaming: boolean;
+}
+
+function summarizeExplorationEntries(
+  entries: ExplorationBlockEntry[],
+  cwd: string,
+  isLive: boolean,
+): {
+  mode: "thought" | "live" | "settled";
+  label: string;
+  meta: string | null;
+} {
   let thoughts = 0;
   let reads = 0;
   let searches = 0;
   let finds = 0;
   let otherTools = 0;
   let totalMs = 0;
+  let latestRunningTool: ToolCallBlock | null = null;
+  let latestBlock: TimelineBlock | null = null;
+  let singleThoughtText = "";
 
-  for (const item of items) {
-    for (const block of item.blocks) {
-      if (block.type === "thinking") {
-        if (block.text.trim().length > 0) thoughts += 1;
-      } else if (block.type === "tool_call") {
-        const k = block.toolName.trim().toLowerCase();
-        if (k === "read" || k === "cat" || k === "head" || k === "tail") reads += 1;
-        else if (k === "grep" || k === "rg" || k === "search") searches += 1;
-        else if (k === "find" || k === "glob" || k === "fd" || k === "ls" || k === "list") finds += 1;
-        else otherTools += 1;
-        if (block.durationMs != null && block.durationMs > 0) {
-          totalMs += block.durationMs;
-        }
+  for (const { block } of entries) {
+    latestBlock = block;
+    if (block.type === "thinking") {
+      if (block.text.trim().length > 0 || isLive) {
+        thoughts += 1;
+        singleThoughtText = block.text;
+      }
+    } else if (block.type === "tool_call") {
+      const k = block.toolName.trim().toLowerCase();
+      if (k === "read" || k === "cat" || k === "head" || k === "tail" || k === "read_file") {
+        reads += 1;
+      } else if (k === "grep" || k === "rg" || k === "search") {
+        searches += 1;
+      } else if (k === "find" || k === "glob" || k === "fd" || k === "ls" || k === "list") {
+        finds += 1;
+      } else {
+        otherTools += 1;
+      }
+      if (block.durationMs != null && block.durationMs > 0) {
+        totalMs += block.durationMs;
+      }
+      if (block.status === "running") {
+        latestRunningTool = block;
       }
     }
   }
 
-  const totalSteps = thoughts + reads + searches + finds + otherTools;
+  const totalTools = reads + searches + finds + otherTools;
+  const totalSteps = thoughts + totalTools;
+
+  if (totalTools === 0 && thoughts === 1) {
+    const lineCount = singleThoughtText.length > 0 ? singleThoughtText.split("\n").length : 0;
+    const meta =
+      singleThoughtText.length > 0
+        ? lineCount > 1
+          ? `${lineCount} lines`
+          : `${singleThoughtText.length} chars`
+        : null;
+    return {
+      mode: isLive ? "live" : "thought",
+      label: isLive ? "Thinking…" : "Thought process",
+      meta,
+    };
+  }
+
+  if (isLive) {
+    const stepBadge = totalSteps > 0 ? `${totalSteps} ${totalSteps === 1 ? "step" : "steps"}` : null;
+    if (latestRunningTool) {
+      const rawArg = summarizeToolArgs(
+        latestRunningTool.toolName,
+        latestRunningTool.args,
+        latestRunningTool.filePath,
+      );
+      const target = rawArg ? ` ${shortTargetLabel(rawArg, cwd)}` : "";
+      return {
+        mode: "live",
+        label: `Exploring · ${latestRunningTool.toolName}${target}`,
+        meta: stepBadge,
+      };
+    }
+    if (latestBlock?.type === "thinking") {
+      return {
+        mode: "live",
+        label: totalSteps > 1 ? `Thinking · ${totalSteps} steps` : "Thinking…",
+        meta: totalSteps > 1 ? null : stepBadge,
+      };
+    }
+    return {
+      mode: "live",
+      label: "Exploring…",
+      meta: stepBadge,
+    };
+  }
+
   const parts: string[] = [];
   if (thoughts > 0) parts.push(`${thoughts} ${thoughts === 1 ? "thought" : "thoughts"}`);
   if (reads > 0) parts.push(`${reads} ${reads === 1 ? "read" : "reads"}`);
   if (searches > 0) parts.push(`${searches} ${searches === 1 ? "search" : "searches"}`);
   if (finds > 0) parts.push(`${finds} ${finds === 1 ? "find" : "finds"}`);
   if (otherTools > 0) parts.push(`${otherTools} ${otherTools === 1 ? "step" : "steps"}`);
-  const dur = totalMs > 0 ? ` · ${formatDuration(totalMs)}` : "";
   const detail = parts.length > 0 ? ` · ${parts.join(", ")}` : "";
-  return `Explored ${totalSteps} ${totalSteps === 1 ? "step" : "steps"}${detail}${dur}`;
+  return {
+    mode: "settled",
+    label: `Explored ${totalSteps} ${totalSteps === 1 ? "step" : "steps"}${detail}`,
+    meta: totalMs > 0 ? formatDuration(totalMs) : null,
+  };
 }
 
-function ExplorationBundle({
+function ExplorationBlocksGroup({
+  entries,
+  isLive,
+  cwd,
+  onOpenFile,
+}: {
+  entries: ExplorationBlockEntry[];
+  isLive: boolean;
+  cwd: string;
+  onOpenFile: (fileRef: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const summary = summarizeExplorationEntries(entries, cwd, isLive);
+
+  // Single thinking-only entry renders its thought text directly without double nesting
+  const isSingleThought =
+    entries.length === 1 && entries[0].block.type === "thinking";
+  const singleThoughtText =
+    isSingleThought && entries[0].block.type === "thinking"
+      ? entries[0].block.text
+      : "";
+
+  if (isSingleThought && !isLive && singleThoughtText.trim().length === 0) {
+    return null;
+  }
+
+  return (
+    <div class={`dv-work-bundle${open ? " is-open" : ""}${isLive ? " is-live" : ""}`}>
+      <button
+        type="button"
+        class="dv-work-bundle-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <ChevronIcon
+          size={12}
+          direction={open ? "down" : "right"}
+          className="dv-chevron-svg"
+        />
+        {summary.mode === "live" ? (
+          <span class="dv-exp-live-dot" aria-hidden="true" />
+        ) : summary.mode === "thought" ? (
+          <span class="dv-tool-icon is-done" aria-hidden="true">
+            <ThoughtIcon size={13} />
+          </span>
+        ) : (
+          <span class="dv-tool-icon is-done" aria-hidden="true">
+            <SearchIcon size={13} />
+          </span>
+        )}
+        <span
+          class={`dv-work-bundle-label${isLive ? " dv-shimmer" : ""}`}
+        >
+          {summary.label}
+        </span>
+        <span class="dv-tool-spacer" />
+        {summary.meta ? (
+          <span class="dv-tool-dur">{summary.meta}</span>
+        ) : null}
+      </button>
+      <SmoothCollapse open={open}>
+        {isSingleThought ? (
+          singleThoughtText.length > 0 ? (
+            <pre class="dv-thinking-body">{singleThoughtText}</pre>
+          ) : null
+        ) : (
+          <div class="dv-work-rail dv-work-bundle-body">
+            {entries.map((entry) => {
+              if (entry.block.type === "thinking") {
+                return (
+                  <ThinkingCard
+                    key={entry.key}
+                    text={entry.block.text}
+                    streaming={entry.streaming}
+                  />
+                );
+              }
+              if (entry.block.type === "tool_call") {
+                return (
+                  <ToolCallCard
+                    key={entry.key}
+                    block={entry.block}
+                    cwd={cwd}
+                    onOpenFile={onOpenFile}
+                  />
+                );
+              }
+              return null;
+            })}
+          </div>
+        )}
+      </SmoothCollapse>
+    </div>
+  );
+}
+
+function ExplorationGroup({
   items,
   cwd,
   onOpenFile,
@@ -512,51 +588,40 @@ function ExplorationBundle({
   cwd: string;
   onOpenFile: (fileRef: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const isLive = items.some(
+    (it) =>
+      it.streaming ||
+      it.blocks.some(
+        (b) => b.type === "tool_call" && b.status === "running",
+      ),
+  );
+  const entries: ExplorationBlockEntry[] = [];
+  for (let itemIdx = 0; itemIdx < items.length; itemIdx += 1) {
+    const item = items[itemIdx];
+    for (let bIdx = 0; bIdx < item.blocks.length; bIdx += 1) {
+      const block = item.blocks[bIdx];
+      if (block.type === "thinking") {
+        entries.push({
+          key: `${item.id}-thk-${itemIdx}-${bIdx}`,
+          block,
+          streaming: item.streaming && itemIdx === items.length - 1,
+        });
+      } else if (block.type === "tool_call") {
+        entries.push({
+          key: block.toolCallId || `${item.id}-tc-${itemIdx}-${bIdx}`,
+          block,
+          streaming: block.status === "running",
+        });
+      }
+    }
+  }
   return (
-    <div class={`dv-work-bundle${open ? " is-open" : ""}`}>
-      <button
-        type="button"
-        class="dv-work-bundle-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        <span class="dv-tool-chevron" aria-hidden="true">
-          {open ? "▾" : "▸"}
-        </span>
-        <span class="dv-tool-dot is-done" aria-hidden="true" />
-        <span class="dv-work-bundle-label">{formatExplorationSummary(items)}</span>
-      </button>
-      {open ? (
-        <div class="dv-work-rail dv-work-bundle-body">
-          {items.flatMap((item, itemIdx) =>
-            item.blocks.map((block, bIdx) => {
-              if (block.type === "thinking") {
-                return (
-                  <ThinkingCard
-                    key={`${item.id}-thk-${itemIdx}-${bIdx}`}
-                    text={block.text}
-                    defaultCollapsed={true}
-                    streaming={false}
-                  />
-                );
-              }
-              if (block.type === "tool_call") {
-                return (
-                  <ToolCallCard
-                    key={block.toolCallId || `${item.id}-tc-${itemIdx}-${bIdx}`}
-                    block={block}
-                    cwd={cwd}
-                    onOpenFile={onOpenFile}
-                  />
-                );
-              }
-              return null;
-            }),
-          )}
-        </div>
-      ) : null}
-    </div>
+    <ExplorationBlocksGroup
+      entries={entries}
+      isLive={isLive}
+      cwd={cwd}
+      onOpenFile={onOpenFile}
+    />
   );
 }
 
@@ -589,7 +654,9 @@ function ToolCallCard({
           aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
         >
-          <span class={`dv-tool-dot ${statusClass}`} aria-hidden="true" />
+          <span class={`dv-tool-icon ${statusClass}`} aria-hidden="true">
+            <ToolGlyph toolName={block.toolName} size={13} />
+          </span>
           <span class="dv-tool-name">{block.toolName}</span>
           {info.query ? (
             <>
@@ -622,9 +689,11 @@ function ToolCallCard({
           ) : null}
           <span class="dv-tool-spacer" />
           {dur && <span class="dv-tool-dur">{dur}</span>}
-          <span class="dv-tool-chevron" aria-hidden="true">
-            {expanded ? "▾" : "▸"}
-          </span>
+          <ChevronIcon
+            size={12}
+            direction={expanded ? "down" : "right"}
+            className="dv-chevron-svg"
+          />
         </button>
 
         {block.filePath && (
@@ -649,7 +718,7 @@ function ToolCallCard({
         </div>
       )}
 
-      {expanded && (
+      <SmoothCollapse open={expanded}>
         <div class="dv-tool-details">
           {block.isError ? (
             <>
@@ -667,12 +736,16 @@ function ToolCallCard({
                     aria-expanded={showErrorArgs}
                     onClick={() => setShowErrorArgs((v) => !v)}
                   >
-                    <span>{showErrorArgs ? "▾" : "▸"}</span>
+                    <ChevronIcon
+                      size={11}
+                      direction={showErrorArgs ? "down" : "right"}
+                      className="dv-chevron-svg"
+                    />
                     <span>Arguments</span>
                   </button>
-                  {showErrorArgs ? (
+                  <SmoothCollapse open={showErrorArgs}>
                     <pre class="dv-tool-pre">{formatJsonPretty(block.args)}</pre>
-                  ) : null}
+                  </SmoothCollapse>
                 </div>
               )}
             </>
@@ -693,21 +766,19 @@ function ToolCallCard({
             </>
           )}
         </div>
-      )}
+      </SmoothCollapse>
     </div>
   );
 }
 
 function ThinkingCard({
   text,
-  defaultCollapsed,
   streaming,
 }: {
   text: string;
-  defaultCollapsed: boolean;
   streaming: boolean;
 }) {
-  const [open, setOpen] = useState(!defaultCollapsed);
+  const [open, setOpen] = useState(false);
   if (!streaming && text.trim().length === 0) {
     return null;
   }
@@ -721,8 +792,13 @@ function ThinkingCard({
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
       >
-        <span class="dv-thinking-chevron" aria-hidden="true">
-          {open ? "▾" : "▸"}
+        <ChevronIcon
+          size={12}
+          direction={open ? "down" : "right"}
+          className="dv-chevron-svg"
+        />
+        <span class="dv-tool-icon is-done" aria-hidden="true">
+          <ThoughtIcon size={13} />
         </span>
         <span class={`dv-thinking-label${streaming ? " dv-shimmer" : ""}`}>
           {streaming ? "Thinking…" : "Thought process"}
@@ -733,7 +809,9 @@ function ThinkingCard({
           </span>
         )}
       </button>
-      {open && text.length > 0 && <pre class="dv-thinking-body">{text}</pre>}
+      <SmoothCollapse open={open && text.length > 0}>
+        <pre class="dv-thinking-body">{text}</pre>
+      </SmoothCollapse>
     </div>
   );
 }
@@ -821,13 +899,19 @@ function ChangedFilesBar({
         onClick={() => setOpen((prev) => !prev)}
         disabled={files.length === 0}
       >
-        <span class="dv-changed-chevron" aria-hidden="true">
-          {files.length > 0 ? (open ? "▾" : "▸") : "·"}
-        </span>
+        {files.length > 0 ? (
+          <ChevronIcon
+            size={12}
+            direction={open ? "down" : "right"}
+            className="dv-chevron-svg"
+          />
+        ) : (
+          <span class="dv-changed-chevron" aria-hidden="true">·</span>
+        )}
         <span class="dv-changed-label">Changed files</span>
         <span class="dv-changed-stat">{summary}</span>
       </button>
-      {open && files.length > 0 && (
+      <SmoothCollapse open={open && files.length > 0}>
         <div class="dv-touched-files">
           {files.map((file) => (
             <button
@@ -841,7 +925,7 @@ function ChangedFilesBar({
             </button>
           ))}
         </div>
-      )}
+      </SmoothCollapse>
     </div>
   );
 }
@@ -866,7 +950,8 @@ function UserPromptBody({ text, cwd }: { text: string; cwd: string }) {
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
       >
-        {expanded ? "Show less" : "Show more"}
+        <span>{expanded ? "Show less" : "Show more"}</span>
+        <ChevronIcon size={12} direction={expanded ? "up" : "down"} />
       </button>
     </div>
   );
@@ -885,7 +970,6 @@ function TimelineItemView({
   onOpenFile: (fileRef: string) => void;
   onNotify?: (level: "info" | "warning" | "error", msg: string) => void;
 }) {
-  const runs = groupTimelineBlocks(item.blocks);
   const [copied, setCopied] = useState(false);
   const showMetaHeader =
     item.role !== "user" && item.role !== "assistant";
@@ -932,43 +1016,7 @@ function TimelineItemView({
 
       <div class="dv-item-body">
         {(() => {
-          const isWorkRun = (r: BlockRun): boolean =>
-            r.kind === "tool_group" || r.block.type === "thinking";
-          const hasProseText =
-            item.role === "assistant" &&
-            runs.some((r) => r.kind === "single" && r.block.type === "text");
-
-          const renderRun = (run: BlockRun, rIdx: number) => {
-            if (run.kind === "tool_group") {
-              const segments = splitToolSegments(run.tools);
-              return (
-                <div key={`tg-${rIdx}`} class="dv-tool-group">
-                  {segments.map((seg, sIdx) =>
-                    seg.kind === "burst" ? (
-                      <ToolBurstRow
-                        key={
-                          seg.tools[0]?.block.toolCallId
-                            ? `burst-${seg.tools[0].block.toolCallId}`
-                            : `burst-${rIdx}-${sIdx}`
-                        }
-                        tools={seg.tools}
-                        cwd={cwd}
-                        onOpenFile={onOpenFile}
-                      />
-                    ) : (
-                      <ToolCallCard
-                        key={seg.block.toolCallId || `tc-${seg.index}`}
-                        block={seg.block}
-                        cwd={cwd}
-                        onOpenFile={onOpenFile}
-                      />
-                    ),
-                  )}
-                </div>
-              );
-            }
-
-            const { block, index } = run;
+          const renderStandaloneBlock = (block: TimelineBlock, index: number) => {
             switch (block.type) {
               case "text":
                 return item.role === "user" ? (
@@ -986,8 +1034,16 @@ function TimelineItemView({
                   <ThinkingCard
                     key={`thk-${index}`}
                     text={block.text}
-                    defaultCollapsed={block.collapsed !== false}
                     streaming={item.streaming}
+                  />
+                );
+              case "tool_call":
+                return (
+                  <ToolCallCard
+                    key={block.toolCallId || `tc-${index}`}
+                    block={block}
+                    cwd={cwd}
+                    onOpenFile={onOpenFile}
                   />
                 );
               case "bash":
@@ -1059,34 +1115,49 @@ function TimelineItemView({
                     />
                   </div>
                 );
-              case "tool_call":
-                return null;
             }
           };
 
-          if (item.role !== "assistant" || !hasProseText) {
-            return runs.map((run, rIdx) => renderRun(run, rIdx));
+          if (item.role !== "assistant") {
+            return item.blocks.map((block, index) => renderStandaloneBlock(block, index));
           }
 
-          // Wrap contiguous thinking + tool runs inside a delicate left guide rail so prose shines
+          // Partition assistant blocks into stable exploration groups + standalone write/bash/error/prose blocks
           const nodes: ComponentChildren[] = [];
-          let r = 0;
-          while (r < runs.length) {
-            if (isWorkRun(runs[r])) {
-              const start = r;
-              const railChildren: ComponentChildren[] = [];
-              while (r < runs.length && isWorkRun(runs[r])) {
-                railChildren.push(renderRun(runs[r], r));
-                r += 1;
+          let idx = 0;
+          while (idx < item.blocks.length) {
+            if (isExplorationBlock(item.blocks[idx])) {
+              const startIdx = idx;
+              const expEntries: ExplorationBlockEntry[] = [];
+              let groupLive = false;
+              while (idx < item.blocks.length && isExplorationBlock(item.blocks[idx])) {
+                const b = item.blocks[idx];
+                const bLive =
+                  (b.type === "tool_call" && b.status === "running") ||
+                  (b.type === "thinking" && item.streaming && idx === item.blocks.length - 1);
+                if (bLive) groupLive = true;
+                expEntries.push({
+                  key:
+                    b.type === "tool_call"
+                      ? b.toolCallId || `${item.id}-tc-${idx}`
+                      : `${item.id}-thk-${idx}`,
+                  block: b,
+                  streaming: bLive,
+                });
+                idx += 1;
               }
               nodes.push(
-                <div key={`rail-${start}`} class="dv-work-rail">
-                  {railChildren}
-                </div>,
+                <ExplorationBlocksGroup
+                  key={`${item.id}-exp-${startIdx}`}
+                  entries={expEntries}
+                  isLive={groupLive}
+                  cwd={cwd}
+                  onOpenFile={onOpenFile}
+                />,
               );
             } else {
-              nodes.push(renderRun(runs[r], r));
-              r += 1;
+              nodes.push(renderStandaloneBlock(item.blocks[idx], idx));
+              idx += 1;
             }
           }
           return nodes;
@@ -1160,10 +1231,12 @@ function DetailTimeline({
   const stream = streamSignal.value;
   const timelineRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
+  const [showLatestPill, setShowLatestPill] = useState(false);
 
   // Reset stick-to-bottom when navigating to another node
   useEffect(() => {
     pinnedRef.current = true;
+    setShowLatestPill(false);
     const raf = requestAnimationFrame(() => {
       const el = timelineRef.current;
       if (el) {
@@ -1195,12 +1268,14 @@ function DetailTimeline({
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     pinnedRef.current = distanceFromBottom <= 48;
+    setShowLatestPill(distanceFromBottom > 96);
   }, []);
 
   const scrollToLatest = useCallback(() => {
     const el = timelineRef.current;
     if (!el) return;
     pinnedRef.current = true;
+    setShowLatestPill(false);
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, []);
 
@@ -1341,6 +1416,32 @@ function DetailTimeline({
   const items = stream?.items ?? [];
   const queuedSteer = stream?.queuedSteer ?? [];
   const queuedFollowUp = stream?.queuedFollowUp ?? [];
+  const groupedEntries = groupTimelineEntries(items);
+  const nodeIsLive = isActiveStatus(node.status);
+  const lastEntry = groupedEntries[groupedEntries.length - 1];
+  const lastEntryIsVisiblyLive = Boolean(
+    lastEntry &&
+      (lastEntry.kind === "exploration_group"
+        ? lastEntry.items.some(
+            (it) =>
+              it.streaming ||
+              it.blocks.some((b) => b.type === "tool_call" && b.status === "running"),
+          )
+        : lastEntry.item.streaming &&
+          lastEntry.item.blocks.some((b) =>
+            b.type === "text"
+              ? b.text.length > 0
+              : b.type === "bash" || b.type === "tool_call" || b.type === "thinking",
+          )),
+  );
+  const showLiveTail = nodeIsLive && items.length > 0 && !lastEntryIsVisiblyLive;
+  const liveTailText =
+    node.activity.summary?.trim() ||
+    (node.status === "spawning"
+      ? "Starting subagent…"
+      : node.status === "compacting"
+        ? "Compacting context…"
+        : "Thinking…");
 
   return (
     <div class="dv-timeline-shell">
@@ -1362,7 +1463,7 @@ function DetailTimeline({
               <div class="dv-empty-brief">{node.taskBrief}</div>
             )}
             <div class="dv-empty-sub">
-              {isActiveStatus(node.status)
+              {nodeIsLive
                 ? node.activity.summary || "Starting subagent turn…"
                 : node.status === "hibernated"
                   ? "Session is hibernated. Send a message below to wake it transparently."
@@ -1371,9 +1472,9 @@ function DetailTimeline({
           </div>
         ) : (
           <div class="dv-timeline-list">
-            {groupTimelineEntries(items).map((entry) =>
-              entry.kind === "exploration_bundle" ? (
-                <ExplorationBundle
+            {groupedEntries.map((entry) =>
+              entry.kind === "exploration_group" ? (
+                <ExplorationGroup
                   key={entry.id}
                   items={entry.items}
                   cwd={node.cwd}
@@ -1389,6 +1490,16 @@ function DetailTimeline({
                   onNotify={onNotify}
                 />
               ),
+            )}
+            {showLiveTail && (
+              <div class="dv-live-tail" aria-live="polite">
+                <StatusLed
+                  status={node.status}
+                  activityKind={node.activity.kind}
+                  size="sm"
+                />
+                <span class="dv-live-tail-text dv-shimmer">{liveTailText}</span>
+              </div>
             )}
           </div>
         )}
@@ -1422,6 +1533,20 @@ function DetailTimeline({
           </div>
         )}
       </div>
+
+      {showLatestPill && (
+        <button
+          type="button"
+          class={`dv-latest-pill${nodeIsLive ? " is-live" : ""}`}
+          onClick={scrollToLatest}
+          title="Jump to latest (⌘↓)"
+          aria-label="Jump to latest message"
+        >
+          {nodeIsLive && <span class="dv-latest-dot" aria-hidden="true" />}
+          <span>{nodeIsLive ? "New output" : "Latest"}</span>
+          <ArrowDownIcon size={13} />
+        </button>
+      )}
     </div>
   );
 }
@@ -1453,16 +1578,39 @@ export function DetailView({
   const [renameDraft, setRenameDraft] = useState("");
   const [sibDropdownOpen, setSibDropdownOpen] = useState(false);
   const [forkOpen, setForkOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const siblingsRef = useRef<HTMLDivElement>(null);
   const sibDropdownRef = useRef<HTMLDivElement>(null);
   const forkRef = useRef<HTMLDivElement>(null);
+  const deleteWrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setRenaming(false);
     setSibDropdownOpen(false);
     setForkOpen(false);
+    setConfirmDelete(false);
   }, [node?.nodeId]);
+
+  useEffect(() => {
+    if (!confirmDelete) return;
+    const onDown = (e: MouseEvent) => {
+      if (deleteWrapRef.current && !deleteWrapRef.current.contains(e.target as Node)) {
+        setConfirmDelete(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setConfirmDelete(false);
+    };
+    const timer = window.setTimeout(() => setConfirmDelete(false), 4000);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [confirmDelete]);
 
   useEffect(() => {
     if (!forkOpen) return;
@@ -1572,9 +1720,10 @@ export function DetailView({
     }
   };
 
-  const modelBadge = node.thinking
-    ? `${shortModelLabel(node.model)}:${node.thinking}`
-    : shortModelLabel(node.model);
+  const modelBadge =
+    node.thinking && node.thinking !== "off"
+      ? `${shortModelLabel(node.model)} · ${node.thinking}`
+      : shortModelLabel(node.model);
 
   const identityBadgesEl = (
     <div class="dv-identity">
@@ -1699,15 +1848,41 @@ export function DetailView({
         );
       })() : null}
 
-      <button
-        type="button"
-        class="dv-icon-btn dv-delete-btn"
-        onClick={() => onDelete(node.nodeId)}
-        aria-label={`Delete @${node.handle}`}
-        title="Delete node from board"
-      >
-        <TrashIcon size={16} />
-      </button>
+      <div class="dv-delete-wrap" ref={deleteWrapRef}>
+        {confirmDelete ? (
+          <div class="pi-del-confirm-icons">
+            <button
+              type="button"
+              class="pi-del-cancel-btn"
+              title="Cancel delete"
+              aria-label="Cancel delete"
+              onClick={() => setConfirmDelete(false)}
+            >
+              <CloseIcon size={13} />
+            </button>
+            <button
+              type="button"
+              class="pi-del-confirm-pill"
+              onClick={() => {
+                setConfirmDelete(false);
+                onDelete(node.nodeId);
+              }}
+            >
+              Confirm
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            class="dv-icon-btn dv-delete-btn"
+            onClick={() => setConfirmDelete(true)}
+            aria-label={`Delete @${node.handle}`}
+            title="Delete node from board"
+          >
+            <TrashIcon size={16} />
+          </button>
+        )}
+      </div>
     </div>
   );
 
@@ -1882,7 +2057,7 @@ export function DetailView({
                   class={`dv-sib-jump-btn${sibDropdownOpen ? " is-open" : ""}`}
                   aria-haspopup="listbox"
                   aria-expanded={sibDropdownOpen}
-                  title="Jump to any subagent on this board"
+                  title="Jump to subagent (Alt+↑/↓)"
                   onClick={() => setSibDropdownOpen((prev) => !prev)}
                 >
                   <span>{siblings.length}</span>

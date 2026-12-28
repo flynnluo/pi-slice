@@ -6,6 +6,7 @@ import {
   BeamToAgyIcon,
   BrandIcon,
   CheckIcon,
+  CloseIcon,
   ForkIcon,
   PlusIcon,
   StatusLed,
@@ -139,7 +140,9 @@ export function SubagentCard({
 }: SubagentCardProps): JSX.Element | null {
   const node = nodeSignal.value;
   const [forkOpen, setForkOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const forkRef = useRef<HTMLDivElement>(null);
+  const deleteRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!forkOpen) return;
@@ -151,6 +154,26 @@ export function SubagentCard({
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   }, [forkOpen]);
+
+  useEffect(() => {
+    if (!confirmDelete) return;
+    const onDown = (e: MouseEvent) => {
+      if (deleteRef.current && !deleteRef.current.contains(e.target as Node)) {
+        setConfirmDelete(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setConfirmDelete(false);
+    };
+    const timer = window.setTimeout(() => setConfirmDelete(false), 4000);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [confirmDelete]);
 
   const isHighlightedSig = useComputed(() => {
     const cur = nodeSignal.value;
@@ -201,7 +224,7 @@ export function SubagentCard({
 
   return (
     <article
-      class={`subagent-card${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isHighlighted ? " is-highlighted" : ""}${forkOpen ? " has-menu-open" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
+      class={`subagent-card${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isHighlighted ? " is-highlighted" : ""}${forkOpen || confirmDelete ? " has-menu-open" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
       style={{ "--card-brand": brandColor } as JSX.CSSProperties}
       role="button"
       tabIndex={0}
@@ -251,7 +274,7 @@ export function SubagentCard({
           </span>
 
           <div
-            class={`card-actions${active ? " is-active-only" : ""}${justBeamed ? " is-beamed-pin" : ""}${forkOpen ? " is-menu-open" : ""}`}
+            class={`card-actions${active ? " is-active-only" : ""}${justBeamed ? " is-beamed-pin" : ""}${forkOpen ? " is-menu-open" : ""}${confirmDelete ? " is-confirming" : ""}`}
           >
             {canDockToAgy ? (
               <button
@@ -354,18 +377,45 @@ export function SubagentCard({
               );
             })() : null}
 
-            <button
-              type="button"
-              class="card-action-btn card-delete-btn"
-              title="Delete from board"
-              aria-label={`Delete @${node.handle}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onDelete(node.nodeId);
-              }}
+            <div
+              class="card-delete-wrap"
+              ref={deleteRef}
+              onClick={(e) => e.stopPropagation()}
             >
-              <TrashIcon size={16} />
-            </button>
+              {confirmDelete ? (
+                <div class="pi-del-confirm-icons">
+                  <button
+                    type="button"
+                    class="pi-del-cancel-btn"
+                    title="Cancel delete"
+                    aria-label="Cancel delete"
+                    onClick={() => setConfirmDelete(false)}
+                  >
+                    <CloseIcon size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    class="pi-del-confirm-pill"
+                    onClick={() => {
+                      setConfirmDelete(false);
+                      onDelete(node.nodeId);
+                    }}
+                  >
+                    Confirm
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  class="card-action-btn card-delete-btn"
+                  title="Delete from board"
+                  aria-label={`Delete @${node.handle}`}
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <TrashIcon size={16} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -454,10 +504,7 @@ export function SubagentCard({
       {active ? (
         <>
           <div class="card-ticker" aria-live="polite">
-            <span
-              key={`${node.activity.updatedAt}-${node.activity.summary}`}
-              class="card-ticker-text"
-            >
+            <span key={node.activity.kind} class="card-ticker-text">
               {cleanPreviewText(
                 node.activity.summary ||
                   (node.status === "spawning"
