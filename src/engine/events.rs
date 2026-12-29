@@ -26,6 +26,7 @@ pub struct PiEventReducer {
     active_assistant_item_id: Option<String>,
     active_text_block_idx: Option<usize>,
     active_thinking_block_idx: Option<usize>,
+    active_thinking_started_at: Option<Instant>,
     active_tool_blocks: HashMap<String, (String, usize)>,
     tool_start_times: HashMap<String, Instant>,
     tool_partial_args: HashMap<String, String>,
@@ -64,6 +65,7 @@ impl PiEventReducer {
             active_assistant_item_id: None,
             active_text_block_idx: None,
             active_thinking_block_idx: None,
+            active_thinking_started_at: None,
             active_tool_blocks: HashMap::new(),
             tool_start_times: HashMap::new(),
             tool_partial_args: HashMap::new(),
@@ -118,6 +120,7 @@ impl PiEventReducer {
         self.active_assistant_item_id = None;
         self.active_text_block_idx = None;
         self.active_thinking_block_idx = None;
+        self.active_thinking_started_at = None;
         self.active_tool_blocks.clear();
         self.tool_start_times.clear();
         self.tool_partial_args.clear();
@@ -415,6 +418,7 @@ impl PiEventReducer {
         self.active_assistant_item_id = None;
         self.active_text_block_idx = None;
         self.active_thinking_block_idx = None;
+        self.active_thinking_started_at = None;
         self.active_bash_item_id = None;
         self.active_compaction_item_id = None;
         self.pre_compaction_status = None;
@@ -715,11 +719,13 @@ impl PiEventReducer {
                     item.blocks.push(TimelineBlock::Thinking {
                         text: String::new(),
                         collapsed: false,
+                        duration_ms: None,
                     });
                     item.updated_at = now;
                     item.blocks.len() - 1
                 };
                 self.active_thinking_block_idx = Some(block_idx);
+                self.active_thinking_started_at = Some(Instant::now());
                 let item_clone = self.find_item(&item_id).unwrap().clone();
                 let rev = self.bump_revision();
                 events.push(BoardEvent::ItemUpsert {
@@ -751,10 +757,12 @@ impl PiEventReducer {
                             item.blocks.push(TimelineBlock::Thinking {
                                 text: String::new(),
                                 collapsed: false,
+                                duration_ms: None,
                             });
                             item.blocks.len() - 1
                         };
                         self.active_thinking_block_idx = Some(idx);
+                        self.active_thinking_started_at = Some(Instant::now());
                         let item_clone = self.find_item(&item_id).unwrap().clone();
                         let rev = self.bump_revision();
                         events.push(BoardEvent::ItemUpsert {
@@ -801,12 +809,22 @@ impl PiEventReducer {
                 }
             }
             "thinking_end" => {
+                let elapsed_ms = self
+                    .active_thinking_started_at
+                    .take()
+                    .map(|t| (t.elapsed().as_millis() as u64).max(1));
                 if let Some(idx) = self.active_thinking_block_idx.take() {
                     if let Some(item) = self.find_item_mut(&item_id) {
-                        if let Some(TimelineBlock::Thinking { collapsed, .. }) =
-                            item.blocks.get_mut(idx)
+                        if let Some(TimelineBlock::Thinking {
+                            collapsed,
+                            duration_ms,
+                            ..
+                        }) = item.blocks.get_mut(idx)
                         {
                             *collapsed = true;
+                            if duration_ms.is_none() {
+                                *duration_ms = elapsed_ms;
+                            }
                         }
                         item.updated_at = now;
                         let item_clone = item.clone();
@@ -1005,6 +1023,10 @@ impl PiEventReducer {
         let mut updated_final_text: Option<String> = None;
         let mut completed_item: Option<TimelineItem> = None;
 
+        let elapsed_thinking_ms = self
+            .active_thinking_started_at
+            .take()
+            .map(|t| (t.elapsed().as_millis() as u64).max(1));
         if let Some(item) = self.find_item_mut(&item_id) {
             // Hydrate text block if response arrived non-streamed.
             let current_text = extract_item_text(item);
@@ -1014,8 +1036,16 @@ impl PiEventReducer {
                 });
             }
             for block in &mut item.blocks {
-                if let TimelineBlock::Thinking { collapsed, .. } = block {
+                if let TimelineBlock::Thinking {
+                    collapsed,
+                    duration_ms,
+                    ..
+                } = block
+                {
                     *collapsed = true;
+                    if duration_ms.is_none() && elapsed_thinking_ms.is_some() {
+                        *duration_ms = elapsed_thinking_ms;
+                    }
                 }
             }
             item.streaming = false;
@@ -1053,6 +1083,7 @@ impl PiEventReducer {
         self.active_assistant_item_id = None;
         self.active_text_block_idx = None;
         self.active_thinking_block_idx = None;
+        self.active_thinking_started_at = None;
         node.updated_at = now;
         events.push(self.make_node_upsert(node));
         events
@@ -1731,6 +1762,7 @@ impl PiEventReducer {
         self.active_assistant_item_id = None;
         self.active_text_block_idx = None;
         self.active_thinking_block_idx = None;
+        self.active_thinking_started_at = None;
         self.active_compaction_item_id = None;
         self.pre_compaction_status = None;
         self.has_turn_error = false;
@@ -1772,6 +1804,7 @@ impl PiEventReducer {
         self.active_assistant_item_id = Some(item_id.clone());
         self.active_text_block_idx = None;
         self.active_thinking_block_idx = None;
+        self.active_thinking_started_at = None;
         self.latest_assistant_text.clear();
         let ev = BoardEvent::ItemUpsert {
             board_id: self.board_id.clone(),
@@ -1783,6 +1816,10 @@ impl PiEventReducer {
     }
 
     fn finalize_streaming_items(&mut self, now: i64, error: Option<&str>) -> Vec<BoardEvent> {
+        let elapsed_thinking_ms = self
+            .active_thinking_started_at
+            .take()
+            .map(|t| (t.elapsed().as_millis() as u64).max(1));
         let mut events = Vec::new();
         let mut updated_indices = Vec::new();
         for (idx, item) in self.stream.items.iter_mut().enumerate() {
@@ -1796,7 +1833,16 @@ impl PiEventReducer {
                 }
                 for block in &mut item.blocks {
                     match block {
-                        TimelineBlock::Thinking { collapsed, .. } => *collapsed = true,
+                        TimelineBlock::Thinking {
+                            collapsed,
+                            duration_ms,
+                            ..
+                        } => {
+                            *collapsed = true;
+                            if duration_ms.is_none() && elapsed_thinking_ms.is_some() {
+                                *duration_ms = elapsed_thinking_ms;
+                            }
+                        }
                         TimelineBlock::Bash { running, .. } => *running = false,
                         TimelineBlock::Compaction { in_progress, .. } => *in_progress = false,
                         TimelineBlock::ToolCall { status, .. } if status == "running" => {
@@ -2607,5 +2653,45 @@ mod tests {
         reducer.apply_rpc_event(&json!({"type": "agent_start"}), &mut node);
         assert_eq!(node.finished_at, None);
         assert!(node.started_at.unwrap_or(0) >= frozen);
+    }
+
+    #[test]
+    fn thinking_block_captures_duration_ms_on_end() {
+        let mut node = sample_node();
+        let mut reducer = PiEventReducer::new("board-1", "node-1");
+
+        reducer.apply_rpc_event(&json!({"type": "agent_start"}), &mut node);
+        reducer.apply_rpc_event(
+            &json!({"type": "message_start", "message": {"role": "assistant"}}),
+            &mut node,
+        );
+        reducer.apply_rpc_event(
+            &json!({"type": "message_update", "assistantMessageEvent": {"type": "thinking_start"}}),
+            &mut node,
+        );
+        reducer.apply_rpc_event(
+            &json!({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "Analyzing diff"}}),
+            &mut node,
+        );
+        reducer.apply_rpc_event(
+            &json!({"type": "message_update", "assistantMessageEvent": {"type": "thinking_end"}}),
+            &mut node,
+        );
+
+        let block = reducer.stream().items[0]
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                TimelineBlock::Thinking {
+                    collapsed,
+                    duration_ms,
+                    text,
+                } => Some((*collapsed, *duration_ms, text.as_str())),
+                _ => None,
+            })
+            .expect("thinking block");
+        assert!(block.0);
+        assert!(block.1.unwrap_or(0) >= 1);
+        assert_eq!(block.2, "Analyzing diff");
     }
 }

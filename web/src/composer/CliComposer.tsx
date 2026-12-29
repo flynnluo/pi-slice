@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { formatContextPct } from "../bridge";
 import { CloseIcon, ComposerStopIcon, ProviderIcon, SendArrowIcon } from "../icons";
 import { authState, clockNow } from "../store/board";
 import type {
@@ -133,7 +134,20 @@ function DetailElapsedTime({ startedAt }: { startedAt: number | null }) {
   return <span class="cli-status-elapsed">{formatElapsedShort(startedAt, clockNow.value)}</span>;
 }
 
-function formatDetailPhase(node: AgentNodeSummary): { label: string; tone: string } {
+function formatDetailPhase(
+  node: AgentNodeSummary,
+): {
+  label: string;
+  tone:
+    | "thinking"
+    | "compacting"
+    | "streaming"
+    | "tool"
+    | "idle"
+    | "hibernated"
+    | "aborted"
+    | "error";
+} {
   if (node.status === "spawning") return { label: "Starting…", tone: "thinking" };
   if (node.status === "compacting") return { label: "Compacting…", tone: "compacting" };
   if (node.status === "running") {
@@ -157,7 +171,7 @@ function formatDetailPhase(node: AgentNodeSummary): { label: string; tone: strin
     return { label: "Thinking…", tone: "thinking" };
   }
   if (node.status === "idle") return { label: "Ready", tone: "idle" };
-  if (node.status === "hibernated") return { label: "Sleeping", tone: "idle" };
+  if (node.status === "hibernated") return { label: "Sleeping", tone: "hibernated" };
   if (node.status === "aborted") return { label: "Aborted", tone: "aborted" };
   return { label: "Error", tone: "error" };
 }
@@ -2522,7 +2536,7 @@ export function CliComposer({
             <div><span class="cli-stats-k">Model</span> <code>{statsCard.model ?? "default"}{statsCard.thinking ? `:${statsCard.thinking}` : ""}</code></div>
             <div><span class="cli-stats-k">Tokens</span> <code>{formatNumber(statsCard.tokenTotal)}</code> (in {formatNumber(statsCard.inputTokens)} / out {formatNumber(statsCard.outputTokens)})</div>
             <div><span class="cli-stats-k">Cache</span> <code>read {formatNumber(statsCard.cacheRead)} / write {formatNumber(statsCard.cacheWrite)}</code></div>
-            <div><span class="cli-stats-k">Context</span> <code>{statsCard.contextPct != null ? `${Math.round(statsCard.contextPct)}%` : "—"}</code> · {statsCard.messageCount} msgs</div>
+            <div><span class="cli-stats-k">Context</span> <code>{formatContextPct(statsCard.contextPct, statsCard.tokenTotal, false) ?? "—"}</code> · {statsCard.messageCount} msgs</div>
             {statsCard.worktreeBranch && (
               <div><span class="cli-stats-k">Worktree</span> <code>{statsCard.worktreeBranch}</code></div>
             )}
@@ -2855,6 +2869,10 @@ export function CliComposer({
           activeNode.contextPct != null && Number.isFinite(activeNode.contextPct);
         const hasTps =
           isLive && activeNode.decodeTps != null && activeNode.decodeTps > 0;
+        const ctxLabel = formatContextPct(
+          activeNode.contextPct,
+          activeNode.tokenTotal,
+        );
         const ctxPct = hasCtx ? Math.round(activeNode.contextPct!) : 0;
         return (
           <div class="cli-detail-status-strip" aria-live="polite">
@@ -2895,7 +2913,7 @@ export function CliComposer({
                       });
                     }}
                   >
-                    {ctxPct}% ctx
+                    {ctxLabel}
                   </button>
                 )}
                 {hasCtx && hasTps && <span aria-hidden="true">·</span>}

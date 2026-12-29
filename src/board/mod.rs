@@ -851,6 +851,19 @@ impl BoardManager {
         out
     }
 
+    /// Returns `(board_id, board_title, node)` for every persisted node across every board,
+    /// enabling History to surface board-only sessions whose `.jsonl` file does not exist yet.
+    pub fn list_all_board_nodes_for_history(&self) -> Vec<(String, String, AgentNodeSummary)> {
+        let guard = self.boards.read().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        for board in guard.values() {
+            for node in &board.nodes {
+                out.push((board.board_id.clone(), board.title.clone(), node.clone()));
+            }
+        }
+        out
+    }
+
     /// Moves a node cleanly from `from_board_id` to `to_board_id` (or reparents in place
     /// on the same board when `target_parent` differs) without killing its warm subprocess.
     pub fn move_node(

@@ -475,11 +475,68 @@ pub fn short_model_label(model_spec: &str) -> String {
     name
 }
 
+/// Sanitizes leaked XML `<tool_call><function=NAME><parameter=KEY>VAL...</parameter></function></tool_call>`
+/// fragments into compact readable text for overview/history previews.
+pub fn sanitize_xml_tool_calls(input: &str) -> String {
+    if !input.contains("<tool_call>") {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("<tool_call>") {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + "<tool_call>".len()..];
+        let (chunk, remainder) = match after_start.find("</tool_call>") {
+            Some(end) => (&after_start[..end], &after_start[end + "</tool_call>".len()..]),
+            None => (after_start, ""),
+        };
+        let summary = summarize_xml_tool_call(chunk);
+        if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+            out.push(' ');
+        }
+        out.push_str(&summary);
+        rest = remainder;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn summarize_xml_tool_call(inner: &str) -> String {
+    let fn_name = inner
+        .find("<function=")
+        .and_then(|pos| {
+            let after = &inner[pos + "<function=".len()..];
+            let end = after.find('>')?;
+            let name = after[..end].trim();
+            (!name.is_empty()).then_some(name)
+        })
+        .unwrap_or("tool");
+    let first_param = inner.find("<parameter=").and_then(|pos| {
+        let after = &inner[pos + "<parameter=".len()..];
+        let gt = after.find('>')?;
+        let val_start = &after[gt + 1..];
+        let val_end = val_start
+            .find("</parameter>")
+            .or_else(|| val_start.find("</function>"))
+            .unwrap_or(val_start.len());
+        let val = val_start[..val_end]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        (!val.is_empty()).then_some(val)
+    });
+    match first_param {
+        Some(val) => format!("Attempted {fn_name}: {}", truncate_chars(&val, 90)),
+        None => format!("Attempted {fn_name}"),
+    }
+}
+
 /// Strips Markdown formatting (`###`, `**`, `__`, `` ` ``, horizontal rules, fences,
-/// list/quote prefixes, and `[label](url)` links) into a clean single-line snippet.
+/// list/quote prefixes, leaked `<tool_call>` XML, and `[label](url)` links) into a clean single-line snippet.
 pub fn clean_markdown_snippet(raw: &str, max_chars: usize) -> String {
-    let mut cleaned = String::with_capacity(raw.len().min(max_chars.saturating_mul(2)));
-    for line in raw.lines() {
+    let sanitized = sanitize_xml_tool_calls(raw);
+    let mut cleaned = String::with_capacity(sanitized.len().min(max_chars.saturating_mul(2)));
+    for line in sanitized.lines() {
         let mut s = line.trim();
         if s.is_empty() || s.starts_with("```") {
             continue;
@@ -803,6 +860,20 @@ mod tests {
         assert_eq!(
             clean_markdown_snippet("Done.\nNext line", 80),
             "Done. Next line"
+        );
+        assert_eq!(
+            clean_markdown_snippet(
+                "<tool_call><function=bash><parameter=command>cd /repo && git status --short</parameter></function></tool_call>",
+                80
+            ),
+            "Attempted bash: cd /repo && git status --short"
+        );
+        assert_eq!(
+            clean_markdown_snippet(
+                "<tool_call><function=bash><parameter=command>echo hi",
+                80
+            ),
+            "Attempted bash: echo hi"
         );
     }
 

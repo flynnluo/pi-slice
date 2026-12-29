@@ -104,7 +104,15 @@
 .cli-draft-brand {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  line-height: 0;
   flex-shrink: 0;
+}
+
+.cli-draft-capsule-main > span:not(.cli-draft-brand) {
+  line-height: 1;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
 }
 
 .cli-draft-capsule-clear {
@@ -166,18 +174,18 @@
 }
 
 .cli-status-phase.is-streaming {
-  color: color-mix(in srgb, var(--led-green) 82%, var(--text-secondary));
+  color: var(--led-cyan);
 }
 
 .cli-status-phase.is-thinking {
-  color: color-mix(in srgb, var(--led-yellow) 80%, var(--text-secondary));
+  color: color-mix(in srgb, var(--led-yellow) 88%, var(--text-secondary));
 }
 
-.cli-status-phase.is-tool {
-  color: color-mix(in srgb, #38bdf8 82%, var(--text-secondary));
+.cli-status-phase.is-tool,
+.cli-status-phase.is-compacting {
+  color: var(--led-violet);
 }
 
-.cli-status-phase.is-compacting,
 .cli-status-phase.is-aborted {
   color: var(--led-orange);
 }
@@ -187,7 +195,18 @@
 }
 
 .cli-status-phase.is-idle {
-  color: var(--text-tertiary);
+  color: color-mix(in srgb, var(--led-green) 80%, var(--text-secondary));
+}
+
+.cli-status-phase.is-hibernated {
+  color: var(--led-slate, var(--text-tertiary));
+}
+
+.cli-status-phase.is-idle .cli-status-dot,
+.cli-status-phase.is-hibernated .cli-status-dot,
+.cli-status-phase.is-aborted .cli-status-dot,
+.cli-status-phase.is-error .cli-status-dot {
+  animation: none;
 }
 
 .cli-status-metrics {
@@ -602,6 +621,14 @@
   white-space: nowrap;
 }
 
+.cp-mention-handle {
+  line-height: 1;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+  padding-block: 3px;
+  margin-block: -3px;
+}
+
 .cp-item-desc {
   flex: 1 1 auto;
   min-width: 0;
@@ -627,12 +654,19 @@
 .cp-brand-slot {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  line-height: 0;
   flex-shrink: 0;
 }
 
 .cp-model-label {
   font-size: var(--fs-sm);
   font-weight: 500;
+  line-height: 1;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+  padding-block: 3px;
+  margin-block: -3px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

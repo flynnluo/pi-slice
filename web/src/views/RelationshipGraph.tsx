@@ -1,6 +1,6 @@
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { shortModelName } from "../bridge";
+import { formatContextPct, shortModelName } from "../bridge";
 import {
   AntigravityHubIcon,
   BrandIcon,
@@ -17,6 +17,7 @@ import {
   graphCollapsed,
   hoveredNodeId,
   isActiveStatus,
+  justArrivedIds,
   peerEdges,
 } from "../store/board";
 import type { AgentNodeSummary, BeamPulse, NodeStatus, PeerEdge } from "../types";
@@ -302,9 +303,9 @@ function useHubMotion(
 function beamCycleForMode(beamMode?: string): string {
   switch (beamMode) {
     case "is-beam-streaming":
-      return "4.0s";
+      return "3.2s";
     case "is-beam-tool":
-      return "4.4s";
+      return "3.8s";
     case "is-beam-thinking":
       return "5.4s";
     case "is-beam-spawning":
@@ -337,6 +338,7 @@ function beamTimingVars(
 
 function resolveBeamMode(node: AgentNodeSummary): string {
   if (node.status === "spawning") return "is-beam-spawning";
+  if (node.status === "compacting") return "is-beam-tool";
   const kind = node.activity.kind;
   if (kind === "streaming") return "is-beam-streaming";
   if (kind === "tool" || kind === "bash" || kind === "peer") return "is-beam-tool";
@@ -904,6 +906,8 @@ export function RelationshipGraph({
 
   const agyRhythm = resolveHubRhythm(agyAllNodes);
   const directRhythm = resolveHubRhythm(directAllNodes);
+  const arrivedMap = justArrivedIds.value;
+  const agyHandoff = agyAllNodes.some((n) => arrivedMap[n.nodeId] === "agy");
 
   const agyMotion = useHubMotion(agyRhythm, !collapsed);
   const directMotion = useHubMotion(directRhythm, !collapsed);
@@ -1109,6 +1113,7 @@ export function RelationshipGraph({
       motion.macroMode === "streaming" ? "is-tempo-streaming" : "",
       isActive ? "is-emitting" : "",
       isAgy && agyReceivingBeam ? "is-receiving-beam" : "",
+      isAgy && agyHandoff ? "is-hub-handoff" : "",
       !compact ? "is-interactive" : "",
     ]
       .filter(Boolean)
@@ -1369,7 +1374,6 @@ export function RelationshipGraph({
           <div class="rel-beam-layer" aria-hidden="true">
             {activeComets.map((c) => {
               const showP2 =
-                c.beamMode === "is-beam-thinking" ||
                 c.beamMode === "is-beam-tool" ||
                 c.beamMode === "is-beam-streaming";
               const showP3 = c.beamMode === "is-beam-streaming";
@@ -1474,14 +1478,14 @@ export function RelationshipGraph({
 
           let tailText: string | null = null;
           let tailClass = "";
+          const ctxLabel = formatContextPct(node.contextPct, node.tokenTotal);
           if (active) {
             const hasTps = node.decodeTps != null && node.decodeTps > 0;
-            const hasCtx = node.contextPct != null && Number.isFinite(node.contextPct);
             if (node.activity.kind === "streaming" && hasTps) {
               tailText = `${Math.round(node.decodeTps!)} tok/s`;
               tailClass = " is-live";
-            } else if (hasCtx) {
-              tailText = `${Math.round(node.contextPct!)}% ctx`;
+            } else if (ctxLabel) {
+              tailText = ctxLabel;
               tailClass = " is-live";
             }
           } else if (isError) {
@@ -1490,17 +1494,18 @@ export function RelationshipGraph({
           } else if (isAborted) {
             tailText = "Aborted";
             tailClass = " is-warn";
-          } else if (node.contextPct != null && Number.isFinite(node.contextPct)) {
-            tailText = `${Math.round(node.contextPct)}% ctx`;
+          } else if (ctxLabel) {
+            tailText = ctxLabel;
           }
 
           const isSelected = selectedNodeId === node.nodeId;
           const isDim = hasFocusHover && !highlightedIds.has(node.nodeId);
+          const arrivedOrigin = arrivedMap[node.nodeId] ?? null;
           return (
             <button
               key={node.nodeId}
               type="button"
-              class={`rel-card${pos.isChild ? " is-child" : ""}${active ? " is-active" : ""}${isHi ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}${isDim ? " is-dimmed" : ""}${isError ? " is-error" : ""}${isAborted ? " is-aborted" : ""}`}
+              class={`rel-card${pos.isChild ? " is-child" : ""}${active ? " is-active" : ""}${isHi ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}${isDim ? " is-dimmed" : ""}${isError ? " is-error" : ""}${isAborted ? " is-aborted" : ""}${arrivedOrigin === "agy" ? " is-arrive-agy" : arrivedOrigin === "direct" ? " is-arrive-direct" : ""}`}
               style={
                 {
                   ...beamVars,

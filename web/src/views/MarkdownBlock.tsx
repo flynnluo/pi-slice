@@ -294,8 +294,8 @@ function formatEmphasis(escaped: string): string {
   let out = escaped;
   out = out.replace(/~~([^~\n]+?)~~/g, "<del>$1</del>");
   out = out.replace(/\*\*\*([^*\n]+?)\*\*\*/g, "<strong><em>$1</em></strong>");
-  out = out.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
-  out = out.replace(/(^|[^\w])__([^_\n]+?)__(?=[^\w]|$)/g, "$1<strong>$2</strong>");
+  out = out.replace(/\*\*([^\s\n](?:(?!\*\*)[^\n]*?[^\s\n])?)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/(^|[^\w])__([^\s\n](?:(?!__)[^\n]*?[^\s\n])?)__(?=[^\w]|$)/g, "$1<strong>$2</strong>");
   out = out.replace(/(^|[^*])\*([^*\n]+?)\*(?!\*)/g, "$1<em>$2</em>");
   out = out.replace(/(^|[^\w])_([^_\n]+?)_(?=[^\w]|$)/g, "$1<em>$2</em>");
   return out;

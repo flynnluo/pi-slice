@@ -79,14 +79,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 17px;
-  height: 17px;
+  min-width: 18px;
+  height: 18px;
   padding: 0 5px;
   border-radius: 999px;
   border: 1px solid var(--border-secondary);
   background: var(--bg-tertiary);
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -159,7 +159,7 @@
   background: var(--card-surface);
 }
 
-/* Subtle top-edge status sheen & border tint for active / error states */
+/* Subtle top-edge status sheen & border tint matching 7-state LED semantics */
 .subagent-card.is-running {
   background:
     radial-gradient(
@@ -171,15 +171,96 @@
   border-color: color-mix(in srgb, var(--led-yellow) 26%, var(--border-secondary));
 }
 
+.subagent-card.is-running.is-tooling {
+  background:
+    radial-gradient(
+      120% 65% at 50% 0%,
+      color-mix(in srgb, var(--led-violet) 11%, transparent) 0%,
+      transparent 72%
+    ),
+    var(--card-surface);
+  border-color: color-mix(in srgb, var(--led-violet) 30%, var(--border-secondary));
+}
+
 .subagent-card.is-running.is-streaming {
   background:
     radial-gradient(
       120% 65% at 50% 0%,
-      color-mix(in srgb, var(--led-green) 10%, transparent) 0%,
+      color-mix(in srgb, var(--led-cyan) 13%, transparent) 0%,
       transparent 72%
     ),
     var(--card-surface);
-  border-color: color-mix(in srgb, var(--led-green) 28%, var(--border-secondary));
+  border-color: color-mix(in srgb, var(--led-cyan) 36%, var(--border-secondary));
+}
+
+.subagent-card.is-just-settled {
+  animation: pi-settle-flash 700ms var(--ease-arrive) forwards;
+}
+
+.subagent-card.is-arrive-agy {
+  animation: pi-arrive-agy-slide 240ms var(--ease-arrive) var(--arrive-delay, 0ms) both;
+}
+
+.subagent-card.is-arrive-agy::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 14%;
+  bottom: 14%;
+  width: 2px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, transparent 0%, var(--led-cyan) 45%, var(--accent-solid) 60%, transparent 100%);
+  pointer-events: none;
+  animation: pi-port-gleam 320ms var(--ease-arrive) var(--arrive-delay, 0ms) forwards;
+}
+
+.subagent-card.is-arrive-direct {
+  animation: pi-arrive-direct-rise 220ms var(--ease-arrive) var(--arrive-delay, 0ms) both;
+}
+
+.subagent-card.is-beam-sweeping {
+  overflow: hidden;
+}
+
+.subagent-card.is-beam-sweeping::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    270deg,
+    transparent 0%,
+    color-mix(in srgb, var(--led-cyan) 18%, transparent) 48%,
+    color-mix(in srgb, var(--led-green) 16%, transparent) 62%,
+    transparent 100%
+  );
+  animation: pi-beam-sweep-left 340ms var(--ease-arrive) forwards;
+}
+
+@keyframes pi-settle-flash {
+  0% {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--led-green) 60%, transparent), 0 0 16px color-mix(in srgb, var(--led-green) 26%, transparent);
+    border-color: color-mix(in srgb, var(--led-green) 65%, var(--border-secondary));
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+    border-color: var(--border-secondary);
+  }
+}
+
+@keyframes pi-port-gleam {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.5);
+  }
+  30% {
+    opacity: 0.92;
+    transform: scaleY(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleY(1.08);
+  }
 }
 
 .subagent-card.is-error {
@@ -225,6 +306,11 @@
 .card-handle {
   font-size: 13.5px;
   font-weight: 600;
+  line-height: 1;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+  padding-block: 3px;
+  margin-block: -3px;
   color: var(--text-primary);
   letter-spacing: -0.012em;
   white-space: nowrap;

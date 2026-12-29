@@ -214,6 +214,9 @@ export interface HistorySessionMeta {
   fileSize: number;
   liveStatus?: NodeStatus | null;
   liveActivityKind?: string | null;
+  terminalStatus?: NodeStatus | null;
+  lastError?: string | null;
+  boardOnly?: boolean | null;
   boardId?: string | null;
   boardTitle?: string | null;
   nodeId?: string | null;
@@ -285,6 +288,7 @@ export type TimelineBlock =
       type: "thinking";
       text: string;
       collapsed?: boolean;
+      durationMs?: number | null;
     }
   | {
       type: "tool_call";

@@ -139,6 +139,7 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  line-height: 0;
   flex-shrink: 0;
 }
 
@@ -146,13 +147,16 @@ body {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   overflow: hidden;
 }
 
 .inline-step-handle {
   font-weight: 600;
+  line-height: 1;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
   color: var(--text-primary);
   white-space: nowrap;
   flex-shrink: 0;
@@ -184,6 +188,18 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.inline-step-row.is-streaming .inline-step-activity {
+  color: var(--led-cyan);
+}
+
+.inline-step-row.is-tooling .inline-step-activity {
+  color: var(--led-violet);
+}
+
+.inline-step-row.is-thinking .inline-step-activity {
+  color: color-mix(in srgb, var(--led-yellow) 86%, var(--text-secondary));
 }
 
 .inline-step-row.is-error .inline-step-activity {

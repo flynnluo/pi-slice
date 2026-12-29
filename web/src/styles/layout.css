@@ -76,7 +76,59 @@ button:focus-visible,
   min-height: 0;
   display: flex;
   flex-direction: column;
-  animation: pi-view-enter var(--dur-view) var(--ease-spring) both;
+  animation: pi-view-enter var(--dur-view) var(--ease-arrive) both;
+}
+
+.pi-view-pane.is-dir-drill-in {
+  animation: pi-view-drill-in 175ms var(--ease-arrive) both;
+}
+
+.pi-view-pane.is-dir-drill-out {
+  animation: pi-view-drill-out 165ms var(--ease-arrive) both;
+}
+
+.pi-view-pane.is-dir-zoom-out {
+  animation: pi-view-zoom-out 180ms var(--ease-arrive) both;
+}
+
+.pi-view-pane.is-dir-zoom-in {
+  animation: pi-view-zoom-in 165ms var(--ease-arrive) both;
+}
+
+.pi-portal-seam {
+  position: fixed;
+  left: 0;
+  top: 8%;
+  bottom: 8%;
+  width: 2px;
+  pointer-events: none;
+  z-index: 60;
+  border-radius: 0 999px 999px 0;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    var(--led-cyan) 28%,
+    var(--accent-solid) 52%,
+    var(--led-violet) 72%,
+    transparent 100%
+  );
+  box-shadow: 0 0 12px 1px color-mix(in srgb, var(--led-cyan) 55%, transparent);
+  animation: pi-portal-flash 300ms var(--ease-arrive) forwards;
+}
+
+@keyframes pi-portal-flash {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.4);
+  }
+  28% {
+    opacity: 0.72;
+    transform: scaleY(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleY(1.04);
+  }
 }
 
 @keyframes pi-view-enter {
@@ -87,6 +139,91 @@ button:focus-visible,
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@keyframes pi-view-drill-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes pi-view-drill-out {
+  from {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes pi-view-zoom-out {
+  from {
+    opacity: 0;
+    transform: scale(0.978);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes pi-view-zoom-in {
+  from {
+    opacity: 0;
+    transform: scale(1.014);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes pi-arrive-agy-slide {
+  from {
+    opacity: 0;
+    transform: translateX(-12px) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes pi-arrive-direct-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pi-view-pane,
+  .pi-portal-seam,
+  .subagent-card.is-arrive-agy,
+  .subagent-card.is-arrive-agy::before,
+  .subagent-card.is-arrive-direct,
+  .subagent-card.is-just-settled,
+  .subagent-card.is-beam-sweeping::after,
+  .dv-root.is-beam-sweeping::after,
+  .dv-item-user.is-arrive-agy,
+  .dv-timeline-list.is-slide-next,
+  .dv-timeline-list.is-slide-prev,
+  .rel-card.is-arrive-agy,
+  .rel-card.is-arrive-direct,
+  .rel-hub-badge.is-hub-handoff {
+    animation: none !important;
   }
 }
 
@@ -156,9 +293,15 @@ button:focus-visible,
 }
 
 .ov-count-pill.is-streaming {
-  background: color-mix(in srgb, var(--led-green) 14%, transparent);
-  border-color: color-mix(in srgb, var(--led-green) 36%, transparent);
-  color: var(--led-green);
+  background: color-mix(in srgb, var(--led-cyan) 14%, transparent);
+  border-color: color-mix(in srgb, var(--led-cyan) 38%, transparent);
+  color: var(--led-cyan);
+}
+
+.ov-count-pill.is-tooling {
+  background: color-mix(in srgb, var(--led-violet) 14%, transparent);
+  border-color: color-mix(in srgb, var(--led-violet) 38%, transparent);
+  color: var(--led-violet);
 }
 
 .ov-count-pill.is-active,
@@ -168,10 +311,31 @@ button:focus-visible,
   color: var(--led-yellow);
 }
 
+.ov-count-pill.is-mixed-issue {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--led-red) 12%, transparent) 0%,
+    color-mix(in srgb, var(--led-orange) 12%, transparent) 100%
+  );
+  border-color: color-mix(in srgb, var(--led-red) 34%, var(--led-orange));
+  color: var(--text-primary);
+}
+
 .ov-count-pill.is-error {
   background: color-mix(in srgb, var(--led-red) 13%, transparent);
   border-color: color-mix(in srgb, var(--led-red) 36%, transparent);
   color: var(--led-red);
+}
+
+.ov-count-pill.is-aborted {
+  background: color-mix(in srgb, var(--led-orange) 13%, transparent);
+  border-color: color-mix(in srgb, var(--led-orange) 36%, transparent);
+  color: var(--led-orange);
+}
+
+.ov-clear-wrap {
+  display: inline-flex;
+  align-items: center;
 }
 
 .ov-count-pill.is-ready {

@@ -1,7 +1,7 @@
 import { useComputed, type ReadonlySignal } from "@preact/signals";
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { shortModelName } from "../bridge";
+import { formatContextPct, shortModelName } from "../bridge";
 import {
   BeamToAgyIcon,
   BrandIcon,
@@ -16,16 +16,22 @@ import {
   brandColorVar,
 } from "../icons";
 import {
+  beamSweepIds,
   clockNow,
   hoveredNodeId,
   isActiveStatus,
+  justArrivedIds,
   recentlyBeamedIds,
   showToast,
 } from "../store/board";
 import type { AgentNodeSummary, BoardListEntry } from "../types";
+import { sanitizeXmlToolCalls } from "./xmlToolSanitizer";
+
+const STAGGER_MS = [0, 32, 56, 74, 88];
 
 export interface SubagentCardProps {
   nodeSignal: ReadonlySignal<AgentNodeSummary | null>;
+  arrivalIndex?: number;
   canDockToAgy?: boolean;
   boards?: BoardListEntry[];
   currentBoardId?: string;
@@ -88,9 +94,9 @@ function compactDiffStat(raw: string | null | undefined): string | null {
   return summary.length > 36 ? `${summary.slice(0, 35)}…` : summary;
 }
 
-/** Client-side Markdown stripper so even older persisted summaries render cleanly. */
+/** Client-side Markdown & leaked XML `<tool_call>` stripper so previews render cleanly. */
 function cleanPreviewText(raw: string): string {
-  const cleaned = raw
+  const cleaned = sanitizeXmlToolCalls(raw)
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
@@ -128,6 +134,7 @@ async function copyBranchMergeCmd(branch: string): Promise<void> {
 
 export function SubagentCard({
   nodeSignal,
+  arrivalIndex = 0,
   canDockToAgy = true,
   boards = [],
   currentBoardId = "",
@@ -141,8 +148,21 @@ export function SubagentCard({
   const node = nodeSignal.value;
   const [forkOpen, setForkOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [justSettled, setJustSettled] = useState(false);
+  const prevStatusRef = useRef<AgentNodeSummary["status"] | null>(null);
   const forkRef = useRef<HTMLDivElement>(null);
   const deleteRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const curStatus = node?.status ?? null;
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = curStatus;
+    if (prev && isActiveStatus(prev) && curStatus === "idle") {
+      setJustSettled(true);
+      const t = window.setTimeout(() => setJustSettled(false), 720);
+      return () => window.clearTimeout(t);
+    }
+  }, [node?.status]);
 
   useEffect(() => {
     if (!forkOpen) return;
@@ -187,6 +207,18 @@ export function SubagentCard({
   });
   const justBeamed = justBeamedSig.value;
 
+  const arrivalOriginSig = useComputed(() => {
+    const cur = nodeSignal.value;
+    return cur !== null ? justArrivedIds.value[cur.nodeId] ?? null : null;
+  });
+  const arrivalOrigin = arrivalOriginSig.value;
+
+  const isBeamSweepingSig = useComputed(() => {
+    const cur = nodeSignal.value;
+    return cur !== null && Boolean(beamSweepIds.value[cur.nodeId]);
+  });
+  const isBeamSweeping = isBeamSweepingSig.value;
+
   const active = node !== null && isActiveStatus(node.status);
   const now = clockNow.value;
 
@@ -199,6 +231,13 @@ export function SubagentCard({
 
   const isStreaming =
     node.status === "running" && node.activity.kind === "streaming";
+  const isTooling =
+    node.status === "compacting" ||
+    (node.status === "running" &&
+      (node.activity.kind === "tool" ||
+        node.activity.kind === "bash" ||
+        node.activity.kind === "peer"));
+  const staggerMs = STAGGER_MS[Math.min(arrivalIndex, STAGGER_MS.length - 1)] ?? 88;
   const titleIsHandle =
     node.title.trim().replace(/^@+/, "").toLowerCase() ===
     node.handle.trim().toLowerCase();
@@ -224,8 +263,13 @@ export function SubagentCard({
 
   return (
     <article
-      class={`subagent-card${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isHighlighted ? " is-highlighted" : ""}${forkOpen || confirmDelete ? " has-menu-open" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
-      style={{ "--card-brand": brandColor } as JSX.CSSProperties}
+      class={`subagent-card${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isTooling ? " is-tooling" : ""}${justSettled ? " is-just-settled" : ""}${arrivalOrigin === "agy" ? " is-arrive-agy" : arrivalOrigin === "direct" ? " is-arrive-direct" : ""}${isBeamSweeping ? " is-beam-sweeping" : ""}${isHighlighted ? " is-highlighted" : ""}${forkOpen || confirmDelete ? " has-menu-open" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
+      style={
+        {
+          "--card-brand": brandColor,
+          "--arrive-delay": `${staggerMs}ms`,
+        } as JSX.CSSProperties
+      }
       role="button"
       tabIndex={0}
       aria-label={`Open @${node.handle} detail view`}
@@ -470,8 +514,9 @@ export function SubagentCard({
             if (node.decodeTps && node.decodeTps > 0) {
               parts.push(`${Math.round(node.decodeTps)} tok/s`);
             }
-            if (node.contextPct !== null && node.contextPct !== undefined) {
-              parts.push(`${Math.round(node.contextPct)}% ctx`);
+            const ctxLabel = formatContextPct(node.contextPct, node.tokenTotal);
+            if (ctxLabel) {
+              parts.push(ctxLabel);
             } else if (node.tokenTotal > 0 && parts.length === 0) {
               parts.push(`${formatTokensCompact(node.tokenTotal)} tok`);
             }
@@ -486,13 +531,14 @@ export function SubagentCard({
             }
             return null;
           }
-          if (node.contextPct !== null && node.contextPct !== undefined) {
+          const ctxLabel = formatContextPct(node.contextPct, node.tokenTotal);
+          if (ctxLabel) {
             return (
               <span
-                class={`card-meta-metric${node.contextPct >= 80 ? " is-warn" : ""}`}
+                class={`card-meta-metric${node.contextPct !== null && node.contextPct !== undefined && node.contextPct >= 80 ? " is-warn" : ""}`}
                 title="Context window usage"
               >
-                {Math.round(node.contextPct)}% ctx
+                {ctxLabel}
               </span>
             );
           }

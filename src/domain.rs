@@ -430,6 +430,12 @@ pub struct HistorySessionMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_activity_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_status: Option<NodeStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_title: Option<String>,
@@ -540,6 +546,8 @@ pub enum TimelineBlock {
         text: String,
         #[serde(default)]
         collapsed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     ToolCall {
         tool_call_id: String,

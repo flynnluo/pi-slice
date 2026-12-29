@@ -1,6 +1,6 @@
 import type { JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { shortModelName } from "../bridge";
+import { formatContextPct, shortModelName } from "../bridge";
 import {
   AntigravityHubIcon,
   BrandIcon,
@@ -15,7 +15,7 @@ import {
   TrashIcon,
   statusOpticColor,
 } from "../icons";
-import { clockNow, isActiveStatus } from "../store/board";
+import { clockNow, historyOpen, isActiveStatus } from "../store/board";
 import type { BoardListEntry, BoardNodePreview } from "../types";
 import { BoardStatusCapsule } from "./OverviewView";
 
@@ -24,7 +24,7 @@ export interface GlobalBoardsViewProps {
   currentBoardId: string;
   onSelectBoard: (boardId: string) => void;
   onOpenNode: (boardId: string, nodeId: string) => void;
-  onCreateBoard: () => void;
+  onCreateBoard: () => Promise<string | null> | void;
   onRenameBoard: (boardId: string, title: string) => void;
   onDeleteBoard: (boardId: string) => void;
   onPruneEmptyBoards: () => void;
@@ -62,12 +62,12 @@ type PageSlot =
 
 const BOARD_ORDER_KEY = "pi-slice-board-order";
 const MINI_HUB_SIZE = 32;
-const MINI_HUB_X = 8;
+const MINI_HUB_X = 0;
 const MINI_HUB_Y = 4;
-const MINI_TRUNK_X = MINI_HUB_X + MINI_HUB_SIZE / 2; // 24px
+const MINI_TRUNK_X = MINI_HUB_X + MINI_HUB_SIZE / 2; // 16px
 const MINI_ROW_H = 54;
 const MINI_ROW_GAP = 7;
-const MINI_PILL_X = 42;
+const MINI_PILL_X = 34;
 const MINI_CHILD_INDENT = 16;
 const MINI_LIST_TOP = MINI_HUB_Y + MINI_HUB_SIZE + 8; // 44px
 const MAX_GLOBAL_NODES_PER_BOARD = 4;
@@ -134,7 +134,7 @@ function writeSavedOrder(ids: string[]): void {
 function formatRelativeTime(ts: number, now: number): string {
   if (!ts) return "";
   const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
-  if (diffSec < 45) return "just now";
+  if (diffSec < 60) return "just now";
   const m = Math.floor(diffSec / 60);
   if (m < 60) return `${m}m ago`;
   const h = Math.floor(m / 60);
@@ -162,13 +162,11 @@ function compactNodeTail(node: BoardNodePreview): {
   const active = isActiveStatus(node.status);
   if (active) {
     const hasTps = node.decodeTps != null && node.decodeTps > 0;
-    const hasCtx = node.contextPct != null && Number.isFinite(node.contextPct);
+    const ctxLabel = formatContextPct(node.contextPct);
     const metricText =
       node.activityKind === "streaming" && hasTps
         ? `${Math.round(node.decodeTps!)} tok/s`
-        : hasCtx
-          ? `${Math.round(node.contextPct!)}% ctx`
-          : null;
+        : ctxLabel;
     if (node.status === "spawning") {
       return { text: "Starting…", shortText: metricText, cls: "is-live" };
     }
@@ -202,7 +200,7 @@ function compactNodeTail(node: BoardNodePreview): {
       return { text: short, shortText: metricText, cls: "is-live" };
     }
     return {
-      text: hasCtx ? `Thinking · ${Math.round(node.contextPct!)}% ctx` : "Thinking…",
+      text: ctxLabel ? `Thinking · ${ctxLabel}` : "Thinking…",
       shortText: metricText,
       cls: "is-live",
     };
@@ -211,9 +209,9 @@ function compactNodeTail(node: BoardNodePreview): {
   if (node.status === "aborted") {
     return { text: "Aborted", shortText: "Aborted", cls: "is-warn" };
   }
-  if (node.contextPct != null && Number.isFinite(node.contextPct)) {
-    const label = `${Math.round(node.contextPct)}% ctx`;
-    return { text: label, shortText: label, cls: "" };
+  const settledCtx = formatContextPct(node.contextPct);
+  if (settledCtx) {
+    return { text: settledCtx, shortText: settledCtx, cls: "" };
   }
   return { text: null, shortText: null, cls: "" };
 }
@@ -537,9 +535,13 @@ export function GlobalBoardsView({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmPrune, setConfirmPrune] = useState(false);
+  const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const creatingBoardRef = useRef(false);
+  const createdTimerRef = useRef<number | null>(null);
   const edgeFlipTimerRef = useRef<number | null>(null);
   const deckFlipTimerRef = useRef<number | null>(null);
 
@@ -572,6 +574,19 @@ export function GlobalBoardsView({
     }
   }, [renamingId]);
 
+  // Prune stale board IDs from saved custom order whenever boards change
+  useEffect(() => {
+    const validIds = new Set(boards.map((b) => b.boardId));
+    setBoardOrder((prev) => {
+      const filtered = prev.filter((id) => validIds.has(id));
+      if (filtered.length !== prev.length) {
+        writeSavedOrder(filtered);
+        return filtered;
+      }
+      return prev;
+    });
+  }, [boards]);
+
   const goToPage = (index: number) => {
     const clamped = Math.max(0, Math.min(pages.length - 1, index));
     setActivePage(clamped);
@@ -581,13 +596,116 @@ export function GlobalBoardsView({
     }
   };
 
-  // Keyboard shortcuts: ←/→ paginate, Esc returns to current board
+  const triggerCreateBoard = async () => {
+    if (creatingBoardRef.current) return;
+    creatingBoardRef.current = true;
+    try {
+      if (renamingId) {
+        commitRename(renamingId);
+      }
+      if (document.activeElement instanceof HTMLButtonElement) {
+        document.activeElement.blur();
+      }
+      setConfirmDeleteId(null);
+      setConfirmPrune(false);
+      const newId = await onCreateBoard();
+      if (!newId) return;
+      setBoardOrder((prev) => {
+        if (prev.length === 0) return prev;
+        const next = [newId, ...prev.filter((id) => id !== newId)];
+        writeSavedOrder(next);
+        return next;
+      });
+      goToPage(0);
+      setJustCreatedId(newId);
+      if (createdTimerRef.current !== null) {
+        window.clearTimeout(createdTimerRef.current);
+      }
+      createdTimerRef.current = window.setTimeout(() => {
+        createdTimerRef.current = null;
+        setJustCreatedId((cur) => (cur === newId ? null : cur));
+      }, 650);
+    } finally {
+      creatingBoardRef.current = false;
+    }
+  };
+
+  // Keyboard shortcuts: ⌘N new board (even while renaming), ⌘K history, Space rename active, Enter open active, ←/→ paginate, Esc dismiss/return
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229 || renamingId) return;
+      if (e.isComposing || e.keyCode === 229) return;
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "n" &&
+        !historyOpen.peek() &&
+        (Boolean(renamingId) || !inEditable)
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        void triggerCreateBoard();
+        return;
+      }
+      if (renamingId) return;
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "k"
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenHistory();
+        return;
+      }
+      if (!inEditable && !historyOpen.peek() && target?.tagName !== "BUTTON") {
+        if (
+          (e.key === " " || e.code === "Space") &&
+          !e.metaKey &&
+          !e.ctrlKey &&
+          !e.altKey &&
+          !e.shiftKey
+        ) {
+          if (!confirmDeleteId && !confirmPrune) {
+            const activeBoard = orderedBoards.find((b) => b.boardId === currentBoardId);
+            if (activeBoard) {
+              e.preventDefault();
+              setRenameDraft(activeBoard.title);
+              setRenamingId(activeBoard.boardId);
+            }
+          }
+          return;
+        }
+        if (
+          e.key === "Enter" &&
+          !e.metaKey &&
+          !e.ctrlKey &&
+          !e.altKey &&
+          !e.shiftKey
+        ) {
+          if (!confirmDeleteId && !confirmPrune) {
+            const activeBoard = orderedBoards.find((b) => b.boardId === currentBoardId);
+            if (activeBoard) {
+              e.preventDefault();
+              onSelectBoard(activeBoard.boardId);
+            }
+          }
+          return;
+        }
+      }
       if (e.key === "Escape") {
         if (confirmDeleteId) {
           setConfirmDeleteId(null);
+        } else if (confirmPrune) {
+          setConfirmPrune(false);
         } else {
           onCloseGlobal?.();
         }
@@ -603,7 +721,20 @@ export function GlobalBoardsView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activePage, pages.length, renamingId, confirmDeleteId, onCloseGlobal]);
+  }, [
+    activePage,
+    pages.length,
+    renamingId,
+    renameDraft,
+    confirmDeleteId,
+    confirmPrune,
+    orderedBoards,
+    currentBoardId,
+    onSelectBoard,
+    onCloseGlobal,
+    onOpenHistory,
+    boards,
+  ]);
 
   useEffect(() => {
     if (!drag) {
@@ -637,6 +768,7 @@ export function GlobalBoardsView({
     return () => {
       if (edgeFlipTimerRef.current !== null) window.clearTimeout(edgeFlipTimerRef.current);
       if (deckFlipTimerRef.current !== null) window.clearTimeout(deckFlipTimerRef.current);
+      if (createdTimerRef.current !== null) window.clearTimeout(createdTimerRef.current);
     };
   }, []);
 
@@ -767,6 +899,7 @@ export function GlobalBoardsView({
 
   const renderBoardCard = (board: BoardListEntry) => {
     const isCurrent = board.boardId === currentBoardId;
+    const isJustCreated = board.boardId === justCreatedId;
     const isRenaming = renamingId === board.boardId;
     const isConfirming = confirmDeleteId === board.boardId;
     const isBoardDragging = dragBoardId === board.boardId;
@@ -793,7 +926,7 @@ export function GlobalBoardsView({
       <div
         key={board.boardId}
         draggable={!isRenaming && !isConfirming}
-        class={`gb-card${isCurrent ? " is-current" : ""}${isBoardDragging ? " is-board-dragging" : ""}${isReorderOver ? " is-reorder-target" : ""}${isNeutralDrop ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
+        class={`gb-card${isCurrent ? " is-current" : ""}${isJustCreated ? " is-just-created" : ""}${isRenaming ? " is-renaming" : ""}${isBoardDragging ? " is-board-dragging" : ""}${isReorderOver ? " is-reorder-target" : ""}${isNeutralDrop ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
         onClick={() => {
           if (!isRenaming && !isConfirming) {
             onSelectBoard(board.boardId);
@@ -844,6 +977,7 @@ export function GlobalBoardsView({
                 ref={renameInputRef}
                 type="text"
                 class="gb-rename-input"
+                style={{ width: `${Math.min(28, Math.max(11, renameDraft.length + 3))}ch` }}
                 value={renameDraft}
                 aria-label="Rename board"
                 onClick={(e) => e.stopPropagation()}
@@ -853,9 +987,11 @@ export function GlobalBoardsView({
                   if (e.isComposing || e.keyCode === 229) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
+                    e.stopPropagation();
                     commitRename(board.boardId);
                   } else if (e.key === "Escape") {
                     e.preventDefault();
+                    e.stopPropagation();
                     setRenamingId(null);
                   }
                 }}
@@ -917,7 +1053,7 @@ export function GlobalBoardsView({
                   <button
                     type="button"
                     class="gb-card-act-btn"
-                    title="Rename board"
+                    title={isCurrent ? "Rename board (Space)" : "Rename board"}
                     aria-label={`Rename ${board.title}`}
                     onClick={() => {
                       setConfirmDeleteId(null);
@@ -948,7 +1084,12 @@ export function GlobalBoardsView({
         <div class={`gb-mini-topo${agy.length > 0 && direct.length > 0 ? " is-dual-hub" : ""}`}>
           {agy.length === 0 && direct.length === 0 ? (
             <div class="gb-empty-board">
-              {drag ? "Drop to assign hub below" : "No agents yet"}
+              <span class="gb-empty-board-title">
+                {drag ? "Drop to assign hub below" : "No agents yet"}
+              </span>
+              {!drag ? (
+                <span class="gb-empty-board-sub">Click to open</span>
+              ) : null}
             </div>
           ) : (
             <>
@@ -1105,21 +1246,50 @@ export function GlobalBoardsView({
 
         <div class="gb-header-actions">
           {emptyCount > 0 ? (
-            <button
-              type="button"
-              class="gb-prune-btn"
-              title="Delete empty boards"
-              onClick={onPruneEmptyBoards}
-            >
-              Prune empty
-            </button>
+            confirmPrune ? (
+              <div class="pi-del-confirm-icons">
+                <button
+                  type="button"
+                  class="pi-del-cancel-btn"
+                  title="Cancel"
+                  aria-label="Cancel prune empty boards"
+                  onClick={() => setConfirmPrune(false)}
+                >
+                  <CloseIcon size={13} />
+                </button>
+                <button
+                  type="button"
+                  class="pi-del-confirm-pill"
+                  title="Confirm prune empty boards"
+                  aria-label={`Confirm prune ${emptyCount} empty boards`}
+                  onClick={() => {
+                    setConfirmPrune(false);
+                    onPruneEmptyBoards();
+                  }}
+                >
+                  Confirm
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                class="gb-prune-btn"
+                title="Delete empty boards"
+                onClick={() => {
+                  setConfirmDeleteId(null);
+                  setConfirmPrune(true);
+                }}
+              >
+                Prune empty ({emptyCount})
+              </button>
+            )
           ) : null}
           <button
             type="button"
             class="pi-icon-btn"
-            title="New board"
+            title="New board (⌘N)"
             aria-label="Create new board"
-            onClick={onCreateBoard}
+            onClick={() => void triggerCreateBoard()}
           >
             <PlusIcon size={16} />
           </button>
@@ -1250,7 +1420,7 @@ export function GlobalBoardsView({
                       key="new-board"
                       type="button"
                       class={`gb-new-card${dropTarget?.boardId === "__new__" ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
-                      onClick={onCreateBoard}
+                      onClick={() => void triggerCreateBoard()}
                       onDragOver={(e) => {
                         if (!drag) return;
                         e.preventDefault();

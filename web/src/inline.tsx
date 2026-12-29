@@ -204,7 +204,7 @@ function InlineStepsApp() {
     let disposed = false;
     let cursor = 0;
 
-    const app = new McpHostClient({ name: "Pi Slice Inline", version: "0.2.0-rc1" }, {}, { autoResize: true });
+    const app = new McpHostClient({ name: "Pi Slice Inline", version: "0.2.0-rc2" }, {}, { autoResize: true });
     appRef.current = app;
 
     const applyHostCtx = (ctx: ReturnType<McpHostClient["getHostContext"]>) => {
@@ -601,13 +601,25 @@ function InlineStepsApp() {
                 : shortModel(row.model);
             const showActivity =
               running || row.status === "error" || row.status === "aborted";
+            const phaseToneCls =
+              row.status === "running" && row.activityKind === "streaming"
+                ? " is-streaming"
+                : row.status === "compacting" ||
+                    (row.status === "running" &&
+                      (row.activityKind === "tool" ||
+                        row.activityKind === "bash" ||
+                        row.activityKind === "peer"))
+                  ? " is-tooling"
+                  : running
+                    ? " is-thinking"
+                    : "";
 
             return (
               <button
                 key={row.key}
                 type="button"
                 role="listitem"
-                class={`inline-step-row${row.status === "error" ? " is-error" : ""}${row.status === "aborted" ? " is-aborted" : ""}${focusedKey === row.key ? " is-focused" : ""}`}
+                class={`inline-step-row${phaseToneCls}${row.status === "error" ? " is-error" : ""}${row.status === "aborted" ? " is-aborted" : ""}${focusedKey === row.key ? " is-focused" : ""}`}
                 title={`Focus @${row.handle} in Pi Slice`}
                 onClick={() => openPanel(row.key, row.nodeId, row.handle)}
               >

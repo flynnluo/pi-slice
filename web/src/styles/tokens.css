@@ -105,12 +105,14 @@
   --brand-mistral: light-dark(#d97706, #fbbf24);
   --brand-other: light-dark(#64748b, #94a3b8);
 
-  /* Semantic Traffic-Light LED Palette (Red / Orange / Yellow / Green / Slate) */
-  --led-green: light-dark(#16a34a, #4ade80);
-  --led-yellow: light-dark(#ca8a04, #facc15);
-  --led-orange: light-dark(#ea580c, #fb923c);
-  --led-red: light-dark(#dc2626, #f87171);
-  --led-slate: light-dark(#94a3b8, #64748b);
+  /* Semantic 7-State Traffic-Light LED Palette (Motion = Energy, Color = Meaning) */
+  --led-green: light-dark(#16a34a, #4ade80);   /* Idle / Ready (strictly static) */
+  --led-cyan: light-dark(#0284c7, #38bdf8);    /* Streaming output (fluid ripple) */
+  --led-violet: light-dark(#7c3aed, #a78bfa);  /* Tool / Bash / Peer / Compacting (pulse beat) */
+  --led-yellow: light-dark(#ca8a04, #facc15);  /* Spawning / Thinking (calm breathe) */
+  --led-orange: light-dark(#ea580c, #fb923c);  /* Aborted (strictly static) */
+  --led-red: light-dark(#dc2626, #f87171);     /* Error (strictly static + subtle halo) */
+  --led-slate: light-dark(#94a3b8, #64748b);   /* Hibernated / Archived (muted static) */
 
   /* Geometry & Motion */
   --radius-xs: 4px;
@@ -125,8 +127,10 @@
   );
 
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-arrive: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-snap: cubic-bezier(0.2, 0, 0, 1);
   --dur-fast: 120ms;
-  --dur-view: 160ms;
+  --dur-view: 170ms;
 }
 
 [data-theme="light"] {
@@ -146,6 +150,10 @@
   display: inline-block;
   border-radius: 50%;
   flex-shrink: 0;
+  transition:
+    background-color 420ms ease,
+    box-shadow 420ms ease,
+    opacity 320ms ease;
 }
 
 .pi-led-sm {
@@ -167,52 +175,60 @@
   pointer-events: none;
 }
 
-/* Yellow breathing: spawning / thinking / tool execution */
+/* Yellow calm breathing: spawning / thinking */
 .pi-led.is-thinking {
   background: var(--led-yellow);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--led-yellow) 55%, transparent);
-  animation: pi-led-breathe 1.5s ease-in-out infinite;
+  box-shadow: 0 0 6px color-mix(in srgb, var(--led-yellow) 50%, transparent);
+  animation: pi-led-breathe 1.9s ease-in-out infinite;
 }
 
-.pi-led.is-thinking::after {
-  border: 1.5px solid var(--led-yellow);
-  animation: pi-led-ring 1.8s var(--ease-spring) infinite;
+/* Violet rhythmic beat: tool / bash / peer / compacting */
+.pi-led.is-tooling,
+.pi-led.is-compacting {
+  background: var(--led-violet);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--led-violet) 55%, transparent);
+  animation: pi-led-pulse-beat 1.25s ease-in-out infinite;
 }
 
-/* Green ripple: actively streaming output */
+/* Cyan vibrant ripple: actively streaming output */
 .pi-led.is-streaming {
-  background: var(--led-green);
-  box-shadow: 0 0 7px color-mix(in srgb, var(--led-green) 60%, transparent);
+  background: var(--led-cyan);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--led-cyan) 68%, transparent);
 }
 
 .pi-led.is-streaming::after {
-  border: 1.5px solid var(--led-green);
-  animation: pi-led-ring 1.35s var(--ease-spring) infinite;
+  border: 1.5px solid var(--led-cyan);
+  animation: pi-led-ring 1.15s var(--ease-arrive) infinite;
 }
 
-/* Green steady: settled cleanly & ready */
+/* Green steady: strictly settled cleanly & ready */
 .pi-led.is-idle {
   background: var(--led-green);
-  opacity: 0.9;
+  opacity: 0.94;
 }
 
-/* Orange breathing: compacting context */
-.pi-led.is-compacting {
-  background: var(--led-orange);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--led-orange) 50%, transparent);
-  animation: pi-led-breathe 1.6s ease-in-out infinite;
-}
-
-/* Orange steady: aborted */
+/* Orange steady: strictly aborted */
 .pi-led.is-aborted {
   background: var(--led-orange);
-  opacity: 0.92;
+  opacity: 0.94;
 }
 
 /* Red subtle danger halo: error */
 .pi-led.is-error {
   background: var(--led-red);
   box-shadow: 0 0 6px color-mix(in srgb, var(--led-red) 55%, transparent);
+}
+
+/* Shared bi-color split LED: simultaneous error (red) + aborted (orange) */
+.pi-led.is-mixed-issue {
+  background: linear-gradient(
+    135deg,
+    var(--led-red) 0 49%,
+    var(--led-orange) 51% 100%
+  );
+  box-shadow:
+    -1px -1px 4px color-mix(in srgb, var(--led-red) 42%, transparent),
+    1px 1px 4px color-mix(in srgb, var(--led-orange) 38%, transparent);
 }
 
 /* Muted slate: hibernated / sleeping */
@@ -228,19 +244,35 @@
     transform: scale(1);
   }
   50% {
-    opacity: 0.55;
+    opacity: 0.52;
     transform: scale(0.84);
+  }
+}
+
+@keyframes pi-led-pulse-beat {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  28% {
+    opacity: 0.62;
+    transform: scale(0.82);
+  }
+  56% {
+    opacity: 1;
+    transform: scale(1.06);
   }
 }
 
 @keyframes pi-led-ring {
   0% {
-    opacity: 0.72;
+    opacity: 0.8;
     transform: scale(0.65);
   }
   100% {
     opacity: 0;
-    transform: scale(1.85);
+    transform: scale(1.95);
   }
 }
 

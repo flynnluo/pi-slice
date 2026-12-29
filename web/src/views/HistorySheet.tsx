@@ -1,16 +1,27 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { BackIcon, CloseIcon, StatusLed, TrashIcon } from "../icons";
+import {
+  BackIcon,
+  ChevronIcon,
+  CloseIcon,
+  ForkIcon,
+  IssuesSplitLed,
+  ResumeIcon,
+  StatusLed,
+  TrashIcon,
+} from "../icons";
 import { isActiveStatus } from "../store/board";
 import type {
   HistoryPreview,
   HistorySessionMeta,
+  NodeStatus,
   ProviderBrand,
   PullMode,
   TimelineBlock,
   TimelineItem,
 } from "../types";
 import { MarkdownBlock } from "./MarkdownBlock";
+import { sanitizeXmlToolCalls } from "./xmlToolSanitizer";
 
 export interface HistorySheetProps {
   open: boolean;
@@ -80,16 +91,25 @@ function compactCwd(cwd: string): string {
   return `…/${parts.slice(-2).join("/")}`;
 }
 
-/** Strips raw markdown tokens (`###`, `**`, backticks, list prefixes) for crisp card snippets. */
+/** Strips raw markdown tokens and leaked XML `<tool_call>` tags for crisp card snippets. */
 function cleanMarkdownSnippet(raw: string): string {
   if (!raw) return "";
-  return raw
+  return sanitizeXmlToolCalls(raw)
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/^#{1,6}\s+/gm, "")
     .replace(/^\s*[-*+>]+\s+/gm, "")
     .replace(/[*_`~]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function resolveEffectiveStatus(s: HistorySessionMeta): NodeStatus | null {
+  return s.liveStatus ?? s.terminalStatus ?? null;
+}
+
+function isIssueSession(s: HistorySessionMeta): boolean {
+  const st = resolveEffectiveStatus(s);
+  return st === "error" || st === "aborted";
 }
 
 async function copyPreviewText(text: string): Promise<boolean> {
@@ -118,16 +138,69 @@ async function copyPreviewText(text: string): Promise<boolean> {
   }
 }
 
+function formatThoughtDuration(ms: number): string {
+  if (ms < 1000) return "<1s";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
+}
+
+function HistoryThinkingBlock({
+  text,
+  durationMs,
+}: {
+  text: string;
+  durationMs?: number | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const label =
+    durationMs != null && durationMs > 0
+      ? `Thought for ${formatThoughtDuration(durationMs)}`
+      : "Thought process";
+  const lineCount = text.length > 0 ? text.split("\n").length : 0;
+  const tooltip =
+    text.length > 0
+      ? lineCount > 1
+        ? `${lineCount} lines`
+        : `${text.length} chars`
+      : undefined;
+
+  return (
+    <div class={`dv-thinking${open ? " is-open" : ""}`}>
+      <button
+        type="button"
+        class="dv-thinking-toggle"
+        aria-expanded={open}
+        title={tooltip}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span>{label}</span>
+        <ChevronIcon
+          size={11}
+          direction={open ? "down" : "right"}
+          className="dv-chevron-svg dv-ghost-chevron"
+        />
+      </button>
+      {open && text.length > 0 ? (
+        <pre class="dv-thinking-body">{text}</pre>
+      ) : null}
+    </div>
+  );
+}
+
 function renderPreviewBlock(block: TimelineBlock, idx: number, cwd: string) {
   switch (block.type) {
     case "text":
       return <MarkdownBlock key={idx} text={block.text} cwd={cwd} />;
     case "thinking":
       return (
-        <details key={idx} class="hs-preview-thinking">
-          <summary>Thinking ({block.text.length} chars)</summary>
-          <pre class="hs-preview-pre">{block.text}</pre>
-        </details>
+        <HistoryThinkingBlock
+          key={idx}
+          text={block.text}
+          durationMs={block.durationMs}
+        />
       );
     case "tool_call":
       return (
@@ -172,26 +245,32 @@ function renderPreviewBlock(block: TimelineBlock, idx: number, cwd: string) {
 }
 
 function PreviewItem({ item, cwd }: { item: TimelineItem; cwd: string }) {
+  const showRoleHeader =
+    item.role !== "user" && item.role !== "assistant";
+  const roleLabel =
+    item.role === "bash"
+      ? "Shell"
+      : item.role === "peer"
+        ? "Peer"
+        : "System";
+
   return (
     <div class={`hs-msg hs-msg-${item.role}`}>
-      <div class="hs-msg-role">
-        {item.role === "user"
-          ? "User"
-          : item.role === "assistant"
-            ? "Assistant"
-            : item.role === "bash"
-              ? "Shell"
-              : item.role === "peer"
-                ? "Peer"
-                : "System"}
-        {item.model && <span class="hs-msg-model">{shortModel(item.model)}</span>}
-      </div>
+      {showRoleHeader ? (
+        <div class="hs-msg-role">
+          {roleLabel}
+          {item.model && <span class="hs-msg-model">{shortModel(item.model)}</span>}
+        </div>
+      ) : null}
       <div class="hs-msg-body">
         {item.blocks.map((block, idx) => renderPreviewBlock(block, idx, cwd))}
         {item.errorMessage && (
           <div class="hs-preview-notice is-error">{item.errorMessage}</div>
         )}
       </div>
+      {item.role === "assistant" && item.model ? (
+        <div class="hs-msg-meta-foot">{shortModel(item.model)}</div>
+      ) : null}
     </div>
   );
 }
@@ -214,10 +293,12 @@ export function HistorySheet({
 }: HistorySheetProps) {
   const [query, setQuery] = useState("");
   const [workspaceOnly, setWorkspaceOnly] = useState(Boolean(workspaceCwd));
+  const [issuesOnly, setIssuesOnly] = useState(false);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
   const [deletingPath, setDeletingPath] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -232,6 +313,39 @@ export function HistorySheet({
     return () => cancelAnimationFrame(raf);
   }, [open]);
 
+  const scopeSessions = useMemo(() => {
+    if (!workspaceOnly || !workspaceCwd) return sessions;
+    return sessions.filter((s) => matchesWorkspace(s.cwd, workspaceCwd));
+  }, [sessions, workspaceOnly, workspaceCwd]);
+
+  const issueStats = useMemo(() => {
+    let count = 0;
+    let hasError = false;
+    let hasAborted = false;
+    for (const s of scopeSessions) {
+      const st = resolveEffectiveStatus(s);
+      if (st === "error") {
+        count += 1;
+        hasError = true;
+      } else if (st === "aborted") {
+        count += 1;
+        hasAborted = true;
+      }
+    }
+    return { count, hasError, hasAborted };
+  }, [scopeSessions]);
+
+  useEffect(() => {
+    if (issuesOnly && issueStats.count === 0) {
+      setIssuesOnly(false);
+    }
+  }, [issuesOnly, issueStats.count]);
+
+  const filteredSessions = useMemo(() => {
+    if (!issuesOnly) return scopeSessions;
+    return scopeSessions.filter(isIssueSession);
+  }, [scopeSessions, issuesOnly]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -245,24 +359,46 @@ export function HistorySheet({
         } else {
           onClose();
         }
+        return;
+      }
+      if (filteredSessions.length === 0) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const curIdx = selectedPath
+          ? filteredSessions.findIndex((s) => s.filePath === selectedPath)
+          : -1;
+        const nextIdx =
+          e.key === "ArrowDown"
+            ? curIdx < 0
+              ? 0
+              : (curIdx + 1) % filteredSessions.length
+            : curIdx < 0
+              ? filteredSessions.length - 1
+              : (curIdx - 1 + filteredSessions.length) % filteredSessions.length;
+        const target = filteredSessions[nextIdx];
+        if (target) {
+          setSelectedPath(target.filePath);
+          if (isWide) onSelectPreview(target.filePath);
+          requestAnimationFrame(() => {
+            const card = listRef.current?.querySelector<HTMLElement>(
+              `[data-session-path="${CSS.escape(target.filePath)}"]`,
+            );
+            card?.scrollIntoView({ block: "nearest" });
+          });
+        }
+      } else if (
+        e.key === "Enter" &&
+        !isWide &&
+        selectedPath &&
+        document.activeElement !== inputRef.current
+      ) {
+        e.preventDefault();
+        onSelectPreview(selectedPath);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, isWide, onClose, selectedPath, confirmDeletePath]);
-
-  useEffect(() => {
-    return () => {
-      if (debounceRef.current !== null) {
-        window.clearTimeout(debounceRef.current);
-      }
-    };
-  }, []);
-
-  const filteredSessions = useMemo(() => {
-    if (!workspaceOnly || !workspaceCwd) return sessions;
-    return sessions.filter((s) => matchesWorkspace(s.cwd, workspaceCwd));
-  }, [sessions, workspaceOnly, workspaceCwd]);
+  }, [open, isWide, onClose, selectedPath, confirmDeletePath, filteredSessions, onSelectPreview]);
 
   useEffect(() => {
     if (!open || !isWide) return;
@@ -351,15 +487,27 @@ export function HistorySheet({
 
   const listPane = (
     <div
+      ref={listRef}
       class={`hs-list${isWide ? " is-wide" : ""}`}
       role="listbox"
-      aria-label="Archived pi sessions"
+      aria-label="Pi sessions"
     >
       {loading && filteredSessions.length === 0 ? (
         <div class="hs-empty">Loading local pi sessions…</div>
       ) : filteredSessions.length === 0 ? (
         <div class="hs-empty">
-          {workspaceOnly && sessions.length > 0 ? (
+          {issuesOnly ? (
+            <>
+              No issues in this scope.{" "}
+              <button
+                type="button"
+                class="hs-link-btn"
+                onClick={() => setIssuesOnly(false)}
+              >
+                Show all ({scopeSessions.length})
+              </button>
+            </>
+          ) : workspaceOnly && sessions.length > 0 ? (
             <>
               No sessions matched this workspace.{" "}
               <button
@@ -371,7 +519,7 @@ export function HistorySheet({
               </button>
             </>
           ) : (
-            "No archived pi sessions found."
+            "No pi sessions found."
           )}
         </div>
       ) : (
@@ -381,6 +529,7 @@ export function HistorySheet({
           const isSelected = selectedPath === session.filePath;
           const snippet = cleanMarkdownSnippet(session.preview);
           const isMounted = Boolean(session.boardId && session.nodeId);
+          const effectiveStatus = resolveEffectiveStatus(session);
           const isLiveRunning =
             session.liveStatus != null && isActiveStatus(session.liveStatus);
           const metaParts: string[] = [shortModel(session.model)];
@@ -392,7 +541,8 @@ export function HistorySheet({
           return (
             <div
               key={session.filePath}
-              class={`hs-session-card${isSelected ? " is-selected" : ""}${isConfirming ? " is-confirming" : ""}${isConfirming && isLiveRunning ? " is-confirm-running" : ""}`}
+              data-session-path={session.filePath}
+              class={`hs-session-card${isSelected ? " is-selected" : ""}${effectiveStatus === "error" ? " is-err-card" : effectiveStatus === "aborted" ? " is-abort-card" : ""}${isConfirming ? " is-confirming" : ""}${isConfirming && isLiveRunning ? " is-confirm-running" : ""}`}
             >
               <button
                 type="button"
@@ -411,9 +561,9 @@ export function HistorySheet({
                     <span class="hs-session-title">
                       {session.title || session.sessionId.slice(0, 8)}
                     </span>
-                    {session.liveStatus ? (
+                    {effectiveStatus ? (
                       <StatusLed
-                        status={session.liveStatus}
+                        status={effectiveStatus}
                         activityKind={session.liveActivityKind}
                         size="sm"
                       />
@@ -447,8 +597,12 @@ export function HistorySheet({
                   {metaParts.join(" · ")}
                 </div>
 
-                {snippet ? (
+                {effectiveStatus === "error" && session.lastError ? (
+                  <div class="hs-session-error-line">{session.lastError}</div>
+                ) : snippet ? (
                   <div class="hs-session-snippet">{snippet}</div>
+                ) : effectiveStatus === "aborted" ? (
+                  <div class="hs-session-abort-line">Aborted before completion.</div>
                 ) : null}
               </button>
 
@@ -512,45 +666,6 @@ export function HistorySheet({
     selectedMeta?.boardId && selectedMeta?.nodeId && onJumpToNode,
   );
 
-  const footerActions = inPreview && selectedPath ? (
-    <div class={`hs-footer${isWide ? " is-wide" : ""}`}>
-      <div class="hs-footer-hint">
-        {selectedIsMounted
-          ? `Mounted on ${selectedMeta?.boardTitle || "board"}. Jump or Fork a copy.`
-          : "Fork clones safely; Resume opens original."}
-      </div>
-      <div class="hs-footer-actions">
-        {selectedIsMounted ? (
-          <button
-            type="button"
-            class="hs-btn hs-btn-secondary"
-            onClick={() => onJumpToNode?.(selectedMeta!.boardId!, selectedMeta!.nodeId!)}
-            title={`Jump to live session on ${selectedMeta?.boardTitle || "board"}`}
-          >
-            Jump to Board
-          </button>
-        ) : (
-          <button
-            type="button"
-            class="hs-btn hs-btn-secondary"
-            onClick={() => onPull(selectedPath, "adopt")}
-            title="Attach and continue the original .jsonl session directly"
-          >
-            Resume
-          </button>
-        )}
-        <button
-          type="button"
-          class="hs-btn hs-btn-primary"
-          onClick={() => onPull(selectedPath, "fork")}
-          title="Clone into a safe independent copy on this board"
-        >
-          Fork
-        </button>
-      </div>
-    </div>
-  ) : null;
-
   const previewPane = (
     <div class="hs-preview-pane">
       {!isWide || selectedPath ? (
@@ -571,8 +686,8 @@ export function HistorySheet({
             <span class="hs-preview-nav-label">Preview</span>
           )}
 
-          {onDeleteSession && selectedPath ? (
-            confirmDeletePath === selectedPath ? (
+          {selectedPath ? (
+            confirmDeletePath === selectedPath && onDeleteSession ? (
               <div class="pi-del-confirm-icons">
                 <button
                   type="button"
@@ -596,15 +711,47 @@ export function HistorySheet({
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                class="hs-row-del-btn is-preview"
-                title="Delete archived .jsonl session"
-                aria-label="Delete session"
-                onClick={() => setConfirmDeletePath(selectedPath)}
-              >
-                <TrashIcon size={14} />
-              </button>
+              <div class="hs-preview-actions">
+                <button
+                  type="button"
+                  class="hs-preview-act-btn"
+                  title={
+                    selectedIsMounted
+                      ? `Resume on ${selectedMeta?.boardTitle || "board"}`
+                      : "Resume original session"
+                  }
+                  aria-label="Resume session"
+                  onClick={() => {
+                    if (selectedIsMounted) {
+                      onJumpToNode?.(selectedMeta!.boardId!, selectedMeta!.nodeId!);
+                    } else {
+                      onPull(selectedPath, "adopt");
+                    }
+                  }}
+                >
+                  <ResumeIcon size={15} />
+                </button>
+                <button
+                  type="button"
+                  class="hs-preview-act-btn"
+                  title="Fork into a new copy"
+                  aria-label="Fork session"
+                  onClick={() => onPull(selectedPath, "fork")}
+                >
+                  <ForkIcon size={15} />
+                </button>
+                {onDeleteSession ? (
+                  <button
+                    type="button"
+                    class="hs-preview-act-btn is-del"
+                    title="Delete session"
+                    aria-label="Delete session"
+                    onClick={() => setConfirmDeletePath(selectedPath)}
+                  >
+                    <TrashIcon size={15} />
+                  </button>
+                ) : null}
+              </div>
             )
           ) : null}
         </div>
@@ -622,9 +769,21 @@ export function HistorySheet({
             <div class="hs-preview-sub">
               <span>{shortModel(preview.meta.model)}</span>
               <span>·</span>
-              <span>{preview.meta.messageCount} messages</span>
-              <span>·</span>
-              <span>{formatBytes(preview.meta.fileSize)}</span>
+              <span>
+                {preview.meta.messageCount}{" "}
+                {preview.meta.messageCount === 1 ? "message" : "messages"}
+              </span>
+              {preview.meta.fileSize > 0 ? (
+                <>
+                  <span>·</span>
+                  <span>{formatBytes(preview.meta.fileSize)}</span>
+                </>
+              ) : (
+                <>
+                  <span>·</span>
+                  <span>Board only</span>
+                </>
+              )}
             </div>
             {preview.meta.cwd && (
               <div class="hs-preview-cwd" title={preview.meta.cwd}>
@@ -660,7 +819,6 @@ export function HistorySheet({
         </div>
       )}
 
-      {isWide ? footerActions : null}
     </div>
   );
 
@@ -720,26 +878,49 @@ export function HistorySheet({
             </div>
 
             <div class="hs-toolbar-row2">
-              <div class="hs-filter-tabs" role="tablist" aria-label="Workspace filter">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={workspaceOnly}
-                  class={`hs-filter-tab${workspaceOnly ? " is-active" : ""}`}
-                  onClick={() => setWorkspaceOnly(true)}
-                  disabled={!workspaceCwd}
-                >
-                  This workspace
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={!workspaceOnly}
-                  class={`hs-filter-tab${!workspaceOnly ? " is-active" : ""}`}
-                  onClick={() => setWorkspaceOnly(false)}
-                >
-                  All
-                </button>
+              <div class="hs-toolbar-filters">
+                <div class="hs-filter-tabs" role="tablist" aria-label="Workspace filter">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={workspaceOnly}
+                    class={`hs-filter-tab${workspaceOnly ? " is-active" : ""}`}
+                    onClick={() => setWorkspaceOnly(true)}
+                    disabled={!workspaceCwd}
+                  >
+                    Workspace
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={!workspaceOnly}
+                    class={`hs-filter-tab${!workspaceOnly ? " is-active" : ""}`}
+                    onClick={() => setWorkspaceOnly(false)}
+                  >
+                    All
+                  </button>
+                </div>
+
+                {issueStats.count > 0 ? (
+                  <button
+                    type="button"
+                    class={`hs-issues-pill${issuesOnly ? " is-active" : ""}${issueStats.hasError && issueStats.hasAborted ? " is-mixed" : issueStats.hasError ? " is-err" : " is-abort"}`}
+                    aria-pressed={issuesOnly}
+                    onClick={() => setIssuesOnly((v) => !v)}
+                    title={
+                      issuesOnly
+                        ? "Showing error & aborted sessions (click to show all)"
+                        : "Filter to error & aborted sessions"
+                    }
+                  >
+                    <IssuesSplitLed
+                      hasError={issueStats.hasError}
+                      hasAborted={issueStats.hasAborted}
+                      size="sm"
+                    />
+                    <span>Issues · {issueStats.count}</span>
+                  </button>
+                ) : null}
               </div>
               <span class="hs-count">⌘K</span>
             </div>
@@ -750,8 +931,6 @@ export function HistorySheet({
           {showList ? listPane : null}
           {showPreview ? previewPane : null}
         </div>
-
-        {!isWide ? footerActions : null}
       </aside>
     </div>
   );

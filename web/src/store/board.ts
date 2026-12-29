@@ -78,7 +78,13 @@ export const defaultModel = signal<string | null>(null);
 export const defaultThinking = signal<ThinkingEffort | null>(null);
 export const hoveredNodeId = signal<string | null>(null);
 export const activeView = signal<"global" | "overview" | "detail">("overview");
+export const navDirection = signal<
+  "drill-in" | "drill-out" | "zoom-out" | "zoom-in" | "sib-next" | "sib-prev" | "none"
+>("none");
 export const selectedNodeId = signal<string | null>(null);
+export const justArrivedIds = signal<Record<string, "agy" | "direct">>({});
+export const portalFlashSeq = signal<number>(0);
+export const beamSweepIds = signal<Record<string, boolean>>({});
 export const historyOpen = signal<boolean>(false);
 export const graphCollapsed = signal<boolean>(false);
 export const isGlobalSurface = signal<boolean>(false);
@@ -101,6 +107,11 @@ export const pendingAutoFollowBoard = signal<{
 const nodeSignals = new Map<string, Signal<AgentNodeSummary | null>>();
 const pulseTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const beamConfirmTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const arrivalTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const beamSweepTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const seenNodeIds = new Set<string>();
+const ARRIVAL_TTL_MS = 520;
+const BEAM_SWEEP_TTL_MS = 380;
 
 const TOAST_EXIT_MS = 180;
 const TOAST_RESUME_MIN_MS = 1200;
@@ -320,21 +331,77 @@ export function dismissToast(): void {
   startToastExit(cur.id);
 }
 
+export function markNodesArrived(
+  entries: ReadonlyArray<{ nodeId: string; origin: "agy" | "direct" }>,
+): void {
+  if (entries.length === 0) return;
+  let hasAgy = false;
+  const next = { ...justArrivedIds.peek() };
+  for (const { nodeId, origin } of entries) {
+    seenNodeIds.add(nodeId);
+    next[nodeId] = origin;
+    if (origin === "agy") hasAgy = true;
+    const prev = arrivalTimers.get(nodeId);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      arrivalTimers.delete(nodeId);
+      const cur = justArrivedIds.peek();
+      if (cur[nodeId]) {
+        const copy = { ...cur };
+        delete copy[nodeId];
+        justArrivedIds.value = copy;
+      }
+    }, ARRIVAL_TTL_MS);
+    arrivalTimers.set(nodeId, timer);
+  }
+  justArrivedIds.value = next;
+  if (hasAgy) {
+    portalFlashSeq.value = portalFlashSeq.peek() + 1;
+  }
+}
+
+export function clearSeenNodes(): void {
+  seenNodeIds.clear();
+  for (const timer of arrivalTimers.values()) {
+    clearTimeout(timer);
+  }
+  arrivalTimers.clear();
+  if (Object.keys(justArrivedIds.peek()).length > 0) {
+    justArrivedIds.value = {};
+  }
+}
+
 export function openGlobalView(): void {
   hoveredNodeId.value = null;
+  navDirection.value = "zoom-out";
   activeView.value = "global";
 }
 
 export function openNodeDetail(nodeId: string): void {
+  const curView = activeView.peek();
+  const prevId = selectedNodeId.peek();
+  if (curView === "detail" && prevId && prevId !== nodeId) {
+    const order = nodeOrder.peek();
+    const prevIdx = order.indexOf(prevId);
+    const nextIdx = order.indexOf(nodeId);
+    navDirection.value =
+      prevIdx >= 0 && nextIdx >= 0 && nextIdx < prevIdx ? "sib-prev" : "sib-next";
+  } else if (curView === "global") {
+    navDirection.value = "zoom-in";
+  } else {
+    navDirection.value = "drill-in";
+  }
   selectedNodeId.value = nodeId;
   activeView.value = "detail";
 }
 
 export function backToOverview(): void {
+  const curView = activeView.peek();
+  navDirection.value = curView === "global" ? "zoom-in" : "drill-out";
   activeView.value = "overview";
 }
 
-export function clearActiveBoard(): void {
+export function clearActiveBoard(preserveGlobal = false): void {
   batch(() => {
     boardMeta.value = null;
     for (const [id, sig] of nodeSignals.entries()) {
@@ -347,7 +414,9 @@ export function clearActiveBoard(): void {
     clearAllBeamPulses();
     hoveredNodeId.value = null;
     selectedNodeId.value = null;
-    activeView.value = "overview";
+    if (!(preserveGlobal && activeView.peek() === "global")) {
+      activeView.value = "overview";
+    }
   });
 }
 
@@ -420,6 +489,22 @@ export function triggerLocalBeamPulse(
     kind,
     timestamp: Date.now(),
   });
+  if (toTarget === "agy") {
+    const next = { ...beamSweepIds.peek(), [fromNodeId]: true };
+    beamSweepIds.value = next;
+    const prev = beamSweepTimers.get(fromNodeId);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      beamSweepTimers.delete(fromNodeId);
+      const cur = beamSweepIds.peek();
+      if (cur[fromNodeId]) {
+        const copy = { ...cur };
+        delete copy[fromNodeId];
+        beamSweepIds.value = copy;
+      }
+    }, BEAM_SWEEP_TTL_MS);
+    beamSweepTimers.set(fromNodeId, timer);
+  }
 }
 
 /**
@@ -470,12 +555,21 @@ function sortNodeIdsNewestFirst(nodes: readonly AgentNodeSummary[]): string[] {
 }
 
 export function upsertNodeSummary(node: AgentNodeSummary): void {
+  const wasUnseen = !seenNodeIds.has(node.nodeId);
   const sig = ensureNodeSignal(node.nodeId);
   sig.value = node;
 
   const order = nodeOrder.peek();
   if (!order.includes(node.nodeId)) {
     nodeOrder.value = [node.nodeId, ...order];
+  }
+  if (wasUnseen) {
+    markNodesArrived([
+      {
+        nodeId: node.nodeId,
+        origin: node.parent.kind === "direct" ? "direct" : "agy",
+      },
+    ]);
   }
   if (clockRunning && isActiveStatus(node.status)) {
     scheduleClockTick();
@@ -522,11 +616,17 @@ export function removeNodeSummary(nodeId: string): void {
 export function applyBoardSnapshot(
   snapshot: BoardSnapshot,
   preserveSelection = true,
+  preserveView = false,
 ): void {
+  const newlyArrived: Array<{ nodeId: string; origin: "agy" | "direct" }> = [];
   batch(() => {
     const prevBoardId = boardMeta.peek()?.boardId;
     const switchedBoard =
       prevBoardId !== undefined && prevBoardId !== snapshot.boardId;
+
+    if (switchedBoard) {
+      clearSeenNodes();
+    }
 
     boardMeta.value = {
       boardId: snapshot.boardId,
@@ -541,6 +641,12 @@ export function applyBoardSnapshot(
     const incomingIds = new Set<string>();
     for (const node of snapshot.nodes) {
       incomingIds.add(node.nodeId);
+      if (!seenNodeIds.has(node.nodeId)) {
+        newlyArrived.push({
+          nodeId: node.nodeId,
+          origin: node.parent.kind === "direct" ? "direct" : "agy",
+        });
+      }
       const sig = ensureNodeSignal(node.nodeId);
       sig.value = node;
     }
@@ -550,6 +656,7 @@ export function applyBoardSnapshot(
       if (!incomingIds.has(id)) {
         sig.value = null;
         nodeSignals.delete(id);
+        seenNodeIds.delete(id);
         removeNodeStream(id);
       }
     }
@@ -569,9 +676,14 @@ export function applyBoardSnapshot(
     const curSelected = selectedNodeId.peek();
     if (!preserveSelection || (curSelected && !incomingIds.has(curSelected))) {
       selectedNodeId.value = null;
-      activeView.value = "overview";
+      if (!preserveView) {
+        activeView.value = "overview";
+      }
     }
   });
+  if (newlyArrived.length > 0) {
+    markNodesArrived(newlyArrived);
+  }
   if (clockRunning) {
     scheduleClockTick();
   }

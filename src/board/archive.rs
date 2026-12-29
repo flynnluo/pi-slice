@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::board::storage::normalize_workspace_cwd;
 use crate::domain::{
-    HistoryPreview, HistorySessionMeta, ProviderBrand, SessionTreeEntry, TimelineBlock,
+    HistoryPreview, HistorySessionMeta, NodeStatus, ProviderBrand, SessionTreeEntry, TimelineBlock,
     TimelineItem, TimelineRole, TokenUsage, ToolDiff,
 };
 use crate::util;
@@ -176,6 +176,8 @@ fn scan_session_meta(path: &Path) -> Option<HistorySessionMeta> {
     let mut latest_preview: Option<String> = None;
     let mut model: Option<String> = None;
     let mut message_count: usize = 0;
+    let mut last_assistant_outcome: Option<NodeStatus> = None;
+    let mut last_assistant_error: Option<String> = None;
 
     loop {
         buf.clear();
@@ -278,6 +280,31 @@ fn scan_session_meta(path: &Path) -> Option<HistorySessionMeta> {
                             if let Some(m) = extract_model_spec_from_obj(msg) {
                                 model = Some(m);
                             }
+                            let stop_reason = msg
+                                .get("stopReason")
+                                .or_else(|| msg.get("stop_reason"))
+                                .and_then(Value::as_str)
+                                .map(str::trim);
+                            let err_msg = msg
+                                .get("errorMessage")
+                                .or_else(|| msg.get("error"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            if err_msg.is_some() || stop_reason == Some("error") {
+                                last_assistant_outcome = Some(NodeStatus::Error);
+                                last_assistant_error =
+                                    err_msg.map(|s| util::truncate_chars(s, 200));
+                                if let Some(ref e) = last_assistant_error {
+                                    latest_preview = Some(e.clone());
+                                }
+                            } else if stop_reason == Some("aborted") {
+                                last_assistant_outcome = Some(NodeStatus::Aborted);
+                                last_assistant_error = None;
+                            } else {
+                                last_assistant_outcome = None;
+                                last_assistant_error = None;
+                            }
                             if let Some(text) = extract_plain_text(msg.get("content")) {
                                 let clean = collapse_ws(&text);
                                 if !clean.is_empty() {
@@ -325,6 +352,9 @@ fn scan_session_meta(path: &Path) -> Option<HistorySessionMeta> {
         file_size,
         live_status: None,
         live_activity_kind: None,
+        terminal_status: last_assistant_outcome,
+        last_error: last_assistant_error,
+        board_only: None,
         board_id: None,
         board_title: None,
         node_id: None,
@@ -392,6 +422,8 @@ pub fn load_session_timeline(file_path: &Path, max_items: usize) -> Result<Histo
     let mut first_user_snippet: Option<String> = None;
     let mut latest_preview: Option<String> = None;
     let mut current_model: Option<String> = None;
+    let mut last_assistant_outcome: Option<NodeStatus> = None;
+    let mut last_assistant_error: Option<String> = None;
     let mut items: Vec<TimelineItem> = Vec::new();
     // Maps tool_call_id -> (item_index, block_index) so toolResult entries attach cleanly.
     let mut tool_call_positions: HashMap<String, (usize, usize)> = HashMap::new();
@@ -527,6 +559,11 @@ pub fn load_session_timeline(file_path: &Path, max_items: usize) -> Result<Histo
                             current_model = Some(m);
                         }
                         let msg_model = extract_model_spec_from_obj(msg).or_else(|| current_model.clone());
+                        let stop_reason = msg
+                            .get("stopReason")
+                            .or_else(|| msg.get("stop_reason"))
+                            .and_then(Value::as_str)
+                            .map(str::trim);
                         let error_message = msg
                             .get("errorMessage")
                             .or_else(|| msg.get("error"))
@@ -534,6 +571,18 @@ pub fn load_session_timeline(file_path: &Path, max_items: usize) -> Result<Histo
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(ToString::to_string);
+                        if error_message.is_some() || stop_reason == Some("error") {
+                            last_assistant_outcome = Some(NodeStatus::Error);
+                            last_assistant_error = error_message
+                                .as_deref()
+                                .map(|s| util::truncate_chars(s, 200));
+                        } else if stop_reason == Some("aborted") {
+                            last_assistant_outcome = Some(NodeStatus::Aborted);
+                            last_assistant_error = None;
+                        } else {
+                            last_assistant_outcome = None;
+                            last_assistant_error = None;
+                        }
                         let usage = parse_token_usage(msg.get("usage"));
 
                         let blocks = parse_assistant_blocks(msg.get("content"));
@@ -677,6 +726,9 @@ pub fn load_session_timeline(file_path: &Path, max_items: usize) -> Result<Histo
         file_size,
         live_status: None,
         live_activity_kind: None,
+        terminal_status: last_assistant_outcome,
+        last_error: last_assistant_error,
+        board_only: None,
         board_id: None,
         board_title: None,
         node_id: None,
@@ -1096,6 +1148,7 @@ fn parse_assistant_blocks(content: Option<&Value>) -> Vec<TimelineBlock> {
                         blocks.push(TimelineBlock::Thinking {
                             text: t.to_string(),
                             collapsed: true,
+                            duration_ms: None,
                         });
                     }
                 }
@@ -1606,6 +1659,69 @@ mod tests {
         assert!(!pruned_path.exists());
 
         let _ = fs::remove_file(&outside);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_session_meta_tracks_aborted_error_and_recovery_outcomes() {
+        let dir = env::temp_dir().join(format!("pi-slice-archive-outcome-{}", util::uuid_v7()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let err_path = dir.join("err.jsonl");
+        fs::write(
+            &err_path,
+            [
+                r#"{"type":"session","id":"s-err","cwd":"/tmp/ws","timestamp":"2025-06-01T10:00:00Z"}"#,
+                r#"{"type":"message","id":"e1","parentId":null,"timestamp":"2025-06-01T10:00:01Z","message":{"role":"user","content":"Check diff"}}"#,
+                r#"{"type":"message","id":"e2","parentId":"e1","timestamp":"2025-06-01T10:00:02Z","message":{"role":"assistant","stopReason":"error","errorMessage":"429 quota exceeded","content":[]}}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let abort_path = dir.join("abort.jsonl");
+        fs::write(
+            &abort_path,
+            [
+                r#"{"type":"session","id":"s-abort","cwd":"/tmp/ws","timestamp":"2025-06-01T10:01:00Z"}"#,
+                r#"{"type":"message","id":"e1","parentId":null,"timestamp":"2025-06-01T10:01:01Z","message":{"role":"user","content":"Run audit"}}"#,
+                r#"{"type":"message","id":"e2","parentId":"e1","timestamp":"2025-06-01T10:01:02Z","message":{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"partial"}]}}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let recovered_path = dir.join("recovered.jsonl");
+        fs::write(
+            &recovered_path,
+            [
+                r#"{"type":"session","id":"s-ok","cwd":"/tmp/ws","timestamp":"2025-06-01T10:02:00Z"}"#,
+                r#"{"type":"message","id":"e1","parentId":null,"timestamp":"2025-06-01T10:02:01Z","message":{"role":"user","content":"Try again"}}"#,
+                r#"{"type":"message","id":"e2","parentId":"e1","timestamp":"2025-06-01T10:02:02Z","message":{"role":"assistant","stopReason":"error","errorMessage":"temp failure","content":[]}}"#,
+                r#"{"type":"message","id":"e3","parentId":"e2","timestamp":"2025-06-01T10:02:03Z","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"All good"}]}}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let listed = list_history(&dir, None, None, 10);
+        let err_meta = listed.iter().find(|m| m.session_id == "s-err").unwrap();
+        assert_eq!(err_meta.terminal_status, Some(NodeStatus::Error));
+        assert_eq!(err_meta.last_error.as_deref(), Some("429 quota exceeded"));
+        assert_eq!(err_meta.preview, "429 quota exceeded");
+
+        let abort_meta = listed.iter().find(|m| m.session_id == "s-abort").unwrap();
+        assert_eq!(abort_meta.terminal_status, Some(NodeStatus::Aborted));
+        assert_eq!(abort_meta.last_error, None);
+
+        let ok_meta = listed.iter().find(|m| m.session_id == "s-ok").unwrap();
+        assert_eq!(ok_meta.terminal_status, None);
+        assert_eq!(ok_meta.last_error, None);
+
+        let preview = load_session_timeline(&err_path, 50).unwrap();
+        assert_eq!(preview.meta.terminal_status, Some(NodeStatus::Error));
+        assert_eq!(preview.meta.last_error.as_deref(), Some("429 quota exceeded"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

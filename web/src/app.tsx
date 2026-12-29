@@ -43,12 +43,14 @@ import {
   isGlobalSurface,
   markNodesRecentlyBeamed,
   modelsCatalog,
+  navDirection,
   openGlobalView,
   openNodeDetail,
   pauseToastTimer,
   pendingAutoFollowBoard,
   pendingFocusEvent,
   piCommands,
+  portalFlashSeq,
   removeNodeSummary,
   resumeToastTimer,
   scopedModels,
@@ -337,14 +339,19 @@ function App() {
             if (res.board.workspaceCwd) {
               lastWorkspaceCwdRef.current = res.board.workspaceCwd;
             }
+            const stayInGlobal =
+              activeView.peek() === "global" &&
+              (payload.action === "delete_board" ||
+                payload.action === "create_board");
             applyBoardSnapshot(
               res.board,
               payload.action !== "switch_board" &&
                 payload.action !== "delete_board" &&
                 payload.action !== "create_board",
+              stayInGlobal,
             );
           } else if (payload.action === "delete_board") {
-            clearActiveBoard();
+            clearActiveBoard(activeView.peek() === "global");
           }
           if (res.boards) {
             boardsList.value = res.boards;
@@ -528,6 +535,23 @@ function App() {
     [handleDispatch],
   );
 
+  const handleRetryNode = useCallback(
+    (nodeId: string, promptText: string) => {
+      void handleDispatch({
+        action: "send",
+        nodeId,
+        message: promptText,
+      }).then((res) => {
+        if (!res.ok && res.error) {
+          showToast("error", res.error);
+        } else {
+          showToast("info", "Retrying with current model");
+        }
+      });
+    },
+    [handleDispatch],
+  );
+
   const handleClearSettled = useCallback(() => {
     void handleDispatch({ action: "clear_settled" }).then((res) => {
       if (!res.ok && res.error) {
@@ -598,6 +622,23 @@ function App() {
         if (res.message) showToast("info", res.message);
       }
     });
+  }, [handleDispatch]);
+
+  const handleCreateBoardFromGlobal = useCallback(async (): Promise<
+    string | null
+  > => {
+    const ws = boardMeta.peek()?.workspaceCwd || lastWorkspaceCwdRef.current;
+    loadedDetailIdsRef.current.clear();
+    const res = await handleDispatch({
+      action: "create_board",
+      ...(ws ? { workspaceCwd: ws } : {}),
+    });
+    if (!res.ok) {
+      if (res.error) showToast("error", res.error);
+      return null;
+    }
+    if (res.message) showToast("info", res.message);
+    return res.board?.boardId ?? null;
   }, [handleDispatch]);
 
   const handleRenameBoard = useCallback(
@@ -744,6 +785,9 @@ function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape" && activeView.peek() === "global" && !historyOpen.peek()) {
+        if (e.defaultPrevented) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA") return;
         e.preventDefault();
         backToOverview();
         return;
@@ -934,6 +978,9 @@ function App() {
   const isMasterDetail = shellWidth >= 920;
   const inGlobal = view === "global";
   const inMasterDetail = isMasterDetail && view === "detail" && Boolean(curNodeId);
+  const dir = navDirection.value;
+  const paneDirCls = dir !== "none" ? ` is-dir-${dir}` : "";
+  const portalSeq = portalFlashSeq.value;
 
   const composerEl = (
     <CliComposer
@@ -967,15 +1014,18 @@ function App() {
       ref={shellRef}
       class={`pi-shell${isWideOverview ? " is-wide" : ""}${isMasterDetail ? " is-master-detail" : ""}`}
     >
+      {portalSeq > 0 ? (
+        <div key={`portal-${portalSeq}`} class="pi-portal-seam" aria-hidden="true" />
+      ) : null}
       <main class="pi-stage">
         {inGlobal ? (
-          <div key="global" class="pi-view-pane">
+          <div key="global" class={`pi-view-pane${paneDirCls}`}>
             <GlobalBoardsView
               boards={boardsList.value}
               currentBoardId={meta?.boardId ?? ""}
               onSelectBoard={handleSwitchBoard}
               onOpenNode={handleOpenNodeFromGlobal}
-              onCreateBoard={handleCreateBoard}
+              onCreateBoard={handleCreateBoardFromGlobal}
               onRenameBoard={handleRenameBoard}
               onDeleteBoard={handleDeleteBoard}
               onPruneEmptyBoards={handlePruneEmptyBoards}
@@ -1045,6 +1095,7 @@ function App() {
                 onAbort={handleAbortNode}
                 onDelete={handleDeleteNode}
                 onRename={handleRenameNode}
+                onRetry={handleRetryNode}
                 onForkNode={handleForkNode}
                 boards={boardsList.value}
                 currentBoardId={meta?.boardId ?? ""}
@@ -1060,7 +1111,7 @@ function App() {
             </section>
           </div>
         ) : view === "detail" && curNodeId ? (
-          <div key="detail" class="pi-view-pane">
+          <div key="detail" class={`pi-view-pane${paneDirCls}`}>
             <DetailView
               hideSiblings={false}
               nodeSignal={activeNodeSignal}
@@ -1073,6 +1124,7 @@ function App() {
               onAbort={handleAbortNode}
               onDelete={handleDeleteNode}
               onRename={handleRenameNode}
+              onRetry={handleRetryNode}
               onForkNode={handleForkNode}
               boards={boardsList.value}
               currentBoardId={meta?.boardId ?? ""}
@@ -1086,7 +1138,7 @@ function App() {
             />
           </div>
         ) : (
-          <div key="overview" class="pi-view-pane">
+          <div key="overview" class={`pi-view-pane${paneDirCls}`}>
             <OverviewView
               isWide={isWideOverview}
               canDockToAgy={canDock}

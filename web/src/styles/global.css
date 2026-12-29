@@ -16,9 +16,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 36px;
-  min-height: 36px;
-  padding: 0 10px 0 12px;
+  height: 40px;
+  min-height: 40px;
+  padding: 0 14px;
   background: var(--bg-primary);
 }
 
@@ -135,7 +135,7 @@
   height: 100%;
   min-height: 0;
   scroll-snap-align: start;
-  padding: 10px 16px 14px;
+  padding: 10px 14px 14px;
   overflow-y: auto;
 }
 
@@ -224,6 +224,21 @@
   border-color: color-mix(in srgb, var(--accent-solid) 42%, var(--border-primary));
 }
 
+.gb-card.is-just-created {
+  animation: gb-card-enter 220ms var(--ease-arrive) both;
+}
+
+@keyframes gb-card-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .gb-card.is-drop-move {
   border-style: dashed;
   border-color: var(--led-green);
@@ -271,14 +286,17 @@
 }
 
 .gb-rename-input {
-  width: 100%;
+  width: auto;
+  min-width: 96px;
+  max-width: min(240px, 100%);
   height: 24px;
   padding: 0 7px;
   border-radius: 5px;
   border: 1px solid var(--ring-primary);
   background: var(--bg-primary);
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
+  font-weight: 600;
   outline: none;
 }
 
@@ -325,6 +343,15 @@
 .gb-card:focus-within .gb-card-actions {
   opacity: 1;
   pointer-events: auto;
+}
+
+.gb-card.is-renaming .gb-card-actions {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gb-card.is-renaming .gb-card-status {
+  opacity: 1;
 }
 
 .gb-card-act-btn {
@@ -390,12 +417,13 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 4px 6px 6px 6px;
+  margin: 0 -10px;
+  padding: 4px 10px 6px 10px;
   scrollbar-width: thin;
   scrollbar-color: var(--border-primary) transparent;
 }
 
-@container (min-width: 620px) {
+@container (min-width: 580px) {
   .gb-mini-topo.is-dual-hub {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -406,14 +434,28 @@
 
 .gb-empty-board {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   flex: 1 1 auto;
   min-height: 60px;
+  gap: 4px;
   border-radius: 10px;
-  border: 1px dashed var(--border-secondary);
-  font-size: 11.5px;
+  border: 1px dashed color-mix(in srgb, var(--border-secondary) 75%, transparent);
+  background: color-mix(in srgb, var(--bg-primary) 45%, transparent);
   color: var(--text-tertiary);
+}
+
+.gb-empty-board-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+
+.gb-empty-board-sub {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  opacity: 0.65;
 }
 
 .gb-mini-group {
@@ -426,10 +468,11 @@
   transition: box-shadow 140ms ease, background-color 140ms ease;
 }
 
-.gb-mini-topo:not(.is-dual-hub) .gb-mini-list {
-  right: auto;
-  width: calc(100% - 42px);
-  max-width: 680px;
+.gb-mini-topo:not(.is-dual-hub) .gb-mini-list,
+.gb-mini-topo.is-dual-hub .gb-mini-list {
+  left: 34px;
+  right: 0;
+  width: auto;
 }
 
 @container (max-width: 339px) {
@@ -748,7 +791,7 @@
 
 .gb-overflow-pill {
   align-self: flex-start;
-  margin-left: 42px;
+  margin-left: 34px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -850,6 +893,11 @@
 .gb-node-handle {
   font-size: 13px;
   font-weight: 600;
+  line-height: 1;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+  padding-block: 3px;
+  margin-block: -3px;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;

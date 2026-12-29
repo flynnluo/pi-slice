@@ -1,11 +1,14 @@
 import { useComputed } from "@preact/signals";
 import type { JSX } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   AntigravityHubIcon,
   ChevronIcon,
+  CloseIcon,
   DirectHubIcon,
   GridOverviewIcon,
   HistoryIcon,
+  IssuesSplitLed,
   PiMark,
   TrashIcon,
 } from "../icons";
@@ -67,11 +70,22 @@ export function BoardStatusCapsule({
   const streamingCount = activeItems.filter(
     (n) => n.status === "running" && n.activityKind === "streaming",
   ).length;
+  const toolingCount = activeItems.filter(
+    (n) =>
+      n.status === "compacting" ||
+      (n.status === "running" &&
+        (n.activityKind === "tool" ||
+          n.activityKind === "bash" ||
+          n.activityKind === "peer")),
+  ).length;
+  const thinkingCount = activeItems.length - streamingCount - toolingCount;
   const errCount = items.filter((n) => n.status === "error").length;
+  const abortedCount = items.filter((n) => n.status === "aborted").length;
   const idleCount = items.filter((n) => n.status === "idle").length;
 
   let tone = "is-sleeping";
   let ledTone = "is-hibernated";
+  let mixedIssues = false;
   let label = `${total} ${total === 1 ? "agent" : "agents"}`;
 
   if (streamingCount > 0) {
@@ -82,15 +96,32 @@ export function BoardStatusCapsule({
         ? `${streamingCount} streaming`
         : `${activeItems.length} active`;
   } else if (activeItems.length > 0) {
-    tone = "is-active";
-    ledTone = "is-thinking";
+    if (toolingCount > 0 && thinkingCount === 0) {
+      tone = "is-tooling";
+      ledTone = "is-tooling";
+    } else {
+      tone = "is-active";
+      ledTone = "is-thinking";
+    }
     label = `${activeItems.length} active`;
+  } else if (errCount > 0 && abortedCount > 0) {
+    tone = "is-mixed-issue";
+    mixedIssues = true;
+    label = compact
+      ? `${errCount} err · ${abortedCount} abort`
+      : `${total} ${total === 1 ? "agent" : "agents"} · ${errCount} err · ${abortedCount} abort`;
   } else if (errCount > 0) {
     tone = "is-error";
     ledTone = "is-error";
     label = compact
       ? `${errCount} err`
       : `${total} ${total === 1 ? "agent" : "agents"} · ${errCount} err`;
+  } else if (abortedCount > 0) {
+    tone = "is-aborted";
+    ledTone = "is-aborted";
+    label = compact
+      ? `${abortedCount} abort`
+      : `${total} ${total === 1 ? "agent" : "agents"} · ${abortedCount} abort`;
   } else if (idleCount > 0) {
     tone = "is-ready";
     ledTone = "is-idle";
@@ -99,7 +130,11 @@ export function BoardStatusCapsule({
 
   return (
     <span class={`ov-count-pill ${tone}`}>
-      <span class={`pi-led pi-led-sm ${ledTone}`} />
+      {mixedIssues ? (
+        <IssuesSplitLed hasError hasAborted size="sm" />
+      ) : (
+        <span class={`pi-led pi-led-sm ${ledTone}`} />
+      )}
       <span>{label}</span>
     </span>
   );
@@ -112,28 +147,82 @@ export function ActiveSummaryPill(): JSX.Element | null {
   return <BoardStatusCapsule items={itemsSig.value} />;
 }
 
-/** Isolated header action button so settled count updates never re-render OverviewView's card stack. */
+/** Isolated header action button with unified [✕] [Confirm] guard to avoid wiping unread errors. */
 function ClearSettledButton({
   onClearSettled,
 }: {
   onClearSettled: () => void;
 }): JSX.Element | null {
+  const [confirming, setConfirming] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
   const settledCountSig = useComputed(
     () => getAllNodes().filter((n) => isSettledStatus(n.status)).length,
   );
   const count = settledCountSig.value;
+
+  useEffect(() => {
+    if (!confirming) return;
+    if (count === 0) {
+      setConfirming(false);
+      return;
+    }
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setConfirming(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setConfirming(false);
+    };
+    const timer = window.setTimeout(() => setConfirming(false), 4000);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [confirming, count]);
+
   if (count === 0) return null;
 
   return (
-    <button
-      type="button"
-      class="pi-icon-btn ov-clear-btn"
-      title={`Clear ${count} settled ${count === 1 ? "subagent" : "subagents"}`}
-      aria-label={`Clear ${count} settled subagents`}
-      onClick={onClearSettled}
-    >
-      <TrashIcon size={16} />
-    </button>
+    <div class="ov-clear-wrap" ref={wrapRef}>
+      {confirming ? (
+        <div class="pi-del-confirm-icons">
+          <button
+            type="button"
+            class="pi-del-cancel-btn"
+            title="Cancel clear"
+            aria-label="Cancel clear settled"
+            onClick={() => setConfirming(false)}
+          >
+            <CloseIcon size={13} />
+          </button>
+          <button
+            type="button"
+            class="pi-del-confirm-pill"
+            title={`Clear ${count} settled ${count === 1 ? "subagent" : "subagents"}`}
+            onClick={() => {
+              setConfirming(false);
+              onClearSettled();
+            }}
+          >
+            Confirm
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          class="pi-icon-btn ov-clear-btn"
+          title={`Clear ${count} settled ${count === 1 ? "subagent" : "subagents"}`}
+          aria-label={`Clear ${count} settled subagents`}
+          onClick={() => setConfirming(true)}
+        >
+          <TrashIcon size={16} />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -172,10 +261,11 @@ export function OverviewView({
     return s ? isActiveStatus(s) : false;
   }).length;
 
-  const renderCard = (id: string) => (
+  const renderCard = (id: string, idx: number) => (
     <SubagentCard
       key={id}
       nodeSignal={getNodeSignal(id)}
+      arrivalIndex={idx}
       canDockToAgy={effectiveCanDock}
       boards={boards}
       currentBoardId={meta?.boardId ?? ""}

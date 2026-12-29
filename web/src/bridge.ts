@@ -20,6 +20,19 @@ import type {
 
 export type DisplaySurface = "aux_pane" | "global";
 
+export function formatContextPct(
+  contextPct: number | null | undefined,
+  tokenTotal?: number | null,
+  withSuffix = true,
+): string | null {
+  if (contextPct == null || !Number.isFinite(contextPct)) return null;
+  const rounded = Math.round(contextPct);
+  if (rounded === 0 && (contextPct > 0 || (tokenTotal != null && tokenTotal > 0))) {
+    return withSuffix ? "<1% ctx" : "<1%";
+  }
+  return withSuffix ? `${rounded}% ctx` : `${rounded}%`;
+}
+
 export interface AgyPillBlock {
   nodeId: string;
   handle: string;
@@ -171,7 +184,7 @@ export async function connectApp(
     };
   }
 
-  const app = new McpHostClient({ name: "Pi Slice", version: "0.2.0-rc1" }, {}, { autoResize: false });
+  const app = new McpHostClient({ name: "Pi Slice", version: "0.2.0-rc2" }, {}, { autoResize: false });
   appInstance = app;
 
   // Register notification handlers BEFORE connect() so initial host events are never missed.

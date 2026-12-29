@@ -20,16 +20,21 @@ import {
   CopyIcon,
   ForkIcon,
   PlusIcon,
-  SearchIcon,
   StatusLed,
-  ThoughtIcon,
   ToolGlyph,
   TrashIcon,
   WorktreeBranchIcon,
 } from "../icons";
-import { recentlyBeamedIds } from "../store/board";
+import {
+  beamSweepIds,
+  clockNow,
+  justArrivedIds,
+  navDirection,
+  recentlyBeamedIds,
+} from "../store/board";
 import { DiffView } from "./DiffView";
 import { MarkdownBlock } from "./MarkdownBlock";
+import { splitXmlToolCalls } from "./xmlToolSanitizer";
 
 export interface DetailViewProps {
   nodeSignal: ReadonlySignal<AgentNodeSummary | null>;
@@ -43,6 +48,7 @@ export interface DetailViewProps {
   onAbort: (nodeId: string) => void;
   onDelete: (nodeId: string) => void;
   onRename: (nodeId: string, newHandle: string) => void;
+  onRetry?: (nodeId: string, promptText: string) => void;
   onForkNode?: (nodeId: string, targetBoardId?: string) => void;
   boards?: BoardListEntry[];
   currentBoardId?: string;
@@ -71,6 +77,15 @@ function formatDuration(ms: number | null | undefined): string | null {
   if (ms == null || ms < 0) return null;
   if (ms < 1000) return `${Math.round(ms)}ms`;
   return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`;
+}
+
+function formatThoughtDuration(ms: number): string {
+  if (ms < 1000) return "<1s";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
 }
 
 function formatTokens(n: number): string {
@@ -220,6 +235,112 @@ function SmoothCollapse({
       </div>
     </div>
   );
+}
+
+function MalformedToolCallChip({
+  toolName,
+  summary,
+  raw,
+}: {
+  toolName: string;
+  summary: string;
+  raw: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div class={`dv-malformed-xml${open ? " is-open" : ""}`}>
+      <button
+        type="button"
+        class="dv-malformed-xml-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <ChevronIcon
+          size={11}
+          direction={open ? "down" : "right"}
+          className="dv-chevron-svg"
+        />
+        <span class="dv-malformed-xml-badge">Raw tool call · {toolName}</span>
+        <span class="dv-malformed-xml-summary">{summary.replace(/^Attempted [^:]+:\s*/, "")}</span>
+      </button>
+      <SmoothCollapse open={open}>
+        <pre class="dv-malformed-xml-pre">{raw}</pre>
+      </SmoothCollapse>
+    </div>
+  );
+}
+
+function AssistantTextBlock({
+  text,
+  streaming,
+  cwd,
+  interstitial,
+}: {
+  text: string;
+  streaming: boolean;
+  cwd: string;
+  interstitial: boolean;
+}) {
+  const segments = splitXmlToolCalls(text);
+  const hasXml = segments.some((s) => s.kind === "xml_tool_call");
+  if (!hasXml) {
+    return interstitial ? (
+      <div class="dv-prose-interstitial">
+        <MarkdownBlock text={text} streaming={streaming} cwd={cwd} />
+      </div>
+    ) : (
+      <MarkdownBlock text={text} streaming={streaming} cwd={cwd} />
+    );
+  }
+  return (
+    <>
+      {segments.map((seg, i) =>
+        seg.kind === "xml_tool_call" ? (
+          <MalformedToolCallChip
+            key={`xml-${i}`}
+            toolName={seg.toolName}
+            summary={seg.summary}
+            raw={seg.raw}
+          />
+        ) : interstitial ? (
+          <div key={`md-${i}`} class="dv-prose-interstitial">
+            <MarkdownBlock text={seg.text} streaming={streaming} cwd={cwd} />
+          </div>
+        ) : (
+          <MarkdownBlock
+            key={`md-${i}`}
+            text={seg.text}
+            streaming={streaming}
+            cwd={cwd}
+          />
+        ),
+      )}
+    </>
+  );
+}
+
+function toolAccentClass(toolName: string, isError: boolean): string {
+  if (isError) return "is-accent-error";
+  const lower = toolName.trim().toLowerCase();
+  if (lower === "edit" || lower === "write" || lower === "str_replace" || lower === "patch") {
+    return "is-accent-write";
+  }
+  return "is-accent-action";
+}
+
+function lastUserPromptText(items: TimelineItem[], fallbackBrief: string): string {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const it = items[i];
+    if (it.role === "user") {
+      const txt = it.blocks
+        .filter((b): b is Extract<TimelineBlock, { type: "text" }> => b.type === "text")
+        .map((b) => b.text)
+        .join("\n")
+        .trim();
+      if (txt) return txt;
+    }
+  }
+  return fallbackBrief.trim();
 }
 
 function formatRelativeToolPath(
@@ -374,16 +495,19 @@ interface ExplorationBlockEntry {
   key: string;
   block: TimelineBlock;
   streaming: boolean;
+  startedAt?: number;
 }
 
 function summarizeExplorationEntries(
   entries: ExplorationBlockEntry[],
   cwd: string,
   isLive: boolean,
+  nowMs: number,
 ): {
   mode: "thought" | "live" | "settled";
   label: string;
   meta: string | null;
+  tooltip?: string;
 } {
   let thoughts = 0;
   let reads = 0;
@@ -394,13 +518,17 @@ function summarizeExplorationEntries(
   let latestRunningTool: ToolCallBlock | null = null;
   let latestBlock: TimelineBlock | null = null;
   let singleThoughtText = "";
+  let singleThoughtDurationMs: number | null = null;
+  let singleThoughtStartedAt: number | null = null;
 
-  for (const { block } of entries) {
+  for (const { block, startedAt } of entries) {
     latestBlock = block;
     if (block.type === "thinking") {
       if (block.text.trim().length > 0 || isLive) {
         thoughts += 1;
         singleThoughtText = block.text;
+        singleThoughtDurationMs = block.durationMs ?? null;
+        singleThoughtStartedAt = startedAt ?? null;
       }
     } else if (block.type === "tool_call") {
       const k = block.toolName.trim().toLowerCase();
@@ -427,16 +555,35 @@ function summarizeExplorationEntries(
 
   if (totalTools === 0 && thoughts === 1) {
     const lineCount = singleThoughtText.length > 0 ? singleThoughtText.split("\n").length : 0;
-    const meta =
+    const tooltip =
       singleThoughtText.length > 0
         ? lineCount > 1
           ? `${lineCount} lines`
           : `${singleThoughtText.length} chars`
-        : null;
+        : undefined;
+    if (isLive) {
+      const liveElapsed =
+        singleThoughtStartedAt != null && nowMs > singleThoughtStartedAt
+          ? nowMs - singleThoughtStartedAt
+          : 0;
+      return {
+        mode: "live",
+        label:
+          liveElapsed >= 1000
+            ? `Thinking for ${formatThoughtDuration(liveElapsed)}…`
+            : "Thinking…",
+        meta: null,
+        tooltip,
+      };
+    }
     return {
-      mode: isLive ? "live" : "thought",
-      label: isLive ? "Thinking…" : "Thought process",
-      meta,
+      mode: "thought",
+      label:
+        singleThoughtDurationMs != null && singleThoughtDurationMs > 0
+          ? `Thought for ${formatThoughtDuration(singleThoughtDurationMs)}`
+          : "Thought process",
+      meta: null,
+      tooltip,
     };
   }
 
@@ -495,7 +642,8 @@ function ExplorationBlocksGroup({
   onOpenFile: (fileRef: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const summary = summarizeExplorationEntries(entries, cwd, isLive);
+  const nowMs = isLive ? clockNow.value : 0;
+  const summary = summarizeExplorationEntries(entries, cwd, isLive, nowMs);
 
   // Single thinking-only entry renders its thought text directly without double nesting
   const isSingleThought =
@@ -515,33 +663,25 @@ function ExplorationBlocksGroup({
         type="button"
         class="dv-work-bundle-toggle"
         aria-expanded={open}
+        title={summary.tooltip}
         onClick={() => setOpen((prev) => !prev)}
       >
-        <ChevronIcon
-          size={12}
-          direction={open ? "down" : "right"}
-          className="dv-chevron-svg"
-        />
         {summary.mode === "live" ? (
           <span class="dv-exp-live-dot" aria-hidden="true" />
-        ) : summary.mode === "thought" ? (
-          <span class="dv-tool-icon is-done" aria-hidden="true">
-            <ThoughtIcon size={13} />
-          </span>
-        ) : (
-          <span class="dv-tool-icon is-done" aria-hidden="true">
-            <SearchIcon size={13} />
-          </span>
-        )}
+        ) : null}
         <span
           class={`dv-work-bundle-label${isLive ? " dv-shimmer" : ""}`}
         >
           {summary.label}
         </span>
-        <span class="dv-tool-spacer" />
         {summary.meta ? (
-          <span class="dv-tool-dur">{summary.meta}</span>
+          <span class="dv-ghost-meta">· {summary.meta}</span>
         ) : null}
+        <ChevronIcon
+          size={11}
+          direction={open ? "down" : "right"}
+          className="dv-chevron-svg dv-ghost-chevron"
+        />
       </button>
       <SmoothCollapse open={open}>
         {isSingleThought ? (
@@ -557,6 +697,8 @@ function ExplorationBlocksGroup({
                     key={entry.key}
                     text={entry.block.text}
                     streaming={entry.streaming}
+                    durationMs={entry.block.durationMs}
+                    startedAt={entry.startedAt}
                   />
                 );
               }
@@ -605,6 +747,7 @@ function ExplorationGroup({
           key: `${item.id}-thk-${itemIdx}-${bIdx}`,
           block,
           streaming: item.streaming && itemIdx === items.length - 1,
+          startedAt: item.createdAt,
         });
       } else if (block.type === "tool_call") {
         entries.push({
@@ -628,14 +771,16 @@ function ExplorationGroup({
 function ToolCallCard({
   block,
   cwd,
+  standalone = false,
   onOpenFile,
 }: {
   block: ToolCallBlock;
   cwd: string;
+  standalone?: boolean;
   onOpenFile: (fileRef: string) => void;
 }) {
   const hasDiff = hasToolDiff(block);
-  const [expanded, setExpanded] = useState(hasDiff || block.isError);
+  const [expanded, setExpanded] = useState(block.isError);
   const [showErrorArgs, setShowErrorArgs] = useState(false);
   const info = describeToolCall(block.toolName, block.args, block.filePath, cwd);
   const dur = formatDuration(block.durationMs);
@@ -644,9 +789,12 @@ function ToolCallCard({
     : block.status === "running"
       ? "is-running"
       : "is-done";
+  const cardCls = standalone
+    ? `dv-tool-card is-standalone ${toolAccentClass(block.toolName, block.isError)} ${statusClass}`
+    : `dv-tool-card ${statusClass}`;
 
   return (
-    <div class={`dv-tool-card ${statusClass}`}>
+    <div class={cardCls}>
       <div class="dv-tool-header">
         <button
           type="button"
@@ -774,15 +922,35 @@ function ToolCallCard({
 function ThinkingCard({
   text,
   streaming,
+  durationMs,
+  startedAt,
 }: {
   text: string;
   streaming: boolean;
+  durationMs?: number | null;
+  startedAt?: number;
 }) {
   const [open, setOpen] = useState(false);
+  const nowMs = streaming ? clockNow.value : 0;
   if (!streaming && text.trim().length === 0) {
     return null;
   }
   const lineCount = text.length > 0 ? text.split("\n").length : 0;
+  const tooltip =
+    text.length > 0
+      ? lineCount > 1
+        ? `${lineCount} lines`
+        : `${text.length} chars`
+      : undefined;
+  const liveElapsed =
+    streaming && startedAt != null && nowMs > startedAt ? nowMs - startedAt : 0;
+  const label = streaming
+    ? liveElapsed >= 1000
+      ? `Thinking for ${formatThoughtDuration(liveElapsed)}…`
+      : "Thinking…"
+    : durationMs != null && durationMs > 0
+      ? `Thought for ${formatThoughtDuration(durationMs)}`
+      : "Thought process";
 
   return (
     <div class={`dv-thinking${open ? " is-open" : ""}${streaming ? " is-streaming" : ""}`}>
@@ -790,24 +958,18 @@ function ThinkingCard({
         type="button"
         class="dv-thinking-toggle"
         aria-expanded={open}
+        title={tooltip}
         onClick={() => setOpen((prev) => !prev)}
       >
-        <ChevronIcon
-          size={12}
-          direction={open ? "down" : "right"}
-          className="dv-chevron-svg"
-        />
-        <span class="dv-tool-icon is-done" aria-hidden="true">
-          <ThoughtIcon size={13} />
-        </span>
+        {streaming ? <span class="dv-exp-live-dot" aria-hidden="true" /> : null}
         <span class={`dv-thinking-label${streaming ? " dv-shimmer" : ""}`}>
-          {streaming ? "Thinking…" : "Thought process"}
+          {label}
         </span>
-        {text.length > 0 && (
-          <span class="dv-thinking-meta">
-            {lineCount > 1 ? `${lineCount} lines` : `${text.length} chars`}
-          </span>
-        )}
+        <ChevronIcon
+          size={11}
+          direction={open ? "down" : "right"}
+          className="dv-chevron-svg dv-ghost-chevron"
+        />
       </button>
       <SmoothCollapse open={open && text.length > 0}>
         <pre class="dv-thinking-body">{text}</pre>
@@ -932,7 +1094,7 @@ function ChangedFilesBar({
 
 function UserPromptBody({ text, cwd }: { text: string; cwd: string }) {
   const lineCount = text.split("\n").length;
-  const isLong = lineCount > 6 || text.length > 420;
+  const isLong = lineCount > 7 || text.length > 380;
   const [expanded, setExpanded] = useState(false);
 
   if (!isLong) {
@@ -950,7 +1112,7 @@ function UserPromptBody({ text, cwd }: { text: string; cwd: string }) {
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
       >
-        <span>{expanded ? "Show less" : "Show more"}</span>
+        <span>{expanded ? "Collapse prompt" : `Show full prompt (${lineCount} lines)`}</span>
         <ChevronIcon size={12} direction={expanded ? "up" : "down"} />
       </button>
     </div>
@@ -960,13 +1122,21 @@ function UserPromptBody({ text, cwd }: { text: string; cwd: string }) {
 function TimelineItemView({
   item,
   cwd,
-  isLastItem,
+  isInterstitial,
+  isTurnFinalAssistant,
+  isArriveAgy,
+  turnUsage,
+  turnModel,
   onOpenFile,
   onNotify,
 }: {
   item: TimelineItem;
   cwd: string;
-  isLastItem: boolean;
+  isInterstitial: boolean;
+  isTurnFinalAssistant: boolean;
+  isArriveAgy: boolean;
+  turnUsage: TimelineItem["usage"];
+  turnModel: string | null | undefined;
   onOpenFile: (fileRef: string) => void;
   onNotify?: (level: "info" | "warning" | "error", msg: string) => void;
 }) {
@@ -979,7 +1149,9 @@ function TimelineItemView({
   const showAssistantFooter =
     item.role === "assistant" &&
     !item.streaming &&
-    (assistantText.length > 0 || isLastItem || Boolean(item.errorMessage));
+    (isTurnFinalAssistant || Boolean(item.errorMessage));
+  const effectiveUsage = turnUsage ?? item.usage;
+  const effectiveModel = turnModel ?? item.model;
 
   const handleCopyReply = () => {
     if (!assistantText) return;
@@ -995,7 +1167,7 @@ function TimelineItemView({
 
   return (
     <article
-      class={`dv-item dv-item-${item.role}${item.streaming ? " is-streaming" : ""}`}
+      class={`dv-item dv-item-${item.role}${item.streaming ? " is-streaming" : ""}${isInterstitial ? " is-interstitial" : ""}${isArriveAgy ? " is-arrive-agy" : ""}`}
       title={item.role === "user" && timeLabel ? timeLabel : undefined}
     >
       {showMetaHeader && (
@@ -1021,6 +1193,14 @@ function TimelineItemView({
               case "text":
                 return item.role === "user" ? (
                   <UserPromptBody key={`txt-${index}`} text={block.text} cwd={cwd} />
+                ) : item.role === "assistant" ? (
+                  <AssistantTextBlock
+                    key={`txt-${index}`}
+                    text={block.text}
+                    streaming={item.streaming}
+                    cwd={cwd}
+                    interstitial={isInterstitial}
+                  />
                 ) : (
                   <MarkdownBlock
                     key={`txt-${index}`}
@@ -1035,6 +1215,8 @@ function TimelineItemView({
                     key={`thk-${index}`}
                     text={block.text}
                     streaming={item.streaming}
+                    durationMs={block.durationMs}
+                    startedAt={item.createdAt}
                   />
                 );
               case "tool_call":
@@ -1043,6 +1225,7 @@ function TimelineItemView({
                     key={block.toolCallId || `tc-${index}`}
                     block={block}
                     cwd={cwd}
+                    standalone
                     onOpenFile={onOpenFile}
                   />
                 );
@@ -1143,6 +1326,7 @@ function TimelineItemView({
                       : `${item.id}-thk-${idx}`,
                   block: b,
                   streaming: bLive,
+                  startedAt: item.createdAt,
                 });
                 idx += 1;
               }
@@ -1171,12 +1355,12 @@ function TimelineItemView({
       {showAssistantFooter && (
         <div class="dv-assistant-footer">
           <span class="dv-assistant-meta">
-            {shortModelLabel(item.model)}
-            {item.usage && item.usage.total > 0
-              ? ` · ${formatTokens(item.usage.total)} tok`
+            {shortModelLabel(effectiveModel)}
+            {effectiveUsage && effectiveUsage.total > 0
+              ? ` · ${formatTokens(effectiveUsage.total)} tok`
               : ""}
-            {item.usage && item.usage.cacheRead > 0
-              ? ` · ${formatTokens(item.usage.cacheRead)} cached`
+            {effectiveUsage && effectiveUsage.cacheRead > 0
+              ? ` · ${formatTokens(effectiveUsage.cacheRead)} cached`
               : ""}
           </span>
           {assistantText.length > 0 && (
@@ -1209,6 +1393,7 @@ interface DetailTimelineProps {
   node: AgentNodeSummary;
   streamSignal: ReadonlySignal<NodeDetailStream | null>;
   loading: boolean;
+  onRetry?: (nodeId: string, promptText: string) => void;
   onOpenFile: (fileRef: string) => void;
   onOpenExternal: (url: string) => void;
   onOpenModelPicker?: () => void;
@@ -1224,19 +1409,25 @@ function DetailTimeline({
   node,
   streamSignal,
   loading,
+  onRetry,
   onOpenFile,
   onOpenExternal,
   onNotify,
 }: DetailTimelineProps) {
   const stream = streamSignal.value;
+  const dir = navDirection.value;
+  const arrivedOrigin = justArrivedIds.value[node.nodeId];
   const timelineRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   const [showLatestPill, setShowLatestPill] = useState(false);
+  const [recoveryDismissedKey, setRecoveryDismissedKey] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
 
   // Reset stick-to-bottom when navigating to another node
   useEffect(() => {
     pinnedRef.current = true;
     setShowLatestPill(false);
+    setRetrying(false);
     const raf = requestAnimationFrame(() => {
       const el = timelineRef.current;
       if (el) {
@@ -1443,6 +1634,87 @@ function DetailTimeline({
         ? "Compacting context…"
         : "Thinking…");
 
+  // Compute turn-level interstitial flags & final-assistant token consolidation
+  const interstitialByIdx = new Map<number, boolean>();
+  const finalAssistantByIdx = new Set<number>();
+  const turnUsageByIdx = new Map<number, TimelineItem["usage"]>();
+  const turnModelByIdx = new Map<number, string | null | undefined>();
+  {
+    let turnStart = 0;
+    const finalizeTurn = (endExclusive: number) => {
+      const assistantIdxs: number[] = [];
+      let totalIn = 0;
+      let totalOut = 0;
+      let totalCacheR = 0;
+      let totalCacheW = 0;
+      let totalAll = 0;
+      let hasUsage = false;
+      let lastModel: string | null | undefined = null;
+      for (let k = turnStart; k < endExclusive; k += 1) {
+        const it = items[k];
+        if (it.role === "assistant") {
+          assistantIdxs.push(k);
+          if (it.model) lastModel = it.model;
+          if (it.usage && it.usage.total > 0) {
+            hasUsage = true;
+            totalIn = it.usage.input;
+            totalOut = it.usage.output;
+            totalCacheR = it.usage.cacheRead;
+            totalCacheW = it.usage.cacheWrite;
+            totalAll = Math.max(totalAll, it.usage.total);
+          }
+        }
+      }
+      if (assistantIdxs.length === 0) return;
+      const lastIdx = assistantIdxs[assistantIdxs.length - 1];
+      finalAssistantByIdx.add(lastIdx);
+      if (hasUsage) {
+        turnUsageByIdx.set(lastIdx, {
+          input: totalIn,
+          output: totalOut,
+          cacheRead: totalCacheR,
+          cacheWrite: totalCacheW,
+          total: totalAll,
+        });
+      }
+      turnModelByIdx.set(lastIdx, lastModel);
+      for (let j = 0; j < assistantIdxs.length - 1; j += 1) {
+        const idx = assistantIdxs[j];
+        const hasActionBlock = items[idx].blocks.some(
+          (b) => b.type === "tool_call" || b.type === "bash" || b.type === "thinking",
+        );
+        if (hasActionBlock || assistantIdxs.length > 1) {
+          interstitialByIdx.set(idx, true);
+        }
+      }
+    };
+    for (let k = 0; k < items.length; k += 1) {
+      if (items[k].role === "user") {
+        finalizeTurn(k);
+        turnStart = k + 1;
+      }
+    }
+    finalizeTurn(items.length);
+  }
+
+  const firstUserIdx = items.findIndex((it) => it.role === "user");
+  const slideCls =
+    dir === "sib-next"
+      ? " is-slide-next"
+      : dir === "sib-prev"
+        ? " is-slide-prev"
+        : "";
+  const recoveryKey = `${node.nodeId}:${node.status}:${node.updatedAt}`;
+  const retryPrompt = lastUserPromptText(items, node.taskBrief);
+  const showRecoveryBanner =
+    !nodeIsLive &&
+    (node.status === "error" || node.status === "aborted") &&
+    recoveryDismissedKey !== recoveryKey;
+  const recoveryText =
+    node.status === "error"
+      ? node.lastError?.trim() || "Subagent exited with an error."
+      : "Run aborted before completion.";
+
   return (
     <div class="dv-timeline-shell">
       <div
@@ -1458,20 +1730,24 @@ function DetailTimeline({
             <span>Loading session timeline…</span>
           </div>
         ) : items.length === 0 ? (
-          <div class="dv-empty-state">
+          <div class={`dv-empty-state${slideCls}`}>
             {node.taskBrief && (
-              <div class="dv-empty-brief">{node.taskBrief}</div>
+              <div class="dv-empty-brief">
+                <UserPromptBody text={node.taskBrief} cwd={node.cwd} />
+              </div>
             )}
             <div class="dv-empty-sub">
               {nodeIsLive
                 ? node.activity.summary || "Starting subagent turn…"
                 : node.status === "hibernated"
                   ? "Session is hibernated. Send a message below to wake it transparently."
-                  : "Send a message below to start working with this session."}
+                  : node.status === "error" || node.status === "aborted"
+                    ? "Use Retry below or send a new message."
+                    : "Send a message below to start working with this session."}
             </div>
           </div>
         ) : (
-          <div class="dv-timeline-list">
+          <div key={node.nodeId} class={`dv-timeline-list${slideCls}`}>
             {groupedEntries.map((entry) =>
               entry.kind === "exploration_group" ? (
                 <ExplorationGroup
@@ -1485,7 +1761,15 @@ function DetailTimeline({
                   key={entry.item.id}
                   item={entry.item}
                   cwd={node.cwd}
-                  isLastItem={entry.index === items.length - 1}
+                  isInterstitial={Boolean(interstitialByIdx.get(entry.index))}
+                  isTurnFinalAssistant={finalAssistantByIdx.has(entry.index)}
+                  isArriveAgy={
+                    entry.index === firstUserIdx &&
+                    (arrivedOrigin === "agy" ||
+                      (node.parent.kind !== "direct" && dir === "drill-in"))
+                  }
+                  turnUsage={turnUsageByIdx.get(entry.index)}
+                  turnModel={turnModelByIdx.get(entry.index)}
                   onOpenFile={onOpenFile}
                   onNotify={onNotify}
                 />
@@ -1504,7 +1788,7 @@ function DetailTimeline({
           </div>
         )}
 
-        {node.lastError && (
+        {node.lastError && !showRecoveryBanner && (
           <div class="dv-notice is-error dv-node-error">
             <strong>Error:</strong> {node.lastError}
           </div>
@@ -1534,17 +1818,51 @@ function DetailTimeline({
         )}
       </div>
 
+      {showRecoveryBanner && (
+        <div
+          class={`dv-recovery-banner is-${node.status}`}
+          role="alert"
+        >
+          <StatusLed status={node.status} size="sm" />
+          <span class="dv-recovery-text" title={recoveryText}>
+            {recoveryText}
+          </span>
+          {onRetry && retryPrompt ? (
+            <button
+              type="button"
+              class="dv-recovery-retry-btn"
+              disabled={retrying}
+              onClick={() => {
+                setRetrying(true);
+                onRetry(node.nodeId, retryPrompt);
+              }}
+              title="Retry last prompt with the current model"
+            >
+              {retrying ? "Retrying…" : "Retry"}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            class="dv-recovery-dismiss"
+            onClick={() => setRecoveryDismissedKey(recoveryKey)}
+            aria-label="Dismiss banner"
+            title="Dismiss"
+          >
+            <CloseIcon size={12} />
+          </button>
+        </div>
+      )}
+
       {showLatestPill && (
         <button
           type="button"
-          class={`dv-latest-pill${nodeIsLive ? " is-live" : ""}`}
+          class={`dv-latest-pill${nodeIsLive ? " is-live" : ""}${showRecoveryBanner ? " above-recovery" : ""}`}
           onClick={scrollToLatest}
-          title="Jump to latest (⌘↓)"
+          title={nodeIsLive ? "Jump to new output (⌘↓)" : "Jump to latest (⌘↓)"}
           aria-label="Jump to latest message"
         >
+          <ArrowDownIcon size={15} />
           {nodeIsLive && <span class="dv-latest-dot" aria-hidden="true" />}
-          <span>{nodeIsLive ? "New output" : "Latest"}</span>
-          <ArrowDownIcon size={13} />
         </button>
       )}
     </div>
@@ -1563,6 +1881,7 @@ export function DetailView({
   onAbort: _onAbort,
   onDelete,
   onRename,
+  onRetry,
   onForkNode,
   boards = [],
   currentBoardId = "",
@@ -1574,6 +1893,7 @@ export function DetailView({
 }: DetailViewProps) {
   const node = nodeSignal.value;
   const justBeamed = node ? Boolean(recentlyBeamedIds.value[node.nodeId]) : false;
+  const isBeamSweeping = node ? Boolean(beamSweepIds.value[node.nodeId]) : false;
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [sibDropdownOpen, setSibDropdownOpen] = useState(false);
@@ -1664,17 +1984,30 @@ export function DetailView({
     };
   }, [sibDropdownOpen]);
 
-  // Quick-switch siblings via Alt+ArrowUp / Alt+ArrowDown
+  // Quick-switch siblings via Ctrl+Tab / Ctrl+Shift+Tab (and Alt+↑/↓ fallback)
   useEffect(() => {
     if (siblings.length <= 1 || !node?.nodeId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || renaming) return;
-      if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
-      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      const isCtrlTab =
+        e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab";
+      const isAltArrow =
+        e.altKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.shiftKey &&
+        (e.key === "ArrowUp" || e.key === "ArrowDown");
+      if (!isCtrlTab && !isAltArrow) return;
       const idx = siblings.findIndex((s) => s.nodeId === node.nodeId);
       if (idx < 0) return;
       e.preventDefault();
-      const delta = e.key === "ArrowDown" ? 1 : -1;
+      const delta = isCtrlTab
+        ? e.shiftKey
+          ? -1
+          : 1
+        : e.key === "ArrowDown"
+          ? 1
+          : -1;
       const next = siblings[(idx + delta + siblings.length) % siblings.length];
       if (next && next.nodeId !== node.nodeId) {
         onSelectNode(next.nodeId);
@@ -1887,7 +2220,10 @@ export function DetailView({
   );
 
   return (
-    <section class="dv-root" aria-label={`Detail view for @${node.handle}`}>
+    <section
+      class={`dv-root${isBeamSweeping ? " is-beam-sweeping" : ""}`}
+      aria-label={`Detail view for @${node.handle}`}
+    >
       {hideSiblings ? (
         <header class="dv-header is-single-row">
           <div class="dv-single-row">
@@ -1908,7 +2244,7 @@ export function DetailView({
               />
               {renderBrandIcon && (
                 <span class="dv-active-brand">
-                  {renderBrandIcon(node.brand, 17)}
+                  {renderBrandIcon(node.brand, 16)}
                 </span>
               )}
               {renaming ? (
@@ -1989,7 +2325,7 @@ export function DetailView({
                         />
                         {renderBrandIcon && (
                           <span class="dv-sib-brand">
-                            {renderBrandIcon(sib.brand, 14)}
+                            {renderBrandIcon(sib.brand, 15)}
                           </span>
                         )}
                         <input
@@ -2040,7 +2376,7 @@ export function DetailView({
                       />
                       {renderBrandIcon && (
                         <span class="dv-sib-brand">
-                          {renderBrandIcon(sib.brand, 14)}
+                          {renderBrandIcon(sib.brand, 15)}
                         </span>
                       )}
                       <span class="dv-sib-handle">@{sib.handle}</span>
@@ -2057,7 +2393,7 @@ export function DetailView({
                   class={`dv-sib-jump-btn${sibDropdownOpen ? " is-open" : ""}`}
                   aria-haspopup="listbox"
                   aria-expanded={sibDropdownOpen}
-                  title="Jump to subagent (Alt+↑/↓)"
+                  title="Jump to subagent (Ctrl+Tab)"
                   onClick={() => setSibDropdownOpen((prev) => !prev)}
                 >
                   <span>{siblings.length}</span>
@@ -2116,6 +2452,7 @@ export function DetailView({
         node={node}
         streamSignal={streamSignal}
         loading={loading}
+        onRetry={onRetry}
         onOpenFile={onOpenFile}
         onOpenExternal={onOpenExternal}
         onNotify={onNotify}

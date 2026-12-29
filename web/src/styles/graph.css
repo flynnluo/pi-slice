@@ -417,7 +417,35 @@
 }
 
 .rel-hub-badge.is-tempo-streaming {
-  --hub-cycle: 7.5s;
+  --hub-cycle: 6.2s;
+  border-color: color-mix(in srgb, var(--led-cyan) 42%, var(--border-primary));
+}
+
+.rel-hub-badge.is-hub-handoff {
+  animation: pi-hub-handoff 260ms var(--ease-arrive) both;
+}
+
+@keyframes pi-hub-handoff {
+  0% {
+    transform: scale(0.9);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--led-cyan) 50%, transparent);
+  }
+  55% {
+    transform: scale(1.03);
+    box-shadow: 0 0 14px 2px color-mix(in srgb, var(--led-cyan) 32%, transparent);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.rel-card.is-arrive-agy {
+  animation: pi-arrive-agy-slide 240ms var(--ease-arrive) both;
+}
+
+.rel-card.is-arrive-direct {
+  animation: pi-arrive-direct-rise 220ms var(--ease-arrive) both;
 }
 
 .rel-hub-badge.is-emitting {
@@ -913,6 +941,11 @@
 .rel-card-handle {
   font-size: 12.5px;
   font-weight: 600;
+  line-height: 1;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+  padding-block: 3px;
+  margin-block: -3px;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;

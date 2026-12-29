@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::board::{archive, worktree};
+use crate::board::{archive, normalize_workspace_cwd, worktree};
 use crate::catalog;
 use crate::domain::{
-    BeamPulse, BoardEvent, NodeStatus, ParentKind, SessionStatsInfo, UiBootstrapRequest,
+    BeamPulse, BoardEvent, HistoryPreview, HistorySessionMeta, NodeStatus, ParentKind,
+    SessionStatsInfo, TimelineBlock, TimelineItem, TimelineRole, UiBootstrapRequest,
     UiBootstrapResponse, UiDispatchRequest, UiDispatchResponse, UiEventsRequest, UiEventsResponse,
 };
 use crate::mcp::{AppRuntime, SpawnNodeSpec, ToolCallContext, ToolResult};
@@ -673,54 +674,13 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             cwd_filter,
             limit,
         } => {
-            let s_dir = runtime.sessions_dir.clone();
             let lim = limit.unwrap_or(50).clamp(1, 200);
-            let attachments = runtime.board.list_live_session_attachments();
-            match tokio::task::spawn_blocking(move || {
-                let mut list =
-                    archive::list_history(&s_dir, query.as_deref(), cwd_filter.as_deref(), lim);
-                for meta in &mut list {
-                    let meta_path = Path::new(&meta.file_path);
-                    let meta_canon = std::fs::canonicalize(meta_path).ok();
-                    let best = attachments
-                        .iter()
-                        .filter(|att| {
-                            if !meta.session_id.is_empty() && att.session_id == meta.session_id {
-                                return true;
-                            }
-                            if let Some(ref sf) = att.session_file {
-                                let sf_path = Path::new(sf.trim());
-                                if sf_path == meta_path || sf.trim() == meta.file_path.trim() {
-                                    return true;
-                                }
-                                if meta_canon.is_some()
-                                    && std::fs::canonicalize(sf_path).ok().as_deref()
-                                        == meta_canon.as_deref()
-                                {
-                                    return true;
-                                }
-                            }
-                            false
-                        })
-                        .max_by_key(|att| {
-                            if att.status.is_active() {
-                                3u8
-                            } else if att.status == NodeStatus::Idle {
-                                2u8
-                            } else {
-                                1u8
-                            }
-                        });
-                    if let Some(att) = best {
-                        meta.live_status = Some(att.status);
-                        meta.live_activity_kind = Some(att.activity_kind.clone());
-                        meta.board_id = Some(att.board_id.clone());
-                        meta.board_title = Some(att.board_title.clone());
-                        meta.node_id = Some(att.node_id.clone());
-                    }
-                }
-                list
-            })
+            match build_merged_history(
+                runtime,
+                query.as_deref(),
+                cwd_filter.as_deref(),
+                lim,
+            )
             .await
             {
                 Ok(history) => UiDispatchResponse {
@@ -728,7 +688,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                     history: Some(history),
                     ..Default::default()
                 },
-                Err(e) => UiDispatchResponse::err(format!("History scan failed: {e}")),
+                Err(e) => UiDispatchResponse::err(e),
             }
         }
 
@@ -736,6 +696,18 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             file_path,
             max_items,
         } => {
+            if let Some((bid, nid)) = parse_board_history_uri(&file_path) {
+                match preview_board_history_node(runtime, &bid, &nid).await {
+                    Ok(preview) => {
+                        return UiDispatchResponse {
+                            ok: true,
+                            preview: Some(preview),
+                            ..Default::default()
+                        };
+                    }
+                    Err(e) => return UiDispatchResponse::err(e),
+                }
+            }
             let path = PathBuf::from(file_path);
             let max_it = max_items.unwrap_or(150).clamp(1, 500);
             match tokio::task::spawn_blocking(move || archive::load_session_timeline(&path, max_it))
@@ -771,6 +743,71 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&board.workspace_cwd);
 
+            if let Some((src_bid, src_nid)) = parse_board_history_uri(&file_path) {
+                let Some(src_node) = runtime.board.resolve_node(&src_bid, &src_nid) else {
+                    return UiDispatchResponse::err(format!("Board session `{src_nid}` not found"));
+                };
+                if let Some(ref sf) = src_node.session_file {
+                    if Path::new(sf.trim()).is_file() {
+                        return match runtime
+                            .fork_existing_node(
+                                &src_bid,
+                                &src_node.node_id,
+                                Some(&board.board_id),
+                                None,
+                                None,
+                                name.as_deref(),
+                            )
+                            .await
+                        {
+                            Ok((node, detail, _, _)) => UiDispatchResponse {
+                                ok: true,
+                                node: Some(node),
+                                detail: Some(detail),
+                                board: runtime.board.get_snapshot(&board.board_id),
+                                boards: Some(runtime.board.list_boards()),
+                                ..Default::default()
+                            },
+                            Err(e) => UiDispatchResponse::err(e),
+                        };
+                    }
+                }
+                let prompt = src_node.task_brief.trim().to_string();
+                let spawn_prompt = (!prompt.is_empty()).then_some(prompt.clone());
+                return match runtime
+                    .spawn_node(SpawnNodeSpec {
+                        board_id: board.board_id.clone(),
+                        workspace_cwd: cwd.to_string(),
+                        parent: ParentKind::Direct,
+                        depth: 0,
+                        role: src_node.role,
+                        mode: Some(src_node.mode),
+                        model: src_node.model.clone(),
+                        thinking: src_node.thinking,
+                        isolated: false,
+                        name,
+                        task_brief: prompt,
+                        initial_prompt: spawn_prompt,
+                        images: Vec::new(),
+                        context_from: Vec::new(),
+                    })
+                    .await
+                {
+                    Ok(node) => {
+                        let detail = runtime.pool.get_detail_stream(&node.node_id).await.ok();
+                        UiDispatchResponse {
+                            ok: true,
+                            node: Some(node),
+                            detail,
+                            board: runtime.board.get_snapshot(&board.board_id),
+                            boards: Some(runtime.board.list_boards()),
+                            ..Default::default()
+                        }
+                    }
+                    Err(e) => UiDispatchResponse::err(e),
+                };
+            }
+
             match runtime
                 .pull_history_session(&board.board_id, cwd, &file_path, mode, name.as_deref())
                 .await
@@ -792,7 +829,6 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 return UiDispatchResponse::err(format!("Board `{board_id}` not found"));
             };
             runtime.set_active_board_hint(&board.board_id);
-            let _ = runtime.board.prune_empty_boards(Some(&board.board_id));
             UiDispatchResponse {
                 ok: true,
                 board: Some(board),
@@ -889,6 +925,8 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             let Some(existing) = runtime.board.get_snapshot(&target_id) else {
                 return UiDispatchResponse::err(format!("Board `{target_id}` not found"));
             };
+            let was_active =
+                runtime.get_active_board_hint().as_deref() == Some(target_id.as_str());
             for node in &existing.nodes {
                 let _ = runtime.pool.kill_node(&node.node_id).await;
             }
@@ -897,7 +935,16 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             }
             runtime.publish_boards_updated(None, None);
             let remaining = runtime.board.list_boards();
-            let next_board = if let Some(first) = remaining.first() {
+            let current_active = if !was_active {
+                runtime
+                    .get_active_board_hint()
+                    .and_then(|id| runtime.board.get_snapshot(&id))
+            } else {
+                None
+            };
+            let next_board = if let Some(active) = current_active {
+                Some(active)
+            } else if let Some(first) = remaining.first() {
                 let snap = runtime.board.get_snapshot(&first.board_id);
                 if let Some(ref nb) = snap {
                     runtime.set_active_board_hint(&nb.board_id);
@@ -935,6 +982,30 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
         }
 
         UiDispatchRequest::DeleteHistory { file_path } => {
+            if let Some((bid, nid)) = parse_board_history_uri(&file_path) {
+                let _ = runtime.pool.kill_node(&nid).await;
+                if let Err(e) = runtime.board.delete_node(&bid, &nid) {
+                    return UiDispatchResponse::err(e);
+                }
+                runtime.event_hub.publish(BoardEvent::NodeRemoved {
+                    board_id: bid,
+                    node_id: nid,
+                });
+                let active_id = runtime.get_active_board_hint();
+                let _ = runtime.board.prune_empty_boards(active_id.as_deref());
+                runtime.publish_boards_updated(None, None);
+                let history = build_merged_history(runtime, None, None, 50).await.ok();
+                return UiDispatchResponse {
+                    ok: true,
+                    message: Some("Deleted session from board".to_string()),
+                    board: active_id
+                        .as_deref()
+                        .and_then(|id| runtime.board.get_snapshot(id)),
+                    boards: Some(runtime.board.list_boards()),
+                    history,
+                    ..Default::default()
+                };
+            }
             let s_dir = runtime.sessions_dir.clone();
             let target = PathBuf::from(file_path.trim());
             let canonical = std::fs::canonicalize(&target).ok();
@@ -963,12 +1034,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                         runtime.publish_boards_updated(None, None);
                     }
 
-                    let s_dir2 = runtime.sessions_dir.clone();
-                    let history = tokio::task::spawn_blocking(move || {
-                        archive::list_history(&s_dir2, None, None, 50)
-                    })
-                    .await
-                    .ok();
+                    let history = build_merged_history(runtime, None, None, 50).await.ok();
                     let message = if removed_count > 0 {
                         "Deleted session and removed from board".to_string()
                     } else {
@@ -1450,4 +1516,467 @@ async fn record_agy_intervention_if_needed(
         node: updated.clone(),
     });
     Some(updated)
+}
+
+const BOARD_HISTORY_PREFIX: &str = "board://";
+
+fn parse_board_history_uri(raw: &str) -> Option<(String, String)> {
+    let rest = raw.trim().strip_prefix(BOARD_HISTORY_PREFIX)?;
+    let (board_id, node_id) = rest.split_once('/')?;
+    if board_id.is_empty() || node_id.is_empty() {
+        return None;
+    }
+    Some((board_id.to_string(), node_id.to_string()))
+}
+
+fn node_status_keyword(status: NodeStatus) -> &'static str {
+    match status {
+        NodeStatus::Spawning => "spawning",
+        NodeStatus::Running => "running",
+        NodeStatus::Compacting => "compacting",
+        NodeStatus::Idle => "idle",
+        NodeStatus::Hibernated => "hibernated",
+        NodeStatus::Aborted => "aborted",
+        NodeStatus::Error => "error",
+    }
+}
+
+fn synthesize_board_history_meta(
+    board_id: String,
+    board_title: String,
+    node: &crate::domain::AgentNodeSummary,
+) -> HistorySessionMeta {
+    let title_raw = if !node.title.trim().is_empty() {
+        node.title.trim().to_string()
+    } else if !node.task_brief.trim().is_empty() {
+        util::truncate_chars(&util::clean_markdown_snippet(&node.task_brief, 80), 80)
+    } else {
+        format!("@{}", node.handle)
+    };
+    let preview = if node.status == NodeStatus::Error {
+        node.last_error
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| util::truncate_chars(s.trim(), 180))
+            .or_else(|| {
+                node.conclusion_preview
+                    .as_deref()
+                    .map(|s| util::clean_markdown_snippet(s, 180))
+            })
+            .unwrap_or_else(|| util::clean_markdown_snippet(&node.task_brief, 180))
+    } else if let Some(ref c) = node.conclusion_preview {
+        util::clean_markdown_snippet(c, 180)
+    } else {
+        util::clean_markdown_snippet(&node.task_brief, 180)
+    };
+    let terminal_status =
+        matches!(node.status, NodeStatus::Error | NodeStatus::Aborted).then_some(node.status);
+    let message_count = if node.conclusion_preview.is_some() || node.last_error.is_some() {
+        2
+    } else {
+        1
+    };
+
+    HistorySessionMeta {
+        session_id: node.session_id.clone(),
+        file_path: format!("{BOARD_HISTORY_PREFIX}{board_id}/{}", node.node_id),
+        title: title_raw,
+        cwd: node.cwd.clone(),
+        model: node.model.clone(),
+        brand: node.brand,
+        message_count,
+        preview,
+        created_at: node.created_at,
+        updated_at: node.updated_at,
+        file_size: 0,
+        live_status: Some(node.status),
+        live_activity_kind: Some(node.activity.kind.clone()),
+        terminal_status,
+        last_error: node.last_error.clone(),
+        board_only: Some(true),
+        board_id: Some(board_id),
+        board_title: Some(board_title),
+        node_id: Some(node.node_id.clone()),
+    }
+}
+
+async fn build_merged_history(
+    runtime: &Arc<AppRuntime>,
+    query: Option<&str>,
+    cwd_filter: Option<&str>,
+    limit: usize,
+) -> Result<Vec<HistorySessionMeta>, String> {
+    let s_dir = runtime.sessions_dir.clone();
+    let q_owned = query
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let cwd_owned = cwd_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let board_nodes = runtime.board.list_all_board_nodes_for_history();
+
+    let scan_query = q_owned.clone();
+    let scan_cwd = cwd_owned.clone();
+    tokio::task::spawn_blocking(move || {
+        // When a query is active, scan unfiltered first so status keywords ("error"/"aborted")
+        // and board-enriched fields match disk sessions too.
+        let scan_limit = if scan_query.is_some() { 200 } else { limit };
+        let mut disk_list = archive::list_history(&s_dir, None, scan_cwd.as_deref(), scan_limit);
+        let mut matched_node_ids = std::collections::HashSet::new();
+
+        for meta in &mut disk_list {
+            let meta_path = Path::new(&meta.file_path);
+            let meta_canon = std::fs::canonicalize(meta_path).ok();
+            let best = board_nodes
+                .iter()
+                .filter(|(_, _, node)| {
+                    if !meta.session_id.is_empty() && node.session_id == meta.session_id {
+                        return true;
+                    }
+                    if let Some(ref sf) = node.session_file {
+                        let sf_path = Path::new(sf.trim());
+                        if sf_path == meta_path || sf.trim() == meta.file_path.trim() {
+                            return true;
+                        }
+                        if meta_canon.is_some()
+                            && std::fs::canonicalize(sf_path).ok().as_deref()
+                                == meta_canon.as_deref()
+                        {
+                            return true;
+                        }
+                    }
+                    false
+                })
+                .max_by_key(|(_, _, node)| {
+                    if node.status.is_active() {
+                        3u8
+                    } else if node.status == NodeStatus::Idle {
+                        2u8
+                    } else {
+                        1u8
+                    }
+                });
+
+            if let Some((bid, btitle, node)) = best {
+                matched_node_ids.insert(node.node_id.clone());
+                meta.live_status = Some(node.status);
+                meta.live_activity_kind = Some(node.activity.kind.clone());
+                meta.board_id = Some(bid.clone());
+                meta.board_title = Some(btitle.clone());
+                meta.node_id = Some(node.node_id.clone());
+                if meta.last_error.is_none() && node.last_error.is_some() {
+                    meta.last_error = node.last_error.clone();
+                }
+                if meta.terminal_status.is_none()
+                    && matches!(node.status, NodeStatus::Error | NodeStatus::Aborted)
+                {
+                    meta.terminal_status = Some(node.status);
+                }
+            }
+        }
+
+        let norm_cwd_filter = scan_cwd.as_deref().map(normalize_workspace_cwd);
+        let mut merged: Vec<HistorySessionMeta> = disk_list
+            .into_iter()
+            .filter(|meta| {
+                let Some(ref q) = scan_query else {
+                    return true;
+                };
+                let status_match = meta
+                    .live_status
+                    .or(meta.terminal_status)
+                    .map(node_status_keyword)
+                    .is_some_and(|kw| kw.contains(q.as_str()));
+                status_match
+                    || meta.title.to_ascii_lowercase().contains(q)
+                    || meta.preview.to_ascii_lowercase().contains(q)
+                    || meta.cwd.to_ascii_lowercase().contains(q)
+                    || meta.session_id.to_ascii_lowercase().contains(q)
+                    || meta.file_path.to_ascii_lowercase().contains(q)
+                    || meta
+                        .last_error
+                        .as_deref()
+                        .is_some_and(|e| e.to_ascii_lowercase().contains(q))
+                    || meta
+                        .model
+                        .as_deref()
+                        .is_some_and(|m| m.to_ascii_lowercase().contains(q))
+            })
+            .collect();
+
+        for (bid, btitle, node) in board_nodes {
+            if matched_node_ids.contains(&node.node_id) {
+                continue;
+            }
+            if let Some(ref filter_cwd) = norm_cwd_filter {
+                let node_cwd = normalize_workspace_cwd(&node.cwd);
+                let ok_cwd = node_cwd == *filter_cwd
+                    || node_cwd
+                        .strip_prefix(filter_cwd.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'));
+                if !ok_cwd {
+                    continue;
+                }
+            }
+            if let Some(ref q) = scan_query {
+                let status_kw = node_status_keyword(node.status);
+                let hit = status_kw.contains(q.as_str())
+                    || node.handle.to_ascii_lowercase().contains(q)
+                    || node.title.to_ascii_lowercase().contains(q)
+                    || node.task_brief.to_ascii_lowercase().contains(q)
+                    || node.cwd.to_ascii_lowercase().contains(q)
+                    || node.session_id.to_ascii_lowercase().contains(q)
+                    || node
+                        .last_error
+                        .as_deref()
+                        .is_some_and(|e| e.to_ascii_lowercase().contains(q))
+                    || node
+                        .conclusion_preview
+                        .as_deref()
+                        .is_some_and(|c| c.to_ascii_lowercase().contains(q))
+                    || node
+                        .model
+                        .as_deref()
+                        .is_some_and(|m| m.to_ascii_lowercase().contains(q));
+                if !hit {
+                    continue;
+                }
+            }
+            merged.push(synthesize_board_history_meta(bid, btitle, &node));
+        }
+
+        merged.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.file_path.cmp(&b.file_path))
+        });
+        if limit > 0 && merged.len() > limit {
+            merged.truncate(limit);
+        }
+        merged
+    })
+    .await
+    .map_err(|e| format!("History scan failed: {e}"))
+}
+
+async fn preview_board_history_node(
+    runtime: &Arc<AppRuntime>,
+    board_id: &str,
+    node_id: &str,
+) -> Result<HistoryPreview, String> {
+    let node = runtime
+        .board
+        .resolve_node(board_id, node_id)
+        .ok_or_else(|| format!("Board session `{node_id}` not found"))?;
+    let board_title = runtime
+        .board
+        .get_snapshot(board_id)
+        .map(|b| b.title)
+        .unwrap_or_else(|| board_id.to_string());
+    let mut meta = synthesize_board_history_meta(board_id.to_string(), board_title, &node);
+
+    let mut items = runtime
+        .pool
+        .get_detail_stream(&node.node_id)
+        .await
+        .map(|d| d.items)
+        .unwrap_or_default();
+
+    if items.is_empty() {
+        if !node.task_brief.trim().is_empty() {
+            items.push(TimelineItem {
+                id: format!("brief-{}", node.node_id),
+                role: TimelineRole::User,
+                blocks: vec![TimelineBlock::Text {
+                    text: node.task_brief.clone(),
+                }],
+                created_at: node.created_at,
+                updated_at: node.created_at,
+                streaming: false,
+                model: None,
+                error_message: None,
+                usage: None,
+            });
+        }
+        if node.status == NodeStatus::Error {
+            let err_text = node
+                .last_error
+                .clone()
+                .unwrap_or_else(|| "Subagent exited with an error.".to_string());
+            items.push(TimelineItem {
+                id: format!("err-{}", node.node_id),
+                role: TimelineRole::Assistant,
+                blocks: Vec::new(),
+                created_at: node.finished_at.unwrap_or(node.updated_at),
+                updated_at: node.updated_at,
+                streaming: false,
+                model: node.model.clone(),
+                error_message: Some(err_text),
+                usage: None,
+            });
+        } else if let Some(ref c) = node.conclusion_preview {
+            items.push(TimelineItem {
+                id: format!("conc-{}", node.node_id),
+                role: TimelineRole::Assistant,
+                blocks: vec![TimelineBlock::Text { text: c.clone() }],
+                created_at: node.finished_at.unwrap_or(node.updated_at),
+                updated_at: node.updated_at,
+                streaming: false,
+                model: node.model.clone(),
+                error_message: None,
+                usage: None,
+            });
+        } else if node.status == NodeStatus::Aborted {
+            items.push(TimelineItem {
+                id: format!("abort-{}", node.node_id),
+                role: TimelineRole::System,
+                blocks: vec![TimelineBlock::SystemNotice {
+                    level: "warning".to_string(),
+                    text: "Aborted before completion.".to_string(),
+                }],
+                created_at: node.finished_at.unwrap_or(node.updated_at),
+                updated_at: node.updated_at,
+                streaming: false,
+                model: None,
+                error_message: None,
+                usage: None,
+            });
+        }
+    }
+
+    meta.message_count = items.len();
+    Ok(HistoryPreview {
+        meta,
+        items,
+        truncated: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{AgentNodeSummary, ExecMode, LiveActivity, ProviderBrand};
+
+    #[tokio::test]
+    async fn merged_history_surfaces_previews_and_deletes_board_only_sessions() {
+        let tmp = std::env::temp_dir().join(format!("pi-slice-ui-hist-{}", util::uuid_v7()));
+        let data_dir = tmp.join("data");
+        let sessions_dir = tmp.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+
+        let runtime = AppRuntime::start_with_dirs(data_dir, sessions_dir)
+            .await
+            .unwrap();
+        let board = runtime.board.create_board("/tmp/proj", Some("Proj")).unwrap();
+        let now = util::now_ms();
+        let err_node = AgentNodeSummary {
+            node_id: "node-err-1".into(),
+            board_id: board.board_id.clone(),
+            handle: "neon-diff".into(),
+            handle_locked: true,
+            title: "Audit diff".into(),
+            task_brief: "Audit uncommitted diff".into(),
+            parent: ParentKind::Agy,
+            depth: 0,
+            role: None,
+            mode: ExecMode::Readonly,
+            brand: ProviderBrand::Gemini,
+            model: Some("google-ai-ultra/gemini-4-neon".into()),
+            thinking: None,
+            cwd: "/tmp/proj".into(),
+            worktree: None,
+            session_id: "sess-missing-jsonl".into(),
+            session_file: Some("/tmp/nonexistent/sess-missing-jsonl.jsonl".into()),
+            status: NodeStatus::Error,
+            docked_to_agy: false,
+            activity: LiveActivity {
+                kind: "error".into(),
+                summary: "429 quota".into(),
+                updated_at: now,
+            },
+            conclusion_preview: None,
+            touched_files: Vec::new(),
+            diff_stat: None,
+            interventions: Vec::new(),
+            context_from: Vec::new(),
+            started_at: Some(now - 500),
+            finished_at: Some(now),
+            created_at: now - 500,
+            updated_at: now,
+            token_total: 0,
+            context_pct: None,
+            decode_tps: None,
+            last_error: Some("429 quota exceeded".into()),
+        };
+        runtime
+            .board
+            .add_node(&board.board_id, err_node)
+            .unwrap();
+
+        let list = build_merged_history(&runtime, Some("error"), Some("/tmp/proj"), 20)
+            .await
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].board_only, Some(true));
+        assert_eq!(list[0].terminal_status, Some(NodeStatus::Error));
+        assert_eq!(list[0].last_error.as_deref(), Some("429 quota exceeded"));
+        assert!(list[0].file_path.starts_with("board://"));
+
+        let (bid, nid) = parse_board_history_uri(&list[0].file_path).unwrap();
+        let preview = preview_board_history_node(&runtime, &bid, &nid)
+            .await
+            .unwrap();
+        assert_eq!(preview.items.len(), 2);
+        assert_eq!(preview.items[1].error_message.as_deref(), Some("429 quota exceeded"));
+
+        let del_resp = execute_dispatch(
+            &runtime,
+            UiDispatchRequest::DeleteHistory {
+                file_path: list[0].file_path.clone(),
+            },
+        )
+        .await;
+        assert!(del_resp.ok);
+        assert_eq!(del_resp.history.unwrap_or_default().len(), 0);
+        assert!(runtime.board.resolve_node(&bid, &nid).is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn delete_non_active_board_preserves_active_board() {
+        let tmp = std::env::temp_dir().join(format!("pi-slice-del-board-{}", util::uuid_v7()));
+        let data_dir = tmp.join("data");
+        let sessions_dir = tmp.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let runtime = AppRuntime::start_with_dirs(data_dir, sessions_dir)
+            .await
+            .unwrap();
+
+        let active = runtime.board.create_board("/tmp/proj", Some("Active")).unwrap();
+        let other = runtime.board.create_board("/tmp/proj", Some("Other")).unwrap();
+        runtime.set_active_board_hint(&active.board_id);
+
+        let resp = execute_dispatch(
+            &runtime,
+            UiDispatchRequest::DeleteBoard {
+                board_id: other.board_id.clone(),
+            },
+        )
+        .await;
+        assert!(resp.ok);
+        assert_eq!(
+            runtime.get_active_board_hint().as_deref(),
+            Some(active.board_id.as_str())
+        );
+        assert_eq!(
+            resp.board.as_ref().map(|b| b.board_id.as_str()),
+            Some(active.board_id.as_str())
+        );
+        assert_eq!(resp.boards.unwrap_or_default().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
