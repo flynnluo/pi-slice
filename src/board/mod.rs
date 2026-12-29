@@ -71,6 +71,27 @@ fn derive_board_title(workspace_cwd: &str, _pending: bool) -> String {
     }
 }
 
+fn allocate_unique_board_title(
+    boards: &HashMap<String, BoardSnapshot>,
+    base_title: String,
+) -> String {
+    let existing_titles: HashSet<String> = boards
+        .values()
+        .map(|b| b.title.trim().to_ascii_lowercase())
+        .collect();
+    if !existing_titles.contains(&base_title.to_ascii_lowercase()) {
+        return base_title;
+    }
+    let mut idx = 2usize;
+    loop {
+        let candidate = format!("{base_title} {idx}");
+        if !existing_titles.contains(&candidate.to_ascii_lowercase()) {
+            return candidate;
+        }
+        idx += 1;
+    }
+}
+
 fn make_unique_handle(base: &str, existing: &HashSet<String>) -> String {
     let base_lower = base.to_ascii_lowercase();
     if !existing.contains(&base_lower) {
@@ -234,11 +255,12 @@ impl BoardManager {
         }
 
         let now = util::now_ms();
+        let title = allocate_unique_board_title(&guard, derive_board_title(&norm_cwd, true));
         let board = BoardSnapshot {
             board_id: board_id.clone(),
             workspace_cwd: norm_cwd.clone(),
             pending: true,
-            title: derive_board_title(&norm_cwd, true),
+            title,
             nodes: Vec::new(),
             edges: Vec::new(),
             created_at: now,
@@ -328,11 +350,12 @@ impl BoardManager {
 
         // 3. Create brand-new conversation board.
         let now = util::now_ms();
+        let title = allocate_unique_board_title(&guard, derive_board_title(&norm_cwd, false));
         let board = BoardSnapshot {
             board_id: conv_id.to_string(),
             workspace_cwd: norm_cwd.clone(),
             pending: false,
-            title: derive_board_title(&norm_cwd, false),
+            title,
             nodes: Vec::new(),
             edges: Vec::new(),
             created_at: now,
@@ -371,11 +394,12 @@ impl BoardManager {
 
         let now = util::now_ms();
         let pending = trimmed.starts_with("pending-");
+        let title = allocate_unique_board_title(&guard, derive_board_title(&norm_cwd, pending));
         let board = BoardSnapshot {
             board_id: trimmed.to_string(),
             workspace_cwd: norm_cwd.clone(),
             pending,
-            title: derive_board_title(&norm_cwd, pending),
+            title,
             nodes: Vec::new(),
             edges: Vec::new(),
             created_at: now,
@@ -722,23 +746,7 @@ impl BoardManager {
             .map(|s| util::truncate_chars(s, 64))
             .unwrap_or_else(|| derive_board_title(&norm_cwd, false));
 
-        let existing_titles: HashSet<String> = guard
-            .values()
-            .map(|b| b.title.trim().to_ascii_lowercase())
-            .collect();
-
-        let final_title = if !existing_titles.contains(&base_title.to_ascii_lowercase()) {
-            base_title
-        } else {
-            let mut idx = 2usize;
-            loop {
-                let candidate = format!("{base_title} {idx}");
-                if !existing_titles.contains(&candidate.to_ascii_lowercase()) {
-                    break candidate;
-                }
-                idx += 1;
-            }
-        };
+        let final_title = allocate_unique_board_title(&guard, base_title);
 
         let now = util::now_ms();
         let board = BoardSnapshot {
@@ -1371,6 +1379,22 @@ mod tests {
             .unwrap();
         assert_eq!(reparented.parent, ParentKind::Agy);
         assert_eq!(mgr.get_snapshot(&dst.board_id).unwrap().nodes.len(), 2);
+
+        let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn auto_created_boards_deduplicate_titles_across_same_workspace() {
+        let data_dir = env::temp_dir().join(format!("pi-slice-board-titles-{}", util::uuid_v7()));
+        let mgr = BoardManager::open(data_dir.clone()).unwrap();
+
+        let (b1, _) = mgr.open_or_claim_board("conv-1", "/tmp/myrepo").unwrap();
+        let b2 = mgr.ensure_board("conv-2", "/tmp/myrepo").unwrap();
+        let b3 = mgr.create_board("/tmp/myrepo", None).unwrap();
+
+        assert_eq!(b1.title, "myrepo");
+        assert_eq!(b2.title, "myrepo 2");
+        assert_eq!(b3.title, "myrepo 3");
 
         let _ = fs::remove_dir_all(&data_dir);
     }

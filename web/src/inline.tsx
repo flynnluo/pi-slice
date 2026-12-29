@@ -204,7 +204,7 @@ function InlineStepsApp() {
     let disposed = false;
     let cursor = 0;
 
-    const app = new McpHostClient({ name: "Pi Slice Inline", version: "0.2.0-rc2" }, {}, { autoResize: true });
+    const app = new McpHostClient({ name: "Pi Slice Inline", version: "0.2.0" }, {}, { autoResize: true });
     appRef.current = app;
 
     const applyHostCtx = (ctx: ReturnType<McpHostClient["getHostContext"]>) => {

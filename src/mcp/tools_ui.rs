@@ -261,7 +261,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             {
                 return UiDispatchResponse::err(e);
             }
-            let updated = if node.task_brief.trim().is_empty() && !message.trim().is_empty() {
+            let updated = if !message.trim().is_empty() {
                 let brief = util::clean_markdown_snippet(message.trim(), 240);
                 if !brief.is_empty() {
                     let handle_title = format!("@{}", node.handle);

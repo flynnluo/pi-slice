@@ -155,26 +155,26 @@
   }
 
   .gb-grid.is-count-1 {
-    max-width: 760px;
+    max-width: 900px;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto;
     height: auto;
   }
 
   .gb-grid.is-count-1 .gb-card {
-    min-height: 240px;
+    min-height: clamp(420px, 68vh, 640px);
     height: auto;
   }
 
   .gb-grid.is-count-2 {
+    height: 100%;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: auto;
-    height: auto;
+    grid-template-rows: minmax(0, 1fr);
   }
 
   .gb-grid.is-count-2 .gb-card {
-    min-height: 280px;
-    height: auto;
+    min-height: 360px;
+    height: 100%;
   }
 
   .gb-grid.is-count-many {

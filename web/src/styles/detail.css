@@ -2953,7 +2953,13 @@
 }
 
 .hs-preview-notice.is-error {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--led-red) 32%, transparent);
+  background: color-mix(in srgb, var(--led-red) 10%, var(--bg-secondary));
   color: var(--led-red);
+  line-height: 1.48;
+  word-break: break-word;
 }
 
 /* ---------- Reduced Motion ---------- */

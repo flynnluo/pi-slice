@@ -123,6 +123,7 @@ let toastDeadlineAt = 0;
 let toastRemainingMs = 0;
 let toastPaused = false;
 let clockTimer: ReturnType<typeof setTimeout> | null = null;
+let clockIntervalMs = 0;
 let clockRunning = false;
 let localPulseSeq = 0;
 let eventLoopGen = 0;
@@ -130,14 +131,23 @@ let eventLoopActive = false;
 
 function scheduleClockTick(): void {
   if (!clockRunning) return;
+  const hasActive = peekAllNodes().some((n) => isActiveStatus(n.status));
+  const intervalMs = hasActive ? 1000 : 30_000;
+  if (clockTimer !== null && clockIntervalMs === intervalMs) {
+    return;
+  }
+  const switchingToFast = hasActive && clockIntervalMs === 30_000;
   if (clockTimer !== null) {
     clearTimeout(clockTimer);
     clockTimer = null;
   }
-  const hasActive = peekAllNodes().some((n) => isActiveStatus(n.status));
-  const intervalMs = hasActive ? 1000 : 30_000;
+  if (switchingToFast) {
+    clockNow.value = Date.now();
+  }
+  clockIntervalMs = intervalMs;
   clockTimer = setTimeout(() => {
     clockTimer = null;
+    clockIntervalMs = 0;
     if (!clockRunning) return;
     clockNow.value = Date.now();
     scheduleClockTick();
@@ -156,6 +166,7 @@ function startClock(): void {
 
 function stopClock(): void {
   clockRunning = false;
+  clockIntervalMs = 0;
   if (clockTimer !== null) {
     clearTimeout(clockTimer);
     clockTimer = null;
