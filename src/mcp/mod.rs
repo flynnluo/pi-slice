@@ -16,13 +16,14 @@ use crate::auth::AuthManager;
 use crate::board::{archive, worktree, BoardManager};
 use crate::catalog::ModelCatalog;
 use crate::domain::{
-    AgentNodeSummary, AgentRole, BeamPulse, BoardEvent, BoardSnapshot, ExecMode, LiveActivity,
-    NodeDetailStream, NodeStatus, ParentKind, PeerEdge, PullMode, ThinkingEffort, TimelineBlock,
-    TimelineRole, UiImageAttachment,
+    AgentNodeSummary, AgentRole, BeamPulse, BoardEvent, BoardListEntry, BoardSnapshot, ExecMode,
+    LiveActivity, NodeDetailStream, NodeEngine, NodeStatus, ParentKind, PeerEdge, PullMode,
+    ThinkingEffort, TimelineBlock, TimelineRole, UiImageAttachment,
 };
 use crate::engine::{
     BoxFuture as EngineBoxFuture, EventHub, PiProcessPool, PoolConfig, PoolHooks, SettleOutcome,
 };
+use crate::native::{self, NativeManager};
 use crate::peer::{
     BoxFuture as PeerBoxFuture, PeerBridgeHandler, PeerBridgeServer, PeerCallerContext,
     PeerReadParams, PeerSendParams, SubagentSpawnParams, SubagentWaitParams, MAX_DEPTH,
@@ -197,13 +198,16 @@ pub struct PreparedNode {
 /// and peer bridge server.
 pub struct AppRuntime {
     pub board: Arc<BoardManager>,
+    pub native: Arc<NativeManager>,
     pub catalog: ModelCatalog,
     pub auth: Arc<AuthManager>,
     pub event_hub: Arc<EventHub>,
     pub pool: Arc<PiProcessPool>,
     pub peer_bridge: Option<Arc<PeerBridgeServer>>,
     pub sessions_dir: PathBuf,
-    active_board_hint: RwLock<Option<String>>,
+    active_board_hint: Arc<RwLock<Option<String>>>,
+    native_watcher_stop: watch::Sender<bool>,
+    native_watcher_handle: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     git_snapshots: Arc<StdMutex<HashMap<String, BTreeMap<String, String>>>>,
 }
 
@@ -221,14 +225,18 @@ impl AppRuntime {
         sessions_dir: PathBuf,
     ) -> Result<Arc<Self>, String> {
         let board = Arc::new(BoardManager::open(data_dir.clone())?);
+        let native = Arc::new(NativeManager::open(data_dir.clone()));
         let catalog = ModelCatalog::open(data_dir.clone());
         let auth = Arc::new(AuthManager::new(data_dir));
         let event_hub = Arc::new(EventHub::new());
+        let active_board_hint = Arc::new(RwLock::new(None));
+        let (native_watcher_stop, native_watcher_rx) = watch::channel(false);
         let git_snapshots: Arc<StdMutex<HashMap<String, BTreeMap<String, String>>>> =
             Arc::new(StdMutex::new(HashMap::new()));
 
         let hooks = Arc::new(RuntimePoolHooks {
             board: Arc::clone(&board),
+            native: Arc::clone(&native),
             event_hub: Arc::clone(&event_hub),
             git_snapshots: Arc::clone(&git_snapshots),
             sessions_dir: sessions_dir.clone(),
@@ -251,15 +259,25 @@ impl AppRuntime {
         pool_cfg.peer_bridge = peer_bridge.clone();
         let pool = PiProcessPool::new(Arc::clone(&event_hub), hooks, pool_cfg);
 
+        let watcher_handle = native.spawn_watcher(
+            Arc::clone(&board),
+            Arc::clone(&event_hub),
+            Arc::clone(&active_board_hint),
+            native_watcher_rx,
+        );
+
         let runtime = Arc::new(Self {
             board,
+            native,
             catalog,
             auth,
             event_hub,
             pool,
             peer_bridge,
             sessions_dir,
-            active_board_hint: RwLock::new(None),
+            active_board_hint,
+            native_watcher_stop,
+            native_watcher_handle: StdMutex::new(Some(watcher_handle)),
             git_snapshots,
         });
 
@@ -287,6 +305,57 @@ impl AppRuntime {
         });
     }
 
+    /// Returns a UI-merged board snapshot combining persisted Pi nodes with visible
+    /// virtual AGY native subagents and the count of locally hidden native nodes.
+    pub fn get_ui_board_snapshot(&self, board_id: &str) -> Option<BoardSnapshot> {
+        let mut snap = self.board.get_snapshot(board_id)?;
+        let (native_nodes, hidden_count) = self.native.visible_nodes_for_board(&snap.board_id);
+        snap.hidden_native_count = hidden_count;
+        if !native_nodes.is_empty() {
+            snap.nodes.extend(native_nodes);
+        }
+        native::sort_summaries_pi_first(&mut snap.nodes);
+        Some(snap)
+    }
+
+    /// Lists existing Pi boards enriched with visible virtual AGY native node previews.
+    /// Does NOT synthesize boards for native-only conversations so Global wall stays focused.
+    pub fn list_ui_boards(&self) -> Vec<BoardListEntry> {
+        let mut list = self.board.list_boards();
+        for entry in &mut list {
+            let (native_nodes, _) = self.native.visible_nodes_for_board(&entry.board_id);
+            native::merge_native_into_board_entry(entry, &native_nodes);
+        }
+        list.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.board_id.cmp(&b.board_id))
+        });
+        list
+    }
+
+    /// Prunes empty Pi boards while protecting `keep_board_id` and any board with visible native nodes.
+    /// Syncs empty non-pending boards first so cold-start pruning never deletes a board whose
+    /// native sidecar events have not yet been loaded into memory.
+    pub fn prune_empty_boards_preserving_native(
+        &self,
+        keep_board_id: Option<&str>,
+    ) -> Result<usize, String> {
+        let empty_candidates: Vec<(String, String)> = self
+            .board
+            .list_boards()
+            .into_iter()
+            .filter(|b| b.node_count == 0 && !b.pending && keep_board_id != Some(b.board_id.as_str()))
+            .map(|b| (b.board_id, b.workspace_cwd))
+            .collect();
+        for (bid, cwd) in empty_candidates {
+            let _ = self.native.sync_board(&bid, Some(&cwd));
+        }
+        let protected = self.native.protected_board_ids();
+        self.board
+            .prune_empty_boards_except(keep_board_id, &protected)
+    }
+
     /// Broadcasts the latest global board list to every connected side-pane poller.
     pub fn publish_boards_updated(
         &self,
@@ -294,7 +363,7 @@ impl AppRuntime {
         active_board_title: Option<&str>,
     ) {
         self.event_hub.publish(BoardEvent::BoardsUpdated {
-            boards: self.board.list_boards(),
+            boards: self.list_ui_boards(),
             active_board_id: active_board_id.map(ToString::to_string),
             active_board_title: active_board_title.map(ToString::to_string),
         });
@@ -601,6 +670,8 @@ impl AppRuntime {
             context_pct: None,
             decode_tps: None,
             last_error: None,
+            engine: NodeEngine::Pi,
+            native_meta: None,
         };
 
         let saved = self.board.add_node(&spec.board_id, node)?;
@@ -903,6 +974,8 @@ impl AppRuntime {
             context_pct: None,
             decode_tps: None,
             last_error: None,
+            engine: NodeEngine::Pi,
+            native_meta: None,
         };
 
         let saved = self.board.add_node(&dest_board_id, summary)?;
@@ -1024,6 +1097,8 @@ impl AppRuntime {
             context_pct: None,
             decode_tps: None,
             last_error: None,
+            engine: NodeEngine::Pi,
+            native_meta: None,
         };
 
         let saved = self.board.add_node(board_id, node)?;
@@ -1047,6 +1122,15 @@ impl AppRuntime {
 
     /// Cleanly terminates all warm `pi` subprocesses (`<2.5s`) and shuts down the peer bridge socket.
     pub async fn shutdown(&self) {
+        let _ = self.native_watcher_stop.send(true);
+        let handle = self
+            .native_watcher_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(h) = handle {
+            let _ = tokio::time::timeout(Duration::from_millis(500), h).await;
+        }
         self.pool.shutdown_all().await;
         if let Some(ref bridge) = self.peer_bridge {
             bridge.shutdown().await;
@@ -1060,6 +1144,7 @@ impl AppRuntime {
 
 struct RuntimePoolHooks {
     board: Arc<BoardManager>,
+    native: Arc<NativeManager>,
     event_hub: Arc<EventHub>,
     git_snapshots: Arc<StdMutex<HashMap<String, BTreeMap<String, String>>>>,
     sessions_dir: PathBuf,
@@ -1129,7 +1214,19 @@ impl PoolHooks for RuntimePoolHooks {
                 }
             };
             event_hub.publish(BoardEvent::BoardsUpdated {
-                boards: board.list_boards(),
+                boards: {
+                    let mut list = board.list_boards();
+                    for entry in &mut list {
+                        let (native_nodes, _) = self.native.visible_nodes_for_board(&entry.board_id);
+                        native::merge_native_into_board_entry(entry, &native_nodes);
+                    }
+                    list.sort_by(|a, b| {
+                        b.updated_at
+                            .cmp(&a.updated_at)
+                            .then_with(|| a.board_id.cmp(&b.board_id))
+                    });
+                    list
+                },
                 active_board_id: None,
                 active_board_title: None,
             });

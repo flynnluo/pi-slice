@@ -526,6 +526,8 @@ mod tests {
             context_pct: Some(12.0),
             decode_tps: None,
             last_error: None,
+            engine: crate::domain::NodeEngine::Pi,
+            native_meta: None,
         }
     }
 

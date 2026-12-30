@@ -214,6 +214,9 @@ impl BoardManager {
                         context_pct: n.context_pct,
                         decode_tps: n.decode_tps,
                         updated_at: n.updated_at,
+                        engine: n.engine,
+                        subagent_type: n.native_meta.as_ref().map(|m| m.subagent_type.clone()),
+                        display_name: None,
                     })
                     .collect();
 
@@ -266,6 +269,7 @@ impl BoardManager {
             created_at: now,
             updated_at: now,
             revision: 1,
+            hidden_native_count: 0,
         };
         storage::save_board(&self.data_dir, &board)?;
         guard.insert(board_id, board.clone());
@@ -361,6 +365,7 @@ impl BoardManager {
             created_at: now,
             updated_at: now,
             revision: 1,
+            hidden_native_count: 0,
         };
         storage::save_board(&self.data_dir, &board)?;
         guard.insert(conv_id.to_string(), board.clone());
@@ -405,6 +410,7 @@ impl BoardManager {
             created_at: now,
             updated_at: now,
             revision: 1,
+            hidden_native_count: 0,
         };
         storage::save_board(&self.data_dir, &board)?;
         guard.insert(trimmed.to_string(), board.clone());
@@ -759,6 +765,7 @@ impl BoardManager {
             created_at: now,
             updated_at: now,
             revision: 1,
+            hidden_native_count: 0,
         };
         storage::save_board(&self.data_dir, &board)?;
         guard.insert(board_id, board.clone());
@@ -786,11 +793,24 @@ impl BoardManager {
 
     /// Removes all empty boards (0 nodes) except `keep_board_id` from memory and disk.
     pub fn prune_empty_boards(&self, keep_board_id: Option<&str>) -> Result<usize, String> {
+        let empty = HashSet::new();
+        self.prune_empty_boards_except(keep_board_id, &empty)
+    }
+
+    /// Removes all empty boards (0 Pi nodes) except `keep_board_id` and any board IDs in
+    /// `protected_ids` (e.g. boards carrying visible virtual native subagents).
+    pub fn prune_empty_boards_except(
+        &self,
+        keep_board_id: Option<&str>,
+        protected_ids: &HashSet<String>,
+    ) -> Result<usize, String> {
         let mut guard = self.boards.write().unwrap_or_else(|e| e.into_inner());
         let to_remove: Vec<String> = guard
             .values()
             .filter(|b| {
-                b.nodes.is_empty() && keep_board_id != Some(b.board_id.as_str())
+                b.nodes.is_empty()
+                    && keep_board_id != Some(b.board_id.as_str())
+                    && !protected_ids.contains(&b.board_id)
             })
             .map(|b| b.board_id.clone())
             .collect();
@@ -1055,6 +1075,8 @@ mod tests {
             context_pct: None,
             decode_tps: None,
             last_error: None,
+            engine: crate::domain::NodeEngine::Pi,
+            native_meta: None,
         }
     }
 
@@ -1347,6 +1369,17 @@ mod tests {
         assert!(mgr.get_snapshot(&b2.board_id).is_none());
         assert!(!storage::board_file_path(&data_dir, &b2.board_id).exists());
         assert!(mgr.get_snapshot(&b3.board_id).is_some());
+
+        // Protect an otherwise empty board via protected_ids (e.g. visible virtual native nodes).
+        let b4 = mgr.create_board("/tmp/ws-d", Some("Protected")).unwrap();
+        let mut protected = HashSet::new();
+        protected.insert(b4.board_id.clone());
+        let pruned2 = mgr
+            .prune_empty_boards_except(Some(&b1.board_id), &protected)
+            .unwrap();
+        assert_eq!(pruned2, 1);
+        assert!(mgr.get_snapshot(&b3.board_id).is_none());
+        assert!(mgr.get_snapshot(&b4.board_id).is_some());
 
         let _ = fs::remove_dir_all(&data_dir);
     }

@@ -857,8 +857,12 @@
 }
 
 .gb-node-card:hover {
-  border-color: color-mix(in srgb, var(--gb-optic, var(--border-primary)) 55%, var(--border-primary));
+  border-color: color-mix(in srgb, var(--text-primary) 24%, var(--border-primary));
   background: var(--bg-tertiary);
+}
+
+.gb-node-card.is-active:hover {
+  border-color: color-mix(in srgb, var(--gb-optic, var(--led-yellow)) 56%, var(--border-primary));
 }
 
 .gb-node-card.is-active {
@@ -1272,4 +1276,16 @@
   border-color: var(--accent-solid);
   background: color-mix(in srgb, var(--accent-solid) 10%, var(--bg-secondary));
   color: var(--text-info);
+}
+
+/* ---------- Native AGY Read-Only Global Mini Cards (Unified Solid Alignment) ---------- */
+
+.gb-node-card.is-native {
+  cursor: pointer;
+  background: color-mix(in srgb, var(--bg-secondary) 94%, var(--bg-primary));
+}
+
+.gb-node-mode.is-native-tag {
+  background: var(--role-native-bg);
+  color: var(--role-native-fg);
 }

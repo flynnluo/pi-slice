@@ -17,6 +17,7 @@ import {
   graphCollapsed,
   hoveredNodeId,
   isActiveStatus,
+  isNativeNode,
   justArrivedIds,
   peerEdges,
 } from "../store/board";
@@ -1249,7 +1250,10 @@ export function RelationshipGraph({
           x: deck.x,
           y: deck.y + deck.height / 2,
         });
-    const color = brandColorVar(deck.leadBrand);
+    const color =
+      deck.leadBrand === "other"
+        ? "var(--text-secondary)"
+        : brandColorVar(deck.leadBrand);
     const vars = beamTimingVars(deck.key, color, "is-beam-thinking");
     if (deck.hasActive) {
       activeComets.push({
@@ -1462,17 +1466,25 @@ export function RelationshipGraph({
           const active = isActiveStatus(node.status);
           const isError = node.status === "error";
           const isAborted = node.status === "aborted";
+          const isNative = isNativeNode(node);
+          const displayName = isNative
+            ? (node.nativeMeta?.roleLabel?.trim() || node.title.trim() || node.nativeMeta?.subagentType || node.handle)
+            : `@${node.handle}`;
           const isHi = hovered === node.nodeId;
-          const color = brandColorVar(node.brand);
+          const color = isNative && node.brand === "other" ? "var(--text-secondary)" : brandColorVar(node.brand);
           const opticColor = statusOpticColor(node.status, node.activity.kind);
           const beamMode = resolveBeamMode(node);
           const beamVars = beamTimingVars(node.nodeId, opticColor, beamMode);
           const ms = nodeMilestones[node.nodeId];
-          const modeLabel = node.mode === "write" ? "Write" : "Read Only";
+          const modeLabel = isNative ? "Native" : node.mode === "write" ? "Write" : "Read Only";
           const timeLabel = active
             ? formatDurationCompact((now - (node.startedAt ?? node.createdAt)) / 1000)
             : formatRelativeTime(node.finishedAt ?? node.updatedAt, now);
-          const modelLabel = shortModelName(node.model);
+          const modelLabel = node.model
+            ? shortModelName(node.model)
+            : isNative
+              ? (node.nativeMeta?.subagentType || "AGY Native")
+              : shortModelName(node.model);
           const thinkingLabel =
             node.thinking && node.thinking !== "off" ? node.thinking : null;
 
@@ -1505,7 +1517,7 @@ export function RelationshipGraph({
             <button
               key={node.nodeId}
               type="button"
-              class={`rel-card${pos.isChild ? " is-child" : ""}${active ? " is-active" : ""}${isHi ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}${isDim ? " is-dimmed" : ""}${isError ? " is-error" : ""}${isAborted ? " is-aborted" : ""}${arrivedOrigin === "agy" ? " is-arrive-agy" : arrivedOrigin === "direct" ? " is-arrive-direct" : ""}`}
+              class={`rel-card${isNative ? " is-native" : ""}${pos.isChild ? " is-child" : ""}${active ? " is-active" : ""}${isHi ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}${isDim ? " is-dimmed" : ""}${isError ? " is-error" : ""}${isAborted ? " is-aborted" : ""}${arrivedOrigin === "agy" ? " is-arrive-agy" : arrivedOrigin === "direct" ? " is-arrive-direct" : ""}`}
               style={
                 {
                   ...beamVars,
@@ -1517,7 +1529,7 @@ export function RelationshipGraph({
                   "--optic-color": opticColor,
                 } as JSX.CSSProperties
               }
-              title={`@${node.handle} · ${modelLabel}${thinkingLabel ? `:${thinkingLabel}` : ""} (${node.status})`}
+              title={`${displayName} · ${modelLabel}${thinkingLabel ? `:${thinkingLabel}` : ""} (${node.status})`}
               onClick={() => onSelectNode(node.nodeId)}
               onMouseEnter={() => {
                 hoveredNodeId.value = node.nodeId;
@@ -1543,16 +1555,30 @@ export function RelationshipGraph({
                   aria-hidden="true"
                 />
               ) : null}
-              <BrandIcon
-                brand={node.brand}
-                size={pos.isChild ? 15 : 16}
-                className="rel-card-icon"
-              />
+              {isNative ? (
+                <AntigravityHubIcon
+                  size={pos.isChild ? 15 : 16}
+                  className="rel-card-icon is-native-icon"
+                />
+              ) : (
+                <BrandIcon
+                  brand={node.brand}
+                  size={pos.isChild ? 15 : 16}
+                  className="rel-card-icon"
+                />
+              )}
               <div class="rel-card-body">
                 <div class="rel-card-top">
-                  <span class="rel-card-handle">@{node.handle}</span>
+                  <span class="rel-card-handle">{displayName}</span>
                   {compact ? (
-                    node.mode === "write" ? (
+                    isNative ? (
+                      <span
+                        class="rel-card-mode is-native-tag is-compact-tag"
+                        title="Native AGY subagent (read-only)"
+                      >
+                        N
+                      </span>
+                    ) : node.mode === "write" ? (
                       <span
                         class="rel-card-mode is-write is-compact-tag"
                         title="Write mode"
@@ -1562,7 +1588,7 @@ export function RelationshipGraph({
                     ) : null
                   ) : (
                     <span
-                      class={`rel-card-mode${node.mode === "write" ? " is-write" : ""}`}
+                      class={`rel-card-mode${isNative ? " is-native-tag" : node.mode === "write" ? " is-write" : ""}`}
                     >
                       {modeLabel}
                     </span>
@@ -1612,8 +1638,16 @@ export function RelationshipGraph({
             >
               <span class="rel-deck-icons">
                 {previewNodes.map((n) => (
-                  <span key={n.nodeId} class="rel-deck-icon-chip" title={`@${n.handle}`}>
-                    <BrandIcon brand={n.brand} size={14} />
+                  <span
+                    key={n.nodeId}
+                    class="rel-deck-icon-chip"
+                    title={isNativeNode(n) ? (n.title || n.handle) : `@${n.handle}`}
+                  >
+                    {isNativeNode(n) ? (
+                      <AntigravityHubIcon size={14} />
+                    ) : (
+                      <BrandIcon brand={n.brand} size={14} />
+                    )}
                   </span>
                 ))}
               </span>

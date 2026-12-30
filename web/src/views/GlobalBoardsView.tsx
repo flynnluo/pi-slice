@@ -423,11 +423,19 @@ function MiniGroup({
         {nodes.map((entry) => {
           const node = entry.node;
           const act = isActiveStatus(node.status);
+          const isNative = node.engine === "agy_native";
+          const displayName = isNative
+            ? (node.displayName?.trim() || node.subagentType || node.handle)
+            : `@${node.handle}`;
           const isDragging = draggingNodeId === node.nodeId;
-          const modelLabel = shortModelName(node.model);
+          const modelLabel = node.model
+            ? shortModelName(node.model)
+            : isNative
+              ? (node.subagentType || "AGY Native")
+              : shortModelName(node.model);
           const thinkingTag =
             node.thinking && node.thinking !== "off" ? node.thinking : null;
-          const modeLabel = node.mode === "write" ? "Write" : "Read Only";
+          const modeLabel = isNative ? "Native" : node.mode === "write" ? "Write" : "Read Only";
           const timeLabel = act
             ? formatDurationCompact((now - (node.startedAt ?? node.updatedAt)) / 1000)
             : formatRelativeTime(node.finishedAt ?? node.updatedAt, now);
@@ -438,7 +446,7 @@ function MiniGroup({
               key={node.nodeId}
               type="button"
               draggable={true}
-              class={`gb-node-card${entry.isChild ? " is-child" : ""}${act ? " is-active" : ""}${isDragging ? " is-dragging" : ""}`}
+              class={`gb-node-card${isNative ? " is-native" : ""}${entry.isChild ? " is-child" : ""}${act ? " is-active" : ""}${isDragging ? " is-dragging" : ""}`}
               style={
                 {
                   height: `${MINI_ROW_H}px`,
@@ -447,8 +455,18 @@ function MiniGroup({
                   "--gb-optic": optic,
                 } as JSX.CSSProperties
               }
-              title={`@${node.handle} · ${modelLabel}${thinkingTag ? `:${thinkingTag}` : ""} — click to open, drag to move (⌥ Option to fork)`}
+              title={
+                isNative
+                  ? `${displayName} · ${modelLabel} (native read-only) — click to view`
+                  : `@${node.handle} · ${modelLabel}${thinkingTag ? `:${thinkingTag}` : ""} — click to open, drag to move (⌥ Option to fork)`
+              }
               onDragStart={(e) => {
+                // Keep draggable={true} on native rows so cancelling here stops the parent .gb-card drag-through.
+                if (isNative) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  return;
+                }
                 e.stopPropagation();
                 onStartDrag(
                   { srcBoardId: boardId, nodeId: node.nodeId, handle: node.handle },
@@ -464,11 +482,15 @@ function MiniGroup({
                 onOpenNode(boardId, node.nodeId);
               }}
             >
-              <BrandIcon brand={node.brand} size={15} className="gb-node-icon" />
+              {isNative ? (
+                <AntigravityHubIcon size={15} className="gb-node-icon is-native-icon" />
+              ) : (
+                <BrandIcon brand={node.brand} size={15} className="gb-node-icon" />
+              )}
               <div class="gb-node-body">
                 <div class="gb-node-top">
-                  <span class="gb-node-handle">@{node.handle}</span>
-                  <span class={`gb-node-mode${node.mode === "write" ? " is-write" : ""}`}>
+                  <span class="gb-node-handle" title={displayName}>{displayName}</span>
+                  <span class={`gb-node-mode${isNative ? " is-native-tag" : node.mode === "write" ? " is-write" : ""}`}>
                     {modeLabel}
                   </span>
                   <span class="gb-node-spacer" />
@@ -911,10 +933,14 @@ export function GlobalBoardsView({
       canDropNode(board.boardId, null, altPressed);
     const allNodes = board.nodes ?? [];
     const sorted = [...allNodes].sort((a, b) => {
+      const aEng = a.engine === "agy_native" ? 1 : 0;
+      const bEng = b.engine === "agy_native" ? 1 : 0;
+      if (aEng !== bEng) return aEng - bEng;
       const aAct = isActiveStatus(a.status) ? 1 : 0;
       const bAct = isActiveStatus(b.status) ? 1 : 0;
       if (aAct !== bAct) return bAct - aAct;
-      return b.updatedAt - a.updatedAt;
+      if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+      return a.handle.localeCompare(b.handle);
     });
     const visibleNodes = sorted.slice(0, MAX_GLOBAL_NODES_PER_BOARD);
     const overflowNodes = sorted.slice(MAX_GLOBAL_NODES_PER_BOARD);
@@ -1163,9 +1189,13 @@ export function GlobalBoardsView({
                   }}
                 >
                   <span class="gb-overflow-icons">
-                    {overflowNodes.slice(0, 4).map((n) => (
-                      <BrandIcon key={n.nodeId} brand={n.brand} size={12} />
-                    ))}
+                    {overflowNodes.slice(0, 4).map((n) =>
+                      n.engine === "agy_native" ? (
+                        <AntigravityHubIcon key={n.nodeId} size={12} />
+                      ) : (
+                        <BrandIcon key={n.nodeId} brand={n.brand} size={12} />
+                      ),
+                    )}
                   </span>
                   <span class="gb-overflow-count">+{overflowNodes.length} more</span>
                 </button>
@@ -1391,9 +1421,13 @@ export function GlobalBoardsView({
                                   ) : null}
                                 </div>
                                 <div class="gb-deck-thumb-icons">
-                                  {previewNodes.map((n) => (
-                                    <BrandIcon key={n.nodeId} brand={n.brand} size={13} />
-                                  ))}
+                                  {previewNodes.map((n) =>
+                                    n.engine === "agy_native" ? (
+                                      <AntigravityHubIcon key={n.nodeId} size={13} />
+                                    ) : (
+                                      <BrandIcon key={n.nodeId} brand={n.brand} size={13} />
+                                    ),
+                                  )}
                                   <span class="gb-deck-thumb-count">{b.nodeCount}</span>
                                 </div>
                               </div>

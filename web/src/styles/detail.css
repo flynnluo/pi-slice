@@ -1135,21 +1135,16 @@
 .dv-tool-card.is-standalone {
   border-radius: 8px;
   border: 1px solid var(--border-secondary);
-  border-left-width: 2.5px;
   background: var(--bg-secondary);
 }
 
-.dv-tool-card.is-standalone.is-accent-write {
-  border-left-color: color-mix(in srgb, var(--led-orange) 80%, transparent);
-}
-
+.dv-tool-card.is-standalone.is-accent-write,
 .dv-tool-card.is-standalone.is-accent-action {
-  border-left-color: color-mix(in srgb, var(--led-violet) 80%, transparent);
+  border-color: var(--border-secondary);
 }
 
 .dv-tool-card.is-standalone.is-accent-error {
-  border-left-color: var(--led-red);
-  border-color: color-mix(in srgb, var(--led-red) 32%, var(--border-secondary));
+  border-color: color-mix(in srgb, var(--led-red) 38%, var(--border-secondary));
 }
 
 .dv-tool-card.is-error .dv-tool-name {
@@ -2979,4 +2974,75 @@
   .hs-preview-act-btn {
     transition: none;
   }
+}
+
+/* ---------- Native AGY Read-Only Detail Chrome ---------- */
+
+.dv-badge-role.is-native {
+  color: var(--role-native-fg);
+  background: var(--role-native-bg);
+}
+
+/* ---------- Native AGY send_message (reuses dv-peer-card chrome) ---------- */
+
+.dv-peer-raw-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.dv-peer-raw-btn:hover {
+  background: color-mix(in srgb, var(--accent-solid) 14%, transparent);
+  color: var(--text-info);
+}
+
+.dv-peer-card .dv-tool-details {
+  margin-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--accent-solid) 22%, transparent);
+  padding-top: 8px;
+}
+
+.dv-meta-ack-text {
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--text-tertiary);
+  padding: 2px 0;
+}
+
+.dv-native-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--border-secondary);
+  background: color-mix(in srgb, var(--bg-secondary) 85%, var(--bg-primary));
+  font-size: var(--fs-xs);
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.dv-native-footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.dv-native-footer-source.is-live {
+  color: var(--text-success);
+}
+
+.dv-native-footer-source.is-degraded {
+  color: var(--text-tertiary);
 }

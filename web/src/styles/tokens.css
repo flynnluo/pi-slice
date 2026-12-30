@@ -23,6 +23,8 @@
   --role-reviewer-bg: light-dark(rgba(79, 70, 229, 0.1), rgba(129, 140, 248, 0.14));
   --role-worker-fg: light-dark(#b45309, #fcd34d);
   --role-worker-bg: light-dark(rgba(217, 119, 6, 0.1), rgba(251, 191, 36, 0.14));
+  --role-native-fg: light-dark(#334155, #e2e8f0);
+  --role-native-bg: light-dark(rgba(51, 65, 85, 0.1), rgba(226, 232, 240, 0.12));
 
   /* Semantic Surface Tints */
   --bg-info: var(

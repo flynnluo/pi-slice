@@ -2,7 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { formatContextPct } from "../bridge";
 import { CloseIcon, ComposerStopIcon, ProviderIcon, SendArrowIcon } from "../icons";
-import { authState, clockNow } from "../store/board";
+import { authState, clockNow, isNativeNode } from "../store/board";
 import type {
   AgentNodeSummary,
   AgentRole,
@@ -257,7 +257,7 @@ function derivePalette(
         id: "special-all",
         handle: "all",
         label: "Broadcast",
-        description: "Send or steer every node on this board",
+        description: "Send or steer every Pi node on this board",
       });
     }
     if (!q || "agy".includes(q) || "antigravity".includes(q)) {
@@ -673,6 +673,11 @@ export function CliComposer({
   renderBrandIcon,
 }: CliComposerProps) {
   const [text, setText] = useState("");
+  const piNodes = useMemo(
+    () => nodes.filter((n) => !isNativeNode(n)),
+    [nodes],
+  );
+  const activePiNode = activeNode && !isNativeNode(activeNode) ? activeNode : null;
   const [attachments, setAttachments] = useState<UiImageAttachment[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
@@ -876,8 +881,8 @@ export function CliComposer({
   }, [text]);
 
   const target = useMemo(
-    () => resolveTargetInfo(text, activeView, activeNode, nodes),
-    [text, activeView, activeNode, nodes],
+    () => resolveTargetInfo(text, activeView, activePiNode, piNodes),
+    [text, activeView, activePiNode, piNodes],
   );
 
   // Compose unified palette (overlay modes take precedence over text-driven palette)
@@ -954,12 +959,12 @@ export function CliComposer({
       text,
       paletteDismissed,
       showAllModels,
-      nodes,
+      piNodes,
       models,
       boards,
       currentBoardId,
       piCommands,
-      activeNode,
+      activePiNode,
       draftThinking,
       draftMode,
     );
@@ -975,12 +980,12 @@ export function CliComposer({
     text,
     paletteDismissed,
     showAllModels,
-    nodes,
+    piNodes,
     models,
     boards,
     currentBoardId,
     piCommands,
-    activeNode,
+    activePiNode,
     draftThinking,
     draftMode,
   ]);
@@ -1152,25 +1157,25 @@ export function CliComposer({
       if (arg && arg.trim().length > 0) {
         const clean = arg.trim().replace(/^@+/, "").toLowerCase();
         if (clean === "all") {
-          const settled = nodes
+          const settled = piNodes
             .filter((n) => isSettledStatus(n.status))
             .map((n) => n.nodeId);
-          return settled.length > 0 ? settled : nodes.map((n) => n.nodeId);
+          return settled.length > 0 ? settled : piNodes.map((n) => n.nodeId);
         }
-        const matched = nodes.find(
+        const matched = piNodes.find(
           (n) => n.handle.toLowerCase() === clean || n.nodeId === clean,
         );
         return matched ? [matched.nodeId] : [];
       }
-      if (activeView === "detail" && activeNode) {
-        return [activeNode.nodeId];
+      if (activeView === "detail" && activePiNode) {
+        return [activePiNode.nodeId];
       }
-      const settled = nodes
+      const settled = piNodes
         .filter((n) => isSettledStatus(n.status))
         .map((n) => n.nodeId);
-      return settled.length > 0 ? settled : nodes.map((n) => n.nodeId);
+      return settled.length > 0 ? settled : piNodes.map((n) => n.nodeId);
     },
-    [activeView, activeNode, nodes],
+    [activeView, activePiNode, piNodes],
   );
 
   const openScopedEditor = useCallback(() => {
@@ -1612,7 +1617,7 @@ export function CliComposer({
 
             case "/session":
             case "/stats": {
-              const targetNode = activeNode ?? nodes[0] ?? null;
+              const targetNode = activePiNode ?? piNodes[0] ?? null;
               if (!targetNode) {
                 onNotify?.("warning", "No active session on this board");
                 return;
@@ -1632,7 +1637,7 @@ export function CliComposer({
             }
 
             case "/diff": {
-              const targetNode = activeNode ?? nodes[0] ?? null;
+              const targetNode = activePiNode ?? piNodes[0] ?? null;
               if (!targetNode) {
                 onNotify?.("warning", "No node on this board to diff");
                 return;
@@ -1797,7 +1802,7 @@ export function CliComposer({
 
             case "/stop":
             case "/abort": {
-              const targetNode = activeNode ?? nodes.find((n) => isRunningStatus(n.status)) ?? null;
+              const targetNode = activePiNode ?? piNodes.find((n) => isRunningStatus(n.status)) ?? null;
               if (!targetNode) {
                 onNotify?.("info", "No running node to stop");
                 return;
@@ -1818,7 +1823,7 @@ export function CliComposer({
 
             case "/move":
             case "/mv": {
-              const targetNode = activeNode ?? nodes[0] ?? null;
+              const targetNode = activePiNode ?? piNodes[0] ?? null;
               if (!targetNode) {
                 onNotify?.("warning", "No node selected to move");
                 return;
@@ -1854,12 +1859,12 @@ export function CliComposer({
 
             case "/delete": {
               const targetNode = rest
-                ? nodes.find(
+                ? piNodes.find(
                     (n) =>
                       n.handle.toLowerCase() === rest.replace(/^@+/, "").toLowerCase() ||
                       n.nodeId === rest,
                   ) ?? null
-                : activeNode;
+                : activePiNode;
               if (!targetNode) {
                 onNotify?.("warning", rest ? `Node "${rest}" not found` : "Open a node or specify /delete @handle");
                 return;
@@ -1958,9 +1963,9 @@ export function CliComposer({
               onNotify?.("warning", "Usage: @all <message>");
               return;
             }
-            const targets = nodes.filter((n) => n.status !== "error");
+            const targets = piNodes.filter((n) => n.status !== "error");
             if (targets.length === 0) {
-              onNotify?.("warning", "No active or idle nodes to broadcast to");
+              onNotify?.("warning", "No active or idle Pi nodes to broadcast to");
               return;
             }
             pushHistory(trimmed);
@@ -1982,14 +1987,14 @@ export function CliComposer({
             if (failed > 0) {
               onNotify?.("warning", `Broadcast delivered to ${targets.length - failed}/${targets.length}`);
             } else {
-              onNotify?.("info", `Broadcasted to ${targets.length} nodes`);
+              onNotify?.("info", `Broadcasted to ${targets.length} Pi ${targets.length === 1 ? "node" : "nodes"}`);
             }
             setText("");
             setAttachments([]);
             return;
           }
 
-          const matchedNode = nodes.find((n) => n.handle.toLowerCase() === handleToken);
+          const matchedNode = piNodes.find((n) => n.handle.toLowerCase() === handleToken);
           if (matchedNode) {
             if (!body && currentImages.length === 0) {
               onSelectNode(matchedNode.nodeId);
@@ -2157,7 +2162,7 @@ export function CliComposer({
           return;
         }
         case "move_target": {
-          const targetNode = activeNode ?? nodes[0] ?? null;
+          const targetNode = activePiNode ?? piNodes[0] ?? null;
           if (!targetNode) {
             onNotify?.("warning", "No node selected to move");
             return;

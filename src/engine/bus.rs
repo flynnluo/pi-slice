@@ -635,6 +635,7 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             revision: 1,
+            hidden_native_count: 0,
         };
         hub.publish(BoardEvent::BoardRebound {
             old_board_id: "pending-1".to_string(),

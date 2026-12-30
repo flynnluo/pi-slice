@@ -2313,6 +2313,8 @@ mod tests {
             context_pct: None,
             decode_tps: None,
             last_error: None,
+            engine: crate::domain::NodeEngine::Pi,
+            native_meta: None,
         }
     }
 

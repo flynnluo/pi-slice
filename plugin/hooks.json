@@ -8,5 +8,39 @@
         "timeout": 5
       }
     ]
+  },
+  "pi-slice-native-observer": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./bin/pi-slice hook",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "invoke_subagent|send_message|manage_subagents",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./bin/pi-slice hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "invoke_subagent|send_message|manage_subagents",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./bin/pi-slice hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
   }
 }

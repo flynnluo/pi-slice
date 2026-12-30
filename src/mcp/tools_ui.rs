@@ -11,6 +11,7 @@ use crate::domain::{
     UiBootstrapResponse, UiDispatchRequest, UiDispatchResponse, UiEventsRequest, UiEventsResponse,
 };
 use crate::mcp::{AppRuntime, SpawnNodeSpec, ToolCallContext, ToolResult};
+use crate::native;
 use crate::util;
 
 /// Returns MCP tool descriptors for the 3 app-only tools (`visibility: ["app"]`).
@@ -92,7 +93,12 @@ async fn handle_ui_bootstrap(runtime: &Arc<AppRuntime>, args: Value) -> ToolResu
         runtime.set_active_board_hint(&board.board_id);
     }
 
-    let _ = runtime.board.prune_empty_boards(Some(&board.board_id));
+    let bid_for_sync = board.board_id.clone();
+    let cwd_for_sync = board.workspace_cwd.clone();
+    let native_mgr = Arc::clone(&runtime.native);
+    let _ = tokio::task::spawn_blocking(move || native_mgr.sync_board(&bid_for_sync, Some(&cwd_for_sync))).await;
+
+    let _ = runtime.prune_empty_boards_preserving_native(Some(&board.board_id));
 
     let include_models = req.include_models.unwrap_or(true);
     let (models, scoped_models, default_model, default_thinking) = if include_models {
@@ -117,9 +123,13 @@ async fn handle_ui_bootstrap(runtime: &Arc<AppRuntime>, args: Value) -> ToolResu
     .await
     .unwrap_or_default();
 
+    let merged_board = runtime
+        .get_ui_board_snapshot(&board.board_id)
+        .unwrap_or(board);
+
     let response = UiBootstrapResponse {
-        board,
-        boards: runtime.board.list_boards(),
+        board: merged_board,
+        boards: runtime.list_ui_boards(),
         models,
         scoped_models,
         pi_commands,
@@ -183,7 +193,73 @@ async fn handle_ui_dispatch(runtime: &Arc<AppRuntime>, args: Value) -> ToolResul
     }
 }
 
+fn native_readonly_err() -> UiDispatchResponse {
+    UiDispatchResponse::err("Native AGY subagents are read-only")
+}
+
+fn handle_hide_native(
+    runtime: &Arc<AppRuntime>,
+    board_id: Option<&str>,
+    node_id: &str,
+) -> UiDispatchResponse {
+    let resolved_bid = board_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| runtime.get_active_board_hint());
+    let Some(bid) = resolved_bid else {
+        return UiDispatchResponse::err("No active board found");
+    };
+    if let Err(e) = runtime.native.hide_node(&bid, node_id) {
+        return UiDispatchResponse::err(e);
+    }
+    let latest_board = runtime.get_ui_board_snapshot(&bid);
+    if let Some(ref snap) = latest_board {
+        runtime.event_hub.publish(BoardEvent::BoardSnapshot {
+            snapshot: snap.clone(),
+        });
+    }
+    runtime.publish_boards_updated(None, None);
+    UiDispatchResponse {
+        ok: true,
+        message: Some("Hidden native subagent (local only)".to_string()),
+        board: latest_board,
+        boards: Some(runtime.list_ui_boards()),
+        ..Default::default()
+    }
+}
+
 async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> UiDispatchResponse {
+    match &req {
+        UiDispatchRequest::Send { node_id, .. }
+        | UiDispatchRequest::Steer { node_id, .. }
+        | UiDispatchRequest::FollowUp { node_id, .. }
+        | UiDispatchRequest::Abort { node_id, .. }
+        | UiDispatchRequest::Bash { node_id, .. }
+        | UiDispatchRequest::SetModel { node_id, .. }
+        | UiDispatchRequest::SetThinking { node_id, .. }
+        | UiDispatchRequest::SetMode { node_id, .. }
+        | UiDispatchRequest::Rename { node_id, .. }
+        | UiDispatchRequest::NewSession { node_id, .. }
+        | UiDispatchRequest::Compact { node_id, .. }
+        | UiDispatchRequest::ForkNode { node_id, .. }
+        | UiDispatchRequest::GetTree { node_id, .. }
+        | UiDispatchRequest::GetStats { node_id, .. }
+        | UiDispatchRequest::GetDiff { node_id, .. }
+        | UiDispatchRequest::ClearQueue { node_id, .. }
+        | UiDispatchRequest::MoveNode { node_id, .. }
+            if native::is_native_node_id(node_id) =>
+        {
+            return native_readonly_err();
+        }
+        UiDispatchRequest::MarkDocked { node_ids, .. }
+            if node_ids.iter().any(|id| native::is_native_node_id(id)) =>
+        {
+            return native_readonly_err();
+        }
+        _ => {}
+    }
+
     match req {
         UiDispatchRequest::SpawnDirect {
             board_id,
@@ -234,8 +310,8 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 Ok(node) => UiDispatchResponse {
                     ok: true,
                     node: Some(node),
-                    board: runtime.board.get_snapshot(&board.board_id),
-                    boards: Some(runtime.board.list_boards()),
+                    board: runtime.get_ui_board_snapshot(&board.board_id),
+                    boards: Some(runtime.list_ui_boards()),
                     ..Default::default()
                 },
                 Err(e) => UiDispatchResponse::err(e),
@@ -606,6 +682,9 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
         }
 
         UiDispatchRequest::DeleteNode { board_id, node_id } => {
+            if native::is_native_node_id(&node_id) {
+                return handle_hide_native(runtime, board_id.as_deref(), &node_id);
+            }
             let Some((resolved_board_id, node)) =
                 resolve_ui_node(runtime, board_id.as_deref(), &node_id)
             else {
@@ -621,11 +700,44 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                     runtime.publish_boards_updated(None, None);
                     UiDispatchResponse {
                         ok: true,
-                        boards: Some(runtime.board.list_boards()),
+                        boards: Some(runtime.list_ui_boards()),
                         ..Default::default()
                     }
                 }
                 Err(e) => UiDispatchResponse::err(e),
+            }
+        }
+
+        UiDispatchRequest::HideNative { board_id, node_id } => {
+            handle_hide_native(runtime, board_id.as_deref(), &node_id)
+        }
+
+        UiDispatchRequest::RestoreNative { board_id } => {
+            let board = match runtime.resolve_or_create_ui_board(board_id.as_deref(), None) {
+                Ok(b) => b,
+                Err(e) => return UiDispatchResponse::err(e),
+            };
+            let restored = runtime.native.restore_hidden(&board.board_id);
+            let latest_board = runtime.get_ui_board_snapshot(&board.board_id);
+            if let Some(ref snap) = latest_board {
+                runtime.event_hub.publish(BoardEvent::BoardSnapshot {
+                    snapshot: snap.clone(),
+                });
+            }
+            runtime.publish_boards_updated(None, None);
+            UiDispatchResponse {
+                ok: true,
+                message: Some(if restored == 0 {
+                    "No hidden native subagents".to_string()
+                } else {
+                    format!(
+                        "Restored {restored} native {}",
+                        if restored == 1 { "subagent" } else { "subagents" }
+                    )
+                }),
+                board: latest_board,
+                boards: Some(runtime.list_ui_boards()),
+                ..Default::default()
             }
         }
 
@@ -643,6 +755,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             for id in &settled_ids {
                 let _ = runtime.pool.kill_node(id).await;
             }
+            let hidden_native = runtime.native.hide_settled(&board.board_id);
             match runtime.board.clear_settled(&board.board_id) {
                 Ok(removed) => {
                     let count = removed.len();
@@ -652,16 +765,31 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                             node_id: n.node_id.clone(),
                         });
                     }
+                    let latest_board = runtime.get_ui_board_snapshot(&board.board_id);
+                    if hidden_native > 0 {
+                        if let Some(ref snap) = latest_board {
+                            runtime.event_hub.publish(BoardEvent::BoardSnapshot {
+                                snapshot: snap.clone(),
+                            });
+                        }
+                    }
                     runtime.publish_boards_updated(None, None);
-                    let latest_board = runtime.board.get_snapshot(&board.board_id);
+                    let msg = match (count, hidden_native) {
+                        (c, 0) => format!(
+                            "Cleared {c} settled {}",
+                            if c == 1 { "node" } else { "nodes" }
+                        ),
+                        (0, h) => format!(
+                            "Hid {h} settled native {}",
+                            if h == 1 { "subagent" } else { "subagents" }
+                        ),
+                        (c, h) => format!("Cleared {c} settled and hid {h} native"),
+                    };
                     UiDispatchResponse {
                         ok: true,
-                        message: Some(format!(
-                            "Cleared {count} settled {}",
-                            if count == 1 { "node" } else { "nodes" }
-                        )),
+                        message: Some(msg),
                         board: latest_board,
-                        boards: Some(runtime.board.list_boards()),
+                        boards: Some(runtime.list_ui_boards()),
                         ..Default::default()
                     }
                 }
@@ -764,8 +892,8 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                                 ok: true,
                                 node: Some(node),
                                 detail: Some(detail),
-                                board: runtime.board.get_snapshot(&board.board_id),
-                                boards: Some(runtime.board.list_boards()),
+                                board: runtime.get_ui_board_snapshot(&board.board_id),
+                                boards: Some(runtime.list_ui_boards()),
                                 ..Default::default()
                             },
                             Err(e) => UiDispatchResponse::err(e),
@@ -799,8 +927,8 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                             ok: true,
                             node: Some(node),
                             detail,
-                            board: runtime.board.get_snapshot(&board.board_id),
-                            boards: Some(runtime.board.list_boards()),
+                            board: runtime.get_ui_board_snapshot(&board.board_id),
+                            boards: Some(runtime.list_ui_boards()),
                             ..Default::default()
                         }
                     }
@@ -816,8 +944,8 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                     ok: true,
                     node: Some(node),
                     detail: Some(detail),
-                    board: runtime.board.get_snapshot(&board.board_id),
-                    boards: Some(runtime.board.list_boards()),
+                    board: runtime.get_ui_board_snapshot(&board.board_id),
+                    boards: Some(runtime.list_ui_boards()),
                     ..Default::default()
                 },
                 Err(e) => UiDispatchResponse::err(e),
@@ -825,14 +953,22 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
         }
 
         UiDispatchRequest::SwitchBoard { board_id } => {
-            let Some(board) = runtime.board.get_snapshot(board_id.trim()) else {
+            let bid = board_id.trim();
+            let Some(board_raw) = runtime.board.get_snapshot(bid) else {
                 return UiDispatchResponse::err(format!("Board `{board_id}` not found"));
             };
+            let b_sync = board_raw.board_id.clone();
+            let cwd_sync = board_raw.workspace_cwd.clone();
+            let native_mgr = Arc::clone(&runtime.native);
+            let _ = tokio::task::spawn_blocking(move || native_mgr.sync_board(&b_sync, Some(&cwd_sync))).await;
+            let board = runtime
+                .get_ui_board_snapshot(&board_raw.board_id)
+                .unwrap_or(board_raw);
             runtime.set_active_board_hint(&board.board_id);
             UiDispatchResponse {
                 ok: true,
                 board: Some(board),
-                boards: Some(runtime.board.list_boards()),
+                boards: Some(runtime.list_ui_boards()),
                 event_cursor: Some(runtime.event_hub.current_cursor()),
                 ..Default::default()
             }
@@ -862,7 +998,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                         ok: true,
                         message: Some(format!("Created board \"{}\"", board.title)),
                         board: Some(board),
-                        boards: Some(runtime.board.list_boards()),
+                        boards: Some(runtime.list_ui_boards()),
                         event_cursor: Some(runtime.event_hub.current_cursor()),
                         ..Default::default()
                     }
@@ -874,15 +1010,18 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
         UiDispatchRequest::RenameBoard { board_id, title } => {
             match runtime.board.rename_board(board_id.trim(), &title) {
                 Ok(board) => {
+                    let merged = runtime
+                        .get_ui_board_snapshot(&board.board_id)
+                        .unwrap_or(board);
                     runtime.event_hub.publish(BoardEvent::BoardSnapshot {
-                        snapshot: board.clone(),
+                        snapshot: merged.clone(),
                     });
                     runtime.publish_boards_updated(None, None);
                     UiDispatchResponse {
                         ok: true,
-                        message: Some(format!("Renamed board to \"{}\"", board.title)),
-                        board: Some(board),
-                        boards: Some(runtime.board.list_boards()),
+                        message: Some(format!("Renamed board to \"{}\"", merged.title)),
+                        board: Some(merged),
+                        boards: Some(runtime.list_ui_boards()),
                         ..Default::default()
                     }
                 }
@@ -897,7 +1036,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
                 .or_else(|| runtime.get_active_board_hint());
-            match runtime.board.prune_empty_boards(keep.as_deref()) {
+            match runtime.prune_empty_boards_preserving_native(keep.as_deref()) {
                 Ok(count) => {
                     if count > 0 {
                         runtime.publish_boards_updated(None, None);
@@ -912,7 +1051,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                     UiDispatchResponse {
                         ok: true,
                         message: Some(msg),
-                        boards: Some(runtime.board.list_boards()),
+                        boards: Some(runtime.list_ui_boards()),
                         ..Default::default()
                     }
                 }
@@ -934,18 +1073,18 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 return UiDispatchResponse::err(e);
             }
             runtime.publish_boards_updated(None, None);
-            let remaining = runtime.board.list_boards();
+            let remaining = runtime.list_ui_boards();
             let current_active = if !was_active {
                 runtime
                     .get_active_board_hint()
-                    .and_then(|id| runtime.board.get_snapshot(&id))
+                    .and_then(|id| runtime.get_ui_board_snapshot(&id))
             } else {
                 None
             };
             let next_board = if let Some(active) = current_active {
                 Some(active)
             } else if let Some(first) = remaining.first() {
-                let snap = runtime.board.get_snapshot(&first.board_id);
+                let snap = runtime.get_ui_board_snapshot(&first.board_id);
                 if let Some(ref nb) = snap {
                     runtime.set_active_board_hint(&nb.board_id);
                 }
@@ -965,6 +1104,28 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
         }
 
         UiDispatchRequest::LoadDetail { board_id, node_id } => {
+            if native::is_native_node_id(&node_id) {
+                let resolved_bid = board_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .or_else(|| runtime.get_active_board_hint());
+                if let Some(ref bid) = resolved_bid {
+                    let b_sync = bid.clone();
+                    let native_mgr = Arc::clone(&runtime.native);
+                    let _ = tokio::task::spawn_blocking(move || native_mgr.sync_board(&b_sync, None)).await;
+                }
+                return match runtime.native.load_detail(resolved_bid.as_deref(), &node_id) {
+                    Ok((node, detail)) => UiDispatchResponse {
+                        ok: true,
+                        node: Some(node),
+                        detail: Some(detail),
+                        ..Default::default()
+                    },
+                    Err(e) => UiDispatchResponse::err(e),
+                };
+            }
             let Some((resolved_board_id, node)) =
                 resolve_ui_node(runtime, board_id.as_deref(), &node_id)
             else {
@@ -992,7 +1153,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                     node_id: nid,
                 });
                 let active_id = runtime.get_active_board_hint();
-                let _ = runtime.board.prune_empty_boards(active_id.as_deref());
+                let _ = runtime.prune_empty_boards_preserving_native(active_id.as_deref());
                 runtime.publish_boards_updated(None, None);
                 let history = build_merged_history(runtime, None, None, 50).await.ok();
                 return UiDispatchResponse {
@@ -1000,8 +1161,8 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                     message: Some("Deleted session from board".to_string()),
                     board: active_id
                         .as_deref()
-                        .and_then(|id| runtime.board.get_snapshot(id)),
-                    boards: Some(runtime.board.list_boards()),
+                        .and_then(|id| runtime.get_ui_board_snapshot(id)),
+                    boards: Some(runtime.list_ui_boards()),
                     history,
                     ..Default::default()
                 };
@@ -1029,7 +1190,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                     }
 
                     let active_id = runtime.get_active_board_hint();
-                    let _ = runtime.board.prune_empty_boards(active_id.as_deref());
+                    let _ = runtime.prune_empty_boards_preserving_native(active_id.as_deref());
                     if removed_count > 0 {
                         runtime.publish_boards_updated(None, None);
                     }
@@ -1045,8 +1206,8 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                         message: Some(message),
                         board: active_id
                             .as_deref()
-                            .and_then(|id| runtime.board.get_snapshot(id)),
-                        boards: Some(runtime.board.list_boards()),
+                            .and_then(|id| runtime.get_ui_board_snapshot(id)),
+                        boards: Some(runtime.list_ui_boards()),
                         history,
                         ..Default::default()
                     }
@@ -1092,8 +1253,8 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                         message: Some(message),
                         node: Some(forked),
                         detail: Some(detail),
-                        board: runtime.board.get_snapshot(&resolved_board_id),
-                        boards: Some(runtime.board.list_boards()),
+                        board: runtime.get_ui_board_snapshot(&resolved_board_id),
+                        boards: Some(runtime.list_ui_boards()),
                         ..Default::default()
                     }
                 }
@@ -1419,8 +1580,8 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 ok: true,
                 message: Some(msg),
                 node: Some(moved),
-                board: runtime.board.get_snapshot(&src_board_id),
-                boards: Some(runtime.board.list_boards()),
+                board: runtime.get_ui_board_snapshot(&src_board_id),
+                boards: Some(runtime.list_ui_boards()),
                 ..Default::default()
             }
         }
@@ -1909,6 +2070,8 @@ mod tests {
             context_pct: None,
             decode_tps: None,
             last_error: Some("429 quota exceeded".into()),
+            engine: crate::domain::NodeEngine::Pi,
+            native_meta: None,
         };
         runtime
             .board

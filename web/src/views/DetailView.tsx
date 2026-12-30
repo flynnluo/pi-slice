@@ -11,6 +11,7 @@ import type {
   TimelineItem,
 } from "../types";
 import {
+  AntigravityHubIcon,
   ArrowDownIcon,
   BackIcon,
   BeamToAgyIcon,
@@ -28,6 +29,7 @@ import {
 import {
   beamSweepIds,
   clockNow,
+  isNativeNode,
   justArrivedIds,
   navDirection,
   recentlyBeamedIds,
@@ -107,31 +109,65 @@ function formatTimestamp(ts: number): string {
   }
 }
 
+function displayNodeName(node: AgentNodeSummary): string {
+  if (isNativeNode(node)) {
+    return (
+      node.nativeMeta?.roleLabel?.trim() ||
+      node.title.trim() ||
+      node.nativeMeta?.subagentType ||
+      node.handle
+    );
+  }
+  return `@${node.handle}`;
+}
+
 function summarizeToolArgs(toolName: string, args: unknown, filePath?: string | null): string {
   if (filePath) return filePath;
   if (!args || typeof args !== "object") {
     return typeof args === "string" ? args.slice(0, 100) : "";
   }
   const obj = args as Record<string, unknown>;
+  const lowerTool = toolName.trim().toLowerCase();
+  // AGY send_message: show concise report preview instead of raw field keys.
+  if (lowerTool === "send_message") {
+    const msg = typeof obj.Message === "string" ? obj.Message : typeof obj.message === "string" ? obj.message : "";
+    const trimmed = msg.replace(/\s+/g, " ").trim();
+    if (trimmed) {
+      return trimmed.length > 96 ? `${trimmed.slice(0, 96)}…` : trimmed;
+    }
+  }
+  // Prefer human-friendly AGY toolSummary when available (e.g. run_command).
+  if (typeof obj.toolSummary === "string" && obj.toolSummary.trim().length > 0) {
+    const s = obj.toolSummary.trim();
+    return s.length > 100 ? `${s.slice(0, 100)}…` : s;
+  }
   const priorityKeys = [
     "path",
+    "Path",
     "file_path",
     "filePath",
+    "AbsolutePath",
     "command",
+    "CommandLine",
     "cmd",
     "pattern",
     "query",
+    "Query",
     "target",
+    "Target",
+    "Recipient",
     "url",
+    "Url",
     "glob",
   ];
   for (const key of priorityKeys) {
     const val = obj[key];
     if (typeof val === "string" && val.trim().length > 0) {
-      return val.trim().length > 100 ? `${val.trim().slice(0, 100)}…` : val.trim();
+      const cleaned = val.replace(/\s+/g, " ").trim();
+      return cleaned.length > 100 ? `${cleaned.slice(0, 100)}…` : cleaned;
     }
   }
-  if (toolName.toLowerCase().includes("peer") && typeof obj.message === "string") {
+  if (lowerTool.includes("peer") && typeof obj.message === "string") {
     return obj.message.slice(0, 90);
   }
   const keys = Object.keys(obj);
@@ -768,6 +804,52 @@ function ExplorationGroup({
   );
 }
 
+function extractSendMessageText(toolName: string, args: unknown): { message: string; recipient: string | null } | null {
+  if (toolName.trim().toLowerCase() !== "send_message") return null;
+  if (!args || typeof args !== "object") return null;
+  const obj = args as Record<string, unknown>;
+  const rawMsg = typeof obj.Message === "string" ? obj.Message : typeof obj.message === "string" ? obj.message : "";
+  const msg = rawMsg.trim();
+  if (!msg) return null;
+  const rawRec = typeof obj.Recipient === "string" ? obj.Recipient : typeof obj.recipient === "string" ? obj.recipient : "";
+  const recipient = rawRec.trim() || null;
+  return { message: msg, recipient };
+}
+
+function isMetaSendAckText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 90) return false;
+  const lower = trimmed.toLowerCase();
+  const zhMarkers = [
+    "已发送",
+    "已经发送",
+    "已通过",
+    "已回复",
+    "已发给",
+    "已回传",
+    "结果已发送",
+    "报告已发送",
+    "冷笑话已发送",
+    "消息已发送",
+  ];
+  const enMarkers = [
+    "sent ",
+    "sent.",
+    "i sent ",
+    "i have sent",
+    "message sent",
+    "reply sent",
+    "results sent",
+    "report sent",
+    "delivered ",
+  ];
+  return (
+    zhMarkers.some((m) => trimmed.includes(m)) ||
+    enMarkers.some((m) => lower.includes(m)) ||
+    lower.includes("send_message")
+  );
+}
+
 function ToolCallCard({
   block,
   cwd,
@@ -782,6 +864,48 @@ function ToolCallCard({
   const hasDiff = hasToolDiff(block);
   const [expanded, setExpanded] = useState(block.isError);
   const [showErrorArgs, setShowErrorArgs] = useState(false);
+  const sendMsg = extractSendMessageText(block.toolName, block.args);
+
+  if (sendMsg && !block.isError) {
+    return (
+      <div class={`dv-peer-card is-out${expanded ? " is-open" : ""}`}>
+        <div class="dv-peer-header">
+          <span class="dv-peer-dir">→ to caller</span>
+          <button
+            type="button"
+            class="dv-peer-raw-btn"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            <span>Raw</span>
+            <ChevronIcon
+              size={11}
+              direction={expanded ? "down" : "right"}
+              className="dv-chevron-svg"
+            />
+          </button>
+        </div>
+        <MarkdownBlock text={sendMsg.message} cwd={cwd} />
+        <SmoothCollapse open={expanded}>
+          <div class="dv-tool-details">
+            {block.args != null && (
+              <div class="dv-tool-section">
+                <div class="dv-tool-section-label">Arguments</div>
+                <pre class="dv-tool-pre">{formatJsonPretty(block.args)}</pre>
+              </div>
+            )}
+            {block.result != null && block.result.length > 0 && (
+              <div class="dv-tool-section">
+                <div class="dv-tool-section-label">Result</div>
+                <pre class="dv-tool-pre">{block.result}</pre>
+              </div>
+            )}
+          </div>
+        </SmoothCollapse>
+      </div>
+    );
+  }
+
   const info = describeToolCall(block.toolName, block.args, block.filePath, cwd);
   const dur = formatDuration(block.durationMs);
   const statusClass = block.isError
@@ -1127,6 +1251,8 @@ function TimelineItemView({
   isArriveAgy,
   turnUsage,
   turnModel,
+  allowUsage = true,
+  dimMetaAck = false,
   onOpenFile,
   onNotify,
 }: {
@@ -1137,6 +1263,8 @@ function TimelineItemView({
   isArriveAgy: boolean;
   turnUsage: TimelineItem["usage"];
   turnModel: string | null | undefined;
+  allowUsage?: boolean;
+  dimMetaAck?: boolean;
   onOpenFile: (fileRef: string) => void;
   onNotify?: (level: "info" | "warning" | "error", msg: string) => void;
 }) {
@@ -1194,13 +1322,19 @@ function TimelineItemView({
                 return item.role === "user" ? (
                   <UserPromptBody key={`txt-${index}`} text={block.text} cwd={cwd} />
                 ) : item.role === "assistant" ? (
-                  <AssistantTextBlock
-                    key={`txt-${index}`}
-                    text={block.text}
-                    streaming={item.streaming}
-                    cwd={cwd}
-                    interstitial={isInterstitial}
-                  />
+                  dimMetaAck && !item.streaming && isMetaSendAckText(block.text) ? (
+                    <div key={`txt-${index}`} class="dv-meta-ack-text">
+                      {block.text}
+                    </div>
+                  ) : (
+                    <AssistantTextBlock
+                      key={`txt-${index}`}
+                      text={block.text}
+                      streaming={item.streaming}
+                      cwd={cwd}
+                      interstitial={isInterstitial}
+                    />
+                  )
                 ) : (
                   <MarkdownBlock
                     key={`txt-${index}`}
@@ -1356,10 +1490,10 @@ function TimelineItemView({
         <div class="dv-assistant-footer">
           <span class="dv-assistant-meta">
             {shortModelLabel(effectiveModel)}
-            {effectiveUsage && effectiveUsage.total > 0
+            {allowUsage && effectiveUsage && effectiveUsage.total > 0
               ? ` · ${formatTokens(effectiveUsage.total)} tok`
               : ""}
-            {effectiveUsage && effectiveUsage.cacheRead > 0
+            {allowUsage && effectiveUsage && effectiveUsage.cacheRead > 0
               ? ` · ${formatTokens(effectiveUsage.cacheRead)} cached`
               : ""}
           </span>
@@ -1377,7 +1511,7 @@ function TimelineItemView({
         </div>
       )}
 
-      {item.role !== "assistant" && !item.streaming && item.usage && item.usage.total > 0 && (
+      {allowUsage && item.role !== "assistant" && !item.streaming && item.usage && item.usage.total > 0 && (
         <div class="dv-item-usage">
           <span>{formatTokens(item.usage.total)} tok</span>
           {item.usage.cacheRead > 0 && (
@@ -1639,6 +1773,7 @@ function DetailTimeline({
   const finalAssistantByIdx = new Set<number>();
   const turnUsageByIdx = new Map<number, TimelineItem["usage"]>();
   const turnModelByIdx = new Map<number, string | null | undefined>();
+  const hasPriorSendMessageByIdx = new Map<number, boolean>();
   {
     let turnStart = 0;
     const finalizeTurn = (endExclusive: number) => {
@@ -1650,10 +1785,23 @@ function DetailTimeline({
       let totalAll = 0;
       let hasUsage = false;
       let lastModel: string | null | undefined = null;
+      let seenSendMsg = false;
       for (let k = turnStart; k < endExclusive; k += 1) {
         const it = items[k];
+        if (seenSendMsg) {
+          hasPriorSendMessageByIdx.set(k, true);
+        }
         if (it.role === "assistant") {
           assistantIdxs.push(k);
+          if (
+            it.blocks.some(
+              (b) =>
+                b.type === "tool_call" &&
+                extractSendMessageText(b.toolName, b.args) !== null,
+            )
+          ) {
+            seenSendMsg = true;
+          }
           if (it.model) lastModel = it.model;
           if (it.usage && it.usage.total > 0) {
             hasUsage = true;
@@ -1705,8 +1853,11 @@ function DetailTimeline({
         ? " is-slide-prev"
         : "";
   const recoveryKey = `${node.nodeId}:${node.status}:${node.updatedAt}`;
+  const isNative = isNativeNode(node);
   const retryPrompt = lastUserPromptText(items, node.taskBrief);
+  const allowNativeUsage = !isNative || node.nativeMeta?.dataSource === "child_transcript";
   const showRecoveryBanner =
+    !isNative &&
     !nodeIsLive &&
     (node.status === "error" || node.status === "aborted") &&
     recoveryDismissedKey !== recoveryKey;
@@ -1737,13 +1888,19 @@ function DetailTimeline({
               </div>
             )}
             <div class="dv-empty-sub">
-              {nodeIsLive
-                ? node.activity.summary || "Starting subagent turn…"
-                : node.status === "hibernated"
-                  ? "Session is hibernated. Send a message below to wake it transparently."
-                  : node.status === "error" || node.status === "aborted"
-                    ? "Use Retry below or send a new message."
-                    : "Send a message below to start working with this session."}
+              {isNative
+                ? nodeIsLive
+                  ? node.activity.summary || "Waiting for transcript events…"
+                  : node.nativeMeta?.dataSource === "hooks_only"
+                    ? "Summary only — parent transcript unavailable."
+                    : "No child transcript available."
+                : nodeIsLive
+                  ? node.activity.summary || "Starting subagent turn…"
+                  : node.status === "hibernated"
+                    ? "Session is hibernated. Send a message below to wake it transparently."
+                    : node.status === "error" || node.status === "aborted"
+                      ? "Use Retry below or send a new message."
+                      : "Send a message below to start working with this session."}
             </div>
           </div>
         ) : (
@@ -1770,6 +1927,8 @@ function DetailTimeline({
                   }
                   turnUsage={turnUsageByIdx.get(entry.index)}
                   turnModel={turnModelByIdx.get(entry.index)}
+                  allowUsage={allowNativeUsage}
+                  dimMetaAck={isNative && Boolean(hasPriorSendMessageByIdx.get(entry.index))}
                   onOpenFile={onOpenFile}
                   onNotify={onNotify}
                 />
@@ -2040,7 +2199,11 @@ export function DetailView({
     );
   }
 
+  const isNative = isNativeNode(node);
+  const nativeMeta = node.nativeMeta ?? null;
+
   const startRename = () => {
+    if (isNative) return;
     setRenameDraft(node.handle);
     setRenaming(true);
   };
@@ -2053,25 +2216,30 @@ export function DetailView({
     }
   };
 
-  const modelBadge =
-    node.thinking && node.thinking !== "off"
+  const modelBadge = node.model
+    ? node.thinking && node.thinking !== "off"
       ? `${shortModelLabel(node.model)} · ${node.thinking}`
+      : shortModelLabel(node.model)
+    : isNative
+      ? "AGY Native"
       : shortModelLabel(node.model);
 
   const identityBadgesEl = (
     <div class="dv-identity">
       <span
         class="dv-badge dv-badge-model"
-        title={node.model ?? "Default model"}
+        title={node.model ?? (isNative ? "Antigravity native subagent" : "Default model")}
       >
         {modelBadge}
       </span>
 
-      {node.role && (
+      {isNative ? (
+        <span class="dv-badge dv-badge-role is-native">Native</span>
+      ) : node.role ? (
         <span class={`dv-badge dv-badge-role is-${node.role}`}>
           {node.role === "worker" ? "Worker" : "Reviewer"}
         </span>
-      )}
+      ) : null}
 
       <span class={`dv-badge dv-badge-mode is-${node.mode}`}>
         {node.mode === "readonly" ? "Read Only" : "Write"}
@@ -2096,7 +2264,19 @@ export function DetailView({
     </div>
   );
 
-  const actionsEl = (
+  const actionsEl = isNative ? (
+    <div class="dv-actions">
+      <button
+        type="button"
+        class="dv-icon-btn dv-delete-btn"
+        onClick={() => onDelete(node.nodeId)}
+        aria-label={`Hide ${displayNodeName(node)} (local only)`}
+        title="Hide native subagent (local only)"
+      >
+        <CloseIcon size={15} />
+      </button>
+    </div>
+  ) : (
     <div class="dv-actions">
       <button
         type="button"
@@ -2242,11 +2422,15 @@ export function DetailView({
                 activityKind={node.activity.kind}
                 size="sm"
               />
-              {renderBrandIcon && (
+              {isNative ? (
+                <span class="dv-active-brand">
+                  <AntigravityHubIcon size={16} />
+                </span>
+              ) : renderBrandIcon ? (
                 <span class="dv-active-brand">
                   {renderBrandIcon(node.brand, 16)}
                 </span>
-              )}
+              ) : null}
               {renaming ? (
                 <input
                   ref={renameInputRef}
@@ -2273,10 +2457,14 @@ export function DetailView({
                 <button
                   type="button"
                   class="dv-active-handle"
-                  title={`@${node.handle} · double-click to rename`}
-                  onDblClick={startRename}
+                  title={
+                    isNative
+                      ? `${displayNodeName(node)} · native AGY subagent (read-only)`
+                      : `@${node.handle} · double-click to rename`
+                  }
+                  onDblClick={isNative ? undefined : startRename}
                 >
-                  @{node.handle}
+                  {displayNodeName(node)}
                 </button>
               )}
             </div>
@@ -2315,7 +2503,9 @@ export function DetailView({
               >
                 {siblings.map((sib) => {
                   const active = sib.nodeId === node.nodeId;
-                  if (active && renaming) {
+                  const sibIsNative = isNativeNode(sib);
+                  const sibLabel = displayNodeName(sib);
+                  if (active && renaming && !sibIsNative) {
                     return (
                       <div key={sib.nodeId} class="dv-sib-pill is-active is-renaming">
                         <StatusLed
@@ -2362,11 +2552,13 @@ export function DetailView({
                       onClick={() => {
                         if (!active) onSelectNode(sib.nodeId);
                       }}
-                      onDblClick={active ? startRename : undefined}
+                      onDblClick={active && !sibIsNative ? startRename : undefined}
                       title={
-                        active
-                          ? `@${sib.handle} · double-click to rename`
-                          : `@${sib.handle} · ${shortModelLabel(sib.model)} (${sib.status})`
+                        sibIsNative
+                          ? `${sibLabel} · native read-only (${sib.status})`
+                          : active
+                            ? `@${sib.handle} · double-click to rename`
+                            : `@${sib.handle} · ${shortModelLabel(sib.model)} (${sib.status})`
                       }
                     >
                       <StatusLed
@@ -2374,12 +2566,16 @@ export function DetailView({
                         activityKind={sib.activity.kind}
                         size="sm"
                       />
-                      {renderBrandIcon && (
+                      {sibIsNative ? (
+                        <span class="dv-sib-brand">
+                          <AntigravityHubIcon size={15} />
+                        </span>
+                      ) : renderBrandIcon ? (
                         <span class="dv-sib-brand">
                           {renderBrandIcon(sib.brand, 15)}
                         </span>
-                      )}
-                      <span class="dv-sib-handle">@{sib.handle}</span>
+                      ) : null}
+                      <span class="dv-sib-handle">{sibLabel}</span>
                     </button>
                   );
                 })}
@@ -2404,6 +2600,7 @@ export function DetailView({
                   <div class="dv-sib-dropdown" role="listbox" aria-label="All subagents">
                     {siblings.map((sib) => {
                       const active = sib.nodeId === node.nodeId;
+                      const sibIsNative = isNativeNode(sib);
                       return (
                         <button
                           key={sib.nodeId}
@@ -2421,13 +2618,17 @@ export function DetailView({
                             activityKind={sib.activity.kind}
                             size="sm"
                           />
-                          {renderBrandIcon && renderBrandIcon(sib.brand, 15)}
-                          <span class="dv-sib-dd-handle">@{sib.handle}</span>
-                          {sib.role && (
+                          {sibIsNative
+                            ? <AntigravityHubIcon size={15} />
+                            : renderBrandIcon && renderBrandIcon(sib.brand, 15)}
+                          <span class="dv-sib-dd-handle">{displayNodeName(sib)}</span>
+                          {sibIsNative ? (
+                            <span class="dv-badge dv-badge-role is-native">Native</span>
+                          ) : sib.role ? (
                             <span class={`dv-badge dv-badge-role is-${sib.role}`}>
                               {sib.role === "worker" ? "Worker" : "Reviewer"}
                             </span>
-                          )}
+                          ) : null}
                           <span class="dv-sib-dd-check" aria-hidden="true">
                             {active ? <CheckIcon size={13} /> : null}
                           </span>
@@ -2452,11 +2653,33 @@ export function DetailView({
         node={node}
         streamSignal={streamSignal}
         loading={loading}
-        onRetry={onRetry}
+        onRetry={isNative ? undefined : onRetry}
         onOpenFile={onOpenFile}
         onOpenExternal={onOpenExternal}
         onNotify={onNotify}
       />
+
+      {isNative && (
+        <footer class="dv-native-footer" role="status">
+          <span class="dv-native-footer-left">
+            <AntigravityHubIcon size={13} />
+            <span>
+              Native · Read-only
+              {nativeMeta?.subagentType ? ` · ${nativeMeta.subagentType}` : ""}
+            </span>
+          </span>
+          <span
+            class={`dv-native-footer-source${nativeMeta?.dataSource === "child_transcript" ? " is-live" : " is-degraded"}`}
+            title={nativeMeta?.degradedReason ?? "Synced from local child transcript"}
+          >
+            {nativeMeta?.dataSource === "child_transcript"
+              ? "Live transcript"
+              : nativeMeta?.dataSource === "hooks_only"
+                ? "Hooks only · transcript unavailable"
+                : "Parent summary · child transcript unavailable"}
+          </span>
+        </footer>
+      )}
     </section>
   );
 }

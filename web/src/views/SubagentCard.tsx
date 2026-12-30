@@ -3,6 +3,7 @@ import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { formatContextPct, shortModelName } from "../bridge";
 import {
+  AntigravityHubIcon,
   BeamToAgyIcon,
   BrandIcon,
   CheckIcon,
@@ -20,6 +21,7 @@ import {
   clockNow,
   hoveredNodeId,
   isActiveStatus,
+  isNativeNode,
   justArrivedIds,
   recentlyBeamedIds,
   showToast,
@@ -224,8 +226,17 @@ export function SubagentCard({
 
   if (!node) return null;
 
-  const brandColor = brandColorVar(node.brand);
-  const modelText = shortModelName(node.model);
+  const isNative = isNativeNode(node);
+  const nativeMeta = node.nativeMeta ?? null;
+  const displayName = isNative
+    ? (nativeMeta?.roleLabel?.trim() || node.title.trim() || nativeMeta?.subagentType || node.handle)
+    : `@${node.handle}`;
+  const brandColor = isNative && node.brand === "other" ? "var(--text-secondary)" : brandColorVar(node.brand);
+  const modelText = node.model
+    ? shortModelName(node.model)
+    : isNative
+      ? "AGY Native"
+      : shortModelName(node.model);
   const thinkingText =
     node.thinking && node.thinking !== "off" ? node.thinking : null;
 
@@ -251,7 +262,7 @@ export function SubagentCard({
   const extraFileCount = Math.max(0, node.touchedFiles.length - visibleFiles.length);
   const diffSummary = compactDiffStat(node.diffStat);
   const pinnedActionCount =
-    (active ? 1 : 0) + (canDockToAgy && justBeamed ? 1 : 0);
+    !isNative ? (active ? 1 : 0) + (canDockToAgy && justBeamed ? 1 : 0) : 0;
 
   const handleCardKeyDown = (e: KeyboardEvent) => {
     if (e.target !== e.currentTarget) return;
@@ -263,7 +274,7 @@ export function SubagentCard({
 
   return (
     <article
-      class={`subagent-card${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isTooling ? " is-tooling" : ""}${justSettled ? " is-just-settled" : ""}${arrivalOrigin === "agy" ? " is-arrive-agy" : arrivalOrigin === "direct" ? " is-arrive-direct" : ""}${isBeamSweeping ? " is-beam-sweeping" : ""}${isHighlighted ? " is-highlighted" : ""}${forkOpen || confirmDelete ? " has-menu-open" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
+      class={`subagent-card${isNative ? " is-native" : ""}${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isTooling ? " is-tooling" : ""}${justSettled ? " is-just-settled" : ""}${arrivalOrigin === "agy" ? " is-arrive-agy" : arrivalOrigin === "direct" ? " is-arrive-direct" : ""}${isBeamSweeping ? " is-beam-sweeping" : ""}${isHighlighted ? " is-highlighted" : ""}${forkOpen || confirmDelete ? " has-menu-open" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
       style={
         {
           "--card-brand": brandColor,
@@ -272,7 +283,7 @@ export function SubagentCard({
       }
       role="button"
       tabIndex={0}
-      aria-label={`Open @${node.handle} detail view`}
+      aria-label={`Open ${displayName} detail view`}
       onClick={() => onSelect(node.nodeId)}
       onKeyDown={handleCardKeyDown}
       onMouseEnter={() => {
@@ -287,9 +298,13 @@ export function SubagentCard({
       {/* Row 1: Bare True-Color Brand Icon, Bright @handle, LED, Semantic Role Pill, Timer & Smart-Reveal Actions */}
       <div class="card-header">
         <div class="card-identity">
-          <BrandIcon brand={node.brand} size={16} className="card-brand-icon" />
+          {isNative ? (
+            <AntigravityHubIcon size={16} className="card-brand-icon is-native-icon" />
+          ) : (
+            <BrandIcon brand={node.brand} size={16} className="card-brand-icon" />
+          )}
 
-          <span class="card-handle">@{node.handle}</span>
+          <span class="card-handle" title={displayName}>{displayName}</span>
 
           <StatusLed
             status={node.status}
@@ -297,7 +312,9 @@ export function SubagentCard({
             size="sm"
           />
 
-          {node.role ? (
+          {isNative ? (
+            <span class="card-pill card-pill-role is-native">Native</span>
+          ) : node.role ? (
             <span class={`card-pill card-pill-role is-${node.role}`}>
               {node.role === "worker" ? "Worker" : "Reviewer"}
             </span>
@@ -318,8 +335,23 @@ export function SubagentCard({
           </span>
 
           <div
-            class={`card-actions${active ? " is-active-only" : ""}${justBeamed ? " is-beamed-pin" : ""}${forkOpen ? " is-menu-open" : ""}${confirmDelete ? " is-confirming" : ""}`}
+            class={`card-actions${!isNative && active ? " is-active-only" : ""}${!isNative && justBeamed ? " is-beamed-pin" : ""}${forkOpen ? " is-menu-open" : ""}${confirmDelete ? " is-confirming" : ""}`}
           >
+            {isNative ? (
+              <button
+                type="button"
+                class="card-action-btn card-delete-btn"
+                title="Hide native subagent (local only)"
+                aria-label={`Hide ${displayName} (local only)`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDelete(node.nodeId);
+                }}
+              >
+                <CloseIcon size={15} />
+              </button>
+            ) : (
+              <>
             {canDockToAgy ? (
               <button
                 type="button"
@@ -460,6 +492,8 @@ export function SubagentCard({
                 </button>
               )}
             </div>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -561,7 +595,7 @@ export function SubagentCard({
               )}
             </span>
           </div>
-          {brief ? <p class="card-brief is-single">{brief}</p> : null}
+          {brief ? <p class="card-brief is-single" title={brief}>{brief}</p> : null}
         </>
       ) : node.status === "error" ? (
         <div class="card-error-line">
@@ -570,9 +604,9 @@ export function SubagentCard({
           )}
         </div>
       ) : conclusion ? (
-        <p class="card-conclusion">{conclusion}</p>
+        <p class="card-conclusion" title={conclusion}>{conclusion}</p>
       ) : brief ? (
-        <p class="card-brief">{brief}</p>
+        <p class="card-brief" title={brief}>{brief}</p>
       ) : node.status === "aborted" ? (
         <div class="card-aborted-line">Aborted before completion.</div>
       ) : (
@@ -586,8 +620,17 @@ export function SubagentCard({
       {/* Row 4: Touched Files & Diff Stat Footer */}
       {visibleFiles.length > 0 ||
       diffSummary ||
-      node.interventions.length > 0 ? (
+      node.interventions.length > 0 ||
+      (isNative && nativeMeta && nativeMeta.dataSource !== "child_transcript") ? (
         <div class="card-footer">
+          {isNative && nativeMeta && nativeMeta.dataSource !== "child_transcript" ? (
+            <span
+              class="card-native-source-pill"
+              title={nativeMeta.degradedReason ?? "Child transcript unavailable"}
+            >
+              {nativeMeta.dataSource === "hooks_only" ? "Hooks only" : "Summary only"}
+            </span>
+          ) : null}
           {visibleFiles.map((file) => (
             <button
               key={file}

@@ -49,6 +49,17 @@ export type ParentKind =
 
 export type PullMode = "fork" | "adopt";
 
+export type NodeEngine = "pi" | "agy_native";
+
+export interface NativeNodeMeta {
+  subagentType: string;
+  roleLabel?: string | null;
+  childConversationId?: string | null;
+  dataSource: "child_transcript" | "parent_only" | "hooks_only" | (string & {});
+  degradedReason?: string | null;
+  workspaceMode?: string | null;
+}
+
 export type LiveActivityKind =
   | "thinking"
   | "streaming"
@@ -120,6 +131,8 @@ export interface AgentNodeSummary {
   contextPct: number | null;
   decodeTps: number | null;
   lastError: string | null;
+  engine?: NodeEngine;
+  nativeMeta?: NativeNodeMeta | null;
 }
 
 export interface PeerEdge {
@@ -154,6 +167,7 @@ export interface BoardSnapshot {
   createdAt: number;
   updatedAt: number;
   revision: number;
+  hiddenNativeCount?: number;
 }
 
 export interface BoardNodePreview {
@@ -172,6 +186,9 @@ export interface BoardNodePreview {
   contextPct?: number | null;
   decodeTps?: number | null;
   updatedAt: number;
+  engine?: NodeEngine;
+  subagentType?: string | null;
+  displayName?: string | null;
 }
 
 export interface BoardListEntry {
@@ -606,6 +623,15 @@ export type UiDispatchRequest =
     }
   | {
       action: "clear_settled";
+      boardId?: string;
+    }
+  | {
+      action: "hide_native";
+      boardId?: string;
+      nodeId: string;
+    }
+  | {
+      action: "restore_native";
       boardId?: string;
     }
   | {

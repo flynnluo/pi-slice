@@ -5,6 +5,7 @@ pub mod domain;
 pub mod engine;
 pub mod hook;
 pub mod mcp;
+pub mod native;
 pub mod peer;
 pub mod util;
 
@@ -84,7 +85,7 @@ fn main() {
                 "pi-slice {} — Multi-provider pi subagent orchestrator for Antigravity\n\n\
                  Usage:\n  \
                    pi-slice [mcp] [--data-dir=<path>]  Run the async MCP stdio server (default)\n  \
-                   pi-slice hook                       Run the stateless PreInvocation /pi micro-hook\n  \
+                   pi-slice hook                       Run the stateless lifecycle micro-hook\n  \
                    pi-slice --version                  Print version",
                 env!("CARGO_PKG_VERSION")
             );

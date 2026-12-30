@@ -86,6 +86,7 @@ export const justArrivedIds = signal<Record<string, "agy" | "direct">>({});
 export const portalFlashSeq = signal<number>(0);
 export const beamSweepIds = signal<Record<string, boolean>>({});
 export const historyOpen = signal<boolean>(false);
+export const hiddenNativeCount = signal<number>(0);
 export const graphCollapsed = signal<boolean>(false);
 export const isGlobalSurface = signal<boolean>(false);
 export const toastMessage = signal<ToastMessage | null>(null);
@@ -185,6 +186,12 @@ export function isActiveStatus(status: NodeStatus): boolean {
 
 export function isSettledStatus(status: NodeStatus): boolean {
   return !isActiveStatus(status);
+}
+
+export function isNativeNode(
+  node: Pick<AgentNodeSummary, "engine"> | null | undefined,
+): boolean {
+  return node?.engine === "agy_native";
 }
 
 // ============================================================================
@@ -678,6 +685,7 @@ export function applyBoardSnapshot(
     }
 
     peerEdges.value = snapshot.edges;
+    hiddenNativeCount.value = snapshot.hiddenNativeCount ?? 0;
 
     if (switchedBoard) {
       clearAllBeamPulses();

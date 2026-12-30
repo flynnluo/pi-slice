@@ -41,6 +41,7 @@ import {
   historyOpen,
   hydrateBootstrap,
   isGlobalSurface,
+  isNativeNode,
   markNodesRecentlyBeamed,
   modelsCatalog,
   navDirection,
@@ -80,7 +81,7 @@ import { BoardSwitcher } from "./views/BoardSwitcher";
 import { DetailView } from "./views/DetailView";
 import { GlobalBoardsView } from "./views/GlobalBoardsView";
 import { HistorySheet } from "./views/HistorySheet";
-import { ActiveSummaryPill, OverviewView } from "./views/OverviewView";
+import { ActiveSummaryPill, HiddenNativeBar, OverviewView } from "./views/OverviewView";
 import { RelationshipGraph } from "./views/RelationshipGraph";
 
 const EMPTY_NODE_SIGNAL = getNodeSignal("__empty__");
@@ -127,6 +128,7 @@ function attachBoardId(
 function App() {
   const [canDock, setCanDock] = useState<boolean>(true);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
+  const [restoringNative, setRestoringNative] = useState<boolean>(false);
   const [historySessions, setHistorySessions] = useState<HistorySessionMeta[]>(
     [],
   );
@@ -513,17 +515,65 @@ function App() {
     [handleDispatch],
   );
 
-  const handleDeleteNode = useCallback(
+  const handleHideNative = useCallback(
     (nodeId: string) => {
-      void handleDispatch({ action: "delete_node", nodeId }).then((res) => {
-        if (!res.ok && res.error) showToast("error", res.error);
+      if (selectedNodeId.peek() === nodeId) {
+        backToOverview();
+      }
+      void handleDispatch({ action: "hide_native", nodeId }).then((res) => {
+        if (!res.ok && res.error) {
+          showToast("error", res.error);
+        } else if (res.board) {
+          applyBoardSnapshot(res.board, true);
+        }
+        if (res.boards) {
+          boardsList.value = res.boards;
+        }
+        if (res.ok && res.message) {
+          showToast("info", res.message);
+        }
       });
     },
     [handleDispatch],
   );
 
+  const handleRestoreNative = useCallback(() => {
+    setRestoringNative(true);
+    void handleDispatch({ action: "restore_native" })
+      .then((res) => {
+        if (!res.ok && res.error) {
+          showToast("error", res.error);
+        } else if (res.board) {
+          applyBoardSnapshot(res.board, true);
+        }
+        if (res.boards) {
+          boardsList.value = res.boards;
+        }
+        if (res.ok && res.message) {
+          showToast("info", res.message);
+        }
+      })
+      .finally(() => {
+        setRestoringNative(false);
+      });
+  }, [handleDispatch]);
+
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => {
+      if (isNativeNode(getNodeSnapshot(nodeId))) {
+        handleHideNative(nodeId);
+        return;
+      }
+      void handleDispatch({ action: "delete_node", nodeId }).then((res) => {
+        if (!res.ok && res.error) showToast("error", res.error);
+      });
+    },
+    [handleDispatch, handleHideNative],
+  );
+
   const handleRenameNode = useCallback(
     (nodeId: string, newHandle: string) => {
+      if (isNativeNode(getNodeSnapshot(nodeId))) return;
       void handleDispatch({
         action: "rename",
         nodeId,
@@ -537,6 +587,7 @@ function App() {
 
   const handleRetryNode = useCallback(
     (nodeId: string, promptText: string) => {
+      if (isNativeNode(getNodeSnapshot(nodeId))) return;
       void handleDispatch({
         action: "send",
         nodeId,
@@ -800,6 +851,10 @@ function App() {
         (activeView.peek() === "overview" || activeView.peek() === "detail") &&
         !historyOpen.peek()
       ) {
+        const curSel = selectedNodeId.peek();
+        if (activeView.peek() === "detail" && curSel && isNativeNode(getNodeSnapshot(curSel))) {
+          return;
+        }
         const target = e.target as HTMLElement | null;
         const tag = target?.tagName;
         if (
@@ -978,6 +1033,7 @@ function App() {
   const isMasterDetail = shellWidth >= 920;
   const inGlobal = view === "global";
   const inMasterDetail = isMasterDetail && view === "detail" && Boolean(curNodeId);
+  const viewingNativeDetail = view === "detail" && isNativeNode(activeNode);
   const dir = navDirection.value;
   const paneDirCls = dir !== "none" ? ` is-dir-${dir}` : "";
   const portalSeq = portalFlashSeq.value;
@@ -1080,6 +1136,10 @@ function App() {
                   selectedNodeId={curNodeId}
                   compact={true}
                 />
+                <HiddenNativeBar
+                  onRestoreNative={handleRestoreNative}
+                  disabled={restoringNative}
+                />
               </div>
             </aside>
             <section class="pi-detail-pane">
@@ -1107,7 +1167,7 @@ function App() {
                 renderBrandIcon={renderBrandGlyph}
                 renderBeamIcon={renderBeamGlyph}
               />
-              {composerEl}
+              {!viewingNativeDetail ? composerEl : null}
             </section>
           </div>
         ) : view === "detail" && curNodeId ? (
@@ -1147,6 +1207,8 @@ function App() {
               onAbortNode={handleAbortNode}
               onDeleteNode={handleDeleteNode}
               onClearSettled={handleClearSettled}
+              onRestoreNative={handleRestoreNative}
+              restoringNative={restoringNative}
               onOpenHistory={handleOpenHistory}
               onSwitchBoard={handleSwitchBoard}
               onDeleteBoard={handleDeleteBoard}
@@ -1162,7 +1224,7 @@ function App() {
         )}
       </main>
 
-      {!inMasterDetail && !inGlobal ? composerEl : null}
+      {!inMasterDetail && !inGlobal && !viewingNativeDetail ? composerEl : null}
 
       <HistorySheet
         open={showHistory}

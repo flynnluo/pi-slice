@@ -76,6 +76,30 @@ pub enum PullMode {
     Adopt,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeEngine {
+    #[default]
+    Pi,
+    AgyNative,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeNodeMeta {
+    pub subagent_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_conversation_id: Option<String>,
+    /// "child_transcript" | "parent_only" | "hooks_only"
+    pub data_source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degraded_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_mode: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoleSpec {
     pub role: AgentRole,
@@ -310,6 +334,10 @@ pub struct AgentNodeSummary {
     pub context_pct: Option<f32>,
     pub decode_tps: Option<f32>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub engine: NodeEngine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_meta: Option<NativeNodeMeta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -352,6 +380,8 @@ pub struct BoardSnapshot {
     pub created_at: i64,
     pub updated_at: i64,
     pub revision: u64,
+    #[serde(default)]
+    pub hidden_native_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -377,6 +407,12 @@ pub struct BoardNodePreview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decode_tps: Option<f32>,
     pub updated_at: i64,
+    #[serde(default)]
+    pub engine: NodeEngine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -931,6 +967,15 @@ pub enum UiDispatchRequest {
         node_id: String,
     },
     ClearSettled {
+        #[serde(default)]
+        board_id: Option<String>,
+    },
+    HideNative {
+        #[serde(default)]
+        board_id: Option<String>,
+        node_id: String,
+    },
+    RestoreNative {
         #[serde(default)]
         board_id: Option<String>,
     },

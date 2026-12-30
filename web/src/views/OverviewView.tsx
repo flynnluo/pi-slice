@@ -20,8 +20,10 @@ import {
   getNodeSignal,
   getNodeSnapshot,
   graphCollapsed,
+  hiddenNativeCount,
   isActiveStatus,
   isGlobalSurface,
+  isNativeNode,
   isSettledStatus,
   nodeOrder,
 } from "../store/board";
@@ -37,6 +39,8 @@ export interface OverviewViewProps {
   onAbortNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onClearSettled: () => void;
+  onRestoreNative?: () => void;
+  restoringNative?: boolean;
   onOpenHistory: () => void;
   onSwitchBoard: (boardId: string) => void;
   onDeleteBoard?: (boardId: string) => void;
@@ -155,10 +159,25 @@ function ClearSettledButton({
 }): JSX.Element | null {
   const [confirming, setConfirming] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
-  const settledCountSig = useComputed(
-    () => getAllNodes().filter((n) => isSettledStatus(n.status)).length,
+  const settledPiSig = useComputed(
+    () =>
+      getAllNodes().filter((n) => isSettledStatus(n.status) && !isNativeNode(n))
+        .length,
   );
-  const count = settledCountSig.value;
+  const settledNativeSig = useComputed(
+    () =>
+      getAllNodes().filter((n) => isSettledStatus(n.status) && isNativeNode(n))
+        .length,
+  );
+  const piCount = settledPiSig.value;
+  const nativeCount = settledNativeSig.value;
+  const count = piCount + nativeCount;
+  const actionLabel =
+    nativeCount === 0
+      ? `Clear ${piCount} settled ${piCount === 1 ? "subagent" : "subagents"}`
+      : piCount === 0
+        ? `Hide ${nativeCount} settled native ${nativeCount === 1 ? "subagent" : "subagents"}`
+        : `Clear ${piCount} settled & hide ${nativeCount} native`;
 
   useEffect(() => {
     if (!confirming) return;
@@ -202,7 +221,7 @@ function ClearSettledButton({
           <button
             type="button"
             class="pi-del-confirm-pill"
-            title={`Clear ${count} settled ${count === 1 ? "subagent" : "subagents"}`}
+            title={actionLabel}
             onClick={() => {
               setConfirming(false);
               onClearSettled();
@@ -215,13 +234,39 @@ function ClearSettledButton({
         <button
           type="button"
           class="pi-icon-btn ov-clear-btn"
-          title={`Clear ${count} settled ${count === 1 ? "subagent" : "subagents"}`}
-          aria-label={`Clear ${count} settled subagents`}
+          title={actionLabel}
+          aria-label={actionLabel}
           onClick={() => setConfirming(true)}
         >
           <TrashIcon size={16} />
         </button>
       )}
+    </div>
+  );
+}
+
+export function HiddenNativeBar({
+  onRestoreNative,
+  disabled = false,
+}: {
+  onRestoreNative?: () => void;
+  disabled?: boolean;
+}): JSX.Element | null {
+  const hidden = hiddenNativeCount.value;
+  if (hidden <= 0 || !onRestoreNative) return null;
+  return (
+    <div class="ov-hidden-native-bar" role="status">
+      <span class="ov-hidden-native-text">
+        {hidden} hidden native
+      </span>
+      <button
+        type="button"
+        class="ov-hidden-native-btn"
+        disabled={disabled}
+        onClick={onRestoreNative}
+      >
+        {disabled ? "Restoring…" : "Restore"}
+      </button>
     </div>
   );
 }
@@ -234,6 +279,8 @@ export function OverviewView({
   onAbortNode,
   onDeleteNode,
   onClearSettled,
+  onRestoreNative,
+  restoringNative = false,
   onOpenHistory,
   onSwitchBoard,
   onDeleteBoard,
@@ -359,6 +406,7 @@ export function OverviewView({
                 <code>/resume</code>
               </button>
             </div>
+            <HiddenNativeBar onRestoreNative={onRestoreNative} disabled={restoringNative} />
           </div>
         ) : isWide && hasBothGroups ? (
           <div class="overview-content is-dual-wide">
@@ -386,6 +434,7 @@ export function OverviewView({
                   <div class="overview-band-cards is-agy">
                     <section class="subagent-list" aria-label="Antigravity subagents">
                       {agyIds.map(renderCard)}
+                      <HiddenNativeBar onRestoreNative={onRestoreNative} disabled={restoringNative} />
                     </section>
                   </div>
                   <div class="overview-band-cards is-direct">
@@ -414,6 +463,7 @@ export function OverviewView({
                 <div class="overview-band-cards is-agy">
                   <section class="subagent-list" aria-label="Antigravity subagents">
                     {agyIds.map(renderCard)}
+                    <HiddenNativeBar onRestoreNative={onRestoreNative} disabled={restoringNative} />
                   </section>
                 </div>
 
@@ -434,6 +484,7 @@ export function OverviewView({
             <section class="subagent-list is-grid" aria-label="Subagents on this board">
               {ids.map(renderCard)}
             </section>
+            <HiddenNativeBar onRestoreNative={onRestoreNative} disabled={restoringNative} />
           </div>
         ) : (
           <div class="overview-content">
@@ -447,6 +498,7 @@ export function OverviewView({
                     <span class="ov-section-count">{agyIds.length}</span>
                   </div>
                   {agyIds.map(renderCard)}
+                  <HiddenNativeBar onRestoreNative={onRestoreNative} disabled={restoringNative} />
                 </section>
                 <section class="subagent-list" aria-label="Pi sessions">
                   <div class="ov-section-label" title="Pi" aria-label={`Pi ${piIds.length}`}>
@@ -462,6 +514,7 @@ export function OverviewView({
                 <section class="subagent-list" aria-label="Subagents on this board">
                   {ids.map(renderCard)}
                 </section>
+                <HiddenNativeBar onRestoreNative={onRestoreNative} disabled={restoringNative} />
               </>
             )}
           </div>

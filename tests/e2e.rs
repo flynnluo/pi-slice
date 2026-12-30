@@ -2908,3 +2908,222 @@ fn gate_11_mcp_config_env_launcher_data_dir_and_discovery() {
         board_file.display()
     );
 }
+
+#[test]
+fn gate_12_native_agy_subagent_readonly_observation() {
+    let env = TestEnv::new("gate12");
+    let data_dir = env.data_dir.clone();
+    let parent_id = "11111111-1111-1111-1111-111111111111";
+    let child_id = "22222222-2222-2222-2222-222222222222";
+    let pure_native_conv = "33333333-3333-3333-3333-333333333333";
+
+    let brain_root = env.root.join("brain");
+    let parent_tp = brain_root
+        .join(parent_id)
+        .join(".system_generated/logs/transcript.jsonl");
+    let child_tp = brain_root
+        .join(child_id)
+        .join(".system_generated/logs/transcript.jsonl");
+    fs::create_dir_all(parent_tp.parent().unwrap()).unwrap();
+    fs::create_dir_all(child_tp.parent().unwrap()).unwrap();
+
+    // 1. Hook events for both an existing Pi board and an unrelated pure-native conversation.
+    let hook_payloads = [
+        json!({
+            "hookEventName": "SessionStart",
+            "conversationId": parent_id,
+            "cwd": env.workspace_dir.to_string_lossy(),
+            "transcriptPath": parent_tp.to_string_lossy()
+        }),
+        json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": parent_id,
+            "cwd": env.workspace_dir.to_string_lossy(),
+            "transcriptPath": parent_tp.to_string_lossy(),
+            "stepIdx": 4,
+            "toolCall": {
+                "id": "call-native-1",
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "research",
+                    "Role": "Codebase Researcher",
+                    "Prompt": "Inspect auth token refresh"
+                }
+            }
+        }),
+        json!({
+            "hookEventName": "PostToolUse",
+            "conversationId": parent_id,
+            "cwd": env.workspace_dir.to_string_lossy(),
+            "stepIdx": 4,
+            "toolCall": {
+                "id": "call-native-1",
+                "name": "invoke_subagent",
+                "args": { "TypeName": "research" }
+            }
+        }),
+        json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": pure_native_conv,
+            "cwd": env.workspace_dir.to_string_lossy(),
+            "stepIdx": 1,
+            "toolCall": {
+                "id": "call-pure-1",
+                "name": "invoke_subagent",
+                "args": { "TypeName": "browser", "Role": "Browser Check", "Prompt": "Open app" }
+            }
+        }),
+    ];
+    for p in hook_payloads {
+        let (stdout, stderr, _) = run_hook_binary(&p.to_string(), &data_dir);
+        assert_eq!(stdout.trim(), "{}", "hook stderr: {stderr}");
+    }
+
+    fs::write(
+        &parent_tp,
+        format!(
+            "{}\n{}\n",
+            json!({
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-30T12:00:00Z",
+                "tool_calls": [{ "name": "invoke_subagent", "args": { "TypeName": "research", "Role": "Codebase Researcher" } }]
+            }),
+            json!({
+                "step_index": 5,
+                "type": "GENERIC",
+                "status": "DONE",
+                "created_at": "2026-12-30T12:00:01Z",
+                "content": format!("Subagent launched conversationId: {child_id}")
+            })
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &child_tp,
+        format!(
+            "{}\n{}\n",
+            json!({
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-30T12:00:01Z",
+                "content": "<USER_REQUEST>\nInspect auth token refresh\n</USER_REQUEST>"
+            }),
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "model": "gemini-helium-xhigh",
+                "created_at": "2026-12-30T12:00:04Z",
+                "content": "Found stale expiry check in auth.rs:88."
+            })
+        ),
+    )
+    .unwrap();
+
+    // 2. Boot MCP server and open existing Pi board for parent_id.
+    let mut cmd = Command::new(BIN_PATH);
+    cmd.args(["mcp", &format!("--data-dir={}", data_dir.display())])
+        .env("PI_SESSIONS_DIR", &env.sessions_dir)
+        .env("PI_CODING_AGENT_SESSION_DIR", &env.sessions_dir)
+        .env("PI_SLICE_SETTINGS_PATH", &env.settings_path)
+        .env("PI_BIN", &env.mock_pi_bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn pi-slice");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+
+    let mut rpc = |req: Value| -> Value {
+        writeln!(stdin, "{}", serde_json::to_string(&req).unwrap()).unwrap();
+        stdin.flush().unwrap();
+        let id = req.get("id").cloned();
+        if id.is_none() {
+            return Value::Null;
+        }
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).expect("read jsonrpc line");
+            assert!(n > 0, "unexpected EOF waiting for response {id:?}");
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let val: Value = serde_json::from_str(trimmed).expect("valid jsonrpc");
+            if val.get("id") == id.as_ref() {
+                return val;
+            }
+        }
+    };
+
+    rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "gate12", "version": "0.3.0-rc1" } } }));
+    rpc(json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} }));
+    rpc(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "pi_open", "arguments": { "conversation_id": parent_id, "workspace_cwd": env.workspace_dir.to_string_lossy() } } }));
+
+    // Cold prune BEFORE ui_bootstrap must still preserve parent_id via native sidecar sync.
+    let cold_prune_res = rpc(json!({ "jsonrpc": "2.0", "id": 70, "method": "tools/call", "params": { "name": "ui_dispatch", "arguments": { "action": "prune_empty_boards", "keepBoardId": "other-board" } } }));
+    assert!(cold_prune_res["result"]["structuredContent"]["boards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["boardId"] == parent_id));
+
+    let boot_resp = rpc(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "ui_bootstrap", "arguments": { "boardId": parent_id, "workspaceCwd": env.workspace_dir.to_string_lossy(), "includeModels": false } } }));
+    let boot = boot_resp["result"]["structuredContent"].clone();
+    let nodes = boot["board"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0]["nodeId"], "agy-native:call-native-1");
+    assert_eq!(nodes[0]["engine"], "agy_native");
+    assert_eq!(nodes[0]["status"], "idle");
+    assert_eq!(nodes[0]["nativeMeta"]["dataSource"], "child_transcript");
+    let boards = boot["boards"].as_array().unwrap();
+    assert!(boards.iter().any(|b| b["boardId"] == parent_id));
+    assert!(!boards.iter().any(|b| b["boardId"] == pure_native_conv));
+
+    // Model-facing pi_query & persisted board JSON remain strictly Pi-only.
+    let query_resp = rpc(json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "pi_query", "arguments": { "conversation_id": parent_id, "kind": "board" } } }));
+    let query_txt = query_resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!query_txt.contains("agy-native:"));
+    let persisted: Value = serde_json::from_str(
+        &fs::read_to_string(data_dir.join("boards").join(format!("{parent_id}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(persisted["nodes"].as_array().unwrap().len(), 0);
+
+    // load_detail returns parsed child transcript.
+    let detail_resp = rpc(json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "ui_dispatch", "arguments": { "action": "load_detail", "boardId": parent_id, "nodeId": "agy-native:call-native-1" } } }));
+    let detail = detail_resp["result"]["structuredContent"].clone();
+    assert_eq!(detail["ok"], true);
+    assert_eq!(detail["detail"]["items"].as_array().unwrap().len(), 2);
+
+    // Write action rejected as read-only.
+    let send_resp = rpc(json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "ui_dispatch", "arguments": { "action": "send", "boardId": parent_id, "nodeId": "agy-native:call-native-1", "message": "hello" } } }));
+    let send_res = send_resp["result"]["structuredContent"].clone();
+    assert_eq!(send_res["ok"], false);
+    assert!(send_res["error"].as_str().unwrap().contains("read-only"));
+
+    // prune_empty_boards preserves parent_id because it has a visible native node.
+    let prune_resp = rpc(json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "ui_dispatch", "arguments": { "action": "prune_empty_boards", "keepBoardId": "other-board" } } }));
+    assert!(prune_resp["result"]["structuredContent"]["boards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["boardId"] == parent_id));
+
+    // clear_settled hides settled native node & increments hiddenNativeCount; restore_native brings it back.
+    let clear_resp = rpc(json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "ui_dispatch", "arguments": { "action": "clear_settled", "boardId": parent_id } } }));
+    let clear_res = clear_resp["result"]["structuredContent"].clone();
+    assert_eq!(clear_res["board"]["nodes"].as_array().unwrap().len(), 0);
+    assert_eq!(clear_res["board"]["hiddenNativeCount"], 1);
+
+    let restore_resp = rpc(json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "ui_dispatch", "arguments": { "action": "restore_native", "boardId": parent_id } } }));
+    let restore_res = restore_resp["result"]["structuredContent"].clone();
+    assert_eq!(restore_res["board"]["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(restore_res["board"]["hiddenNativeCount"], 0);
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
