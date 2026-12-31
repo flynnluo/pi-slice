@@ -6,6 +6,7 @@ import {
   ChevronIcon,
   CloseIcon,
   DirectHubIcon,
+  DynamicLinkIcon,
   GridOverviewIcon,
   HistoryIcon,
   IssuesSplitLed,
@@ -13,6 +14,7 @@ import {
   TrashIcon,
 } from "../icons";
 import {
+  agyConversations,
   boardMeta,
   boardsList,
   connectionState,
@@ -20,13 +22,14 @@ import {
   getNodeSignal,
   getNodeSnapshot,
   graphCollapsed,
-  hiddenNativeCount,
   isActiveStatus,
   isGlobalSurface,
   isNativeNode,
   isSettledStatus,
   nodeOrder,
 } from "../store/board";
+import type { AgyConversationSummary, ModelCatalogEntry } from "../types";
+import { AgyBindPopover } from "./AgyBindPopover";
 import { BoardSwitcher } from "./BoardSwitcher";
 import { RelationshipGraph } from "./RelationshipGraph";
 import { SubagentCard } from "./SubagentCard";
@@ -34,20 +37,24 @@ import { SubagentCard } from "./SubagentCard";
 export interface OverviewViewProps {
   isWide?: boolean;
   canDockToAgy?: boolean;
+  models?: ModelCatalogEntry[];
   onSelectNode: (nodeId: string) => void;
   onBeamToAgy: (nodeId: string) => void;
   onAbortNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onClearSettled: () => void;
-  onRestoreNative?: () => void;
-  restoringNative?: boolean;
   onOpenHistory: () => void;
   onSwitchBoard: (boardId: string) => void;
   onDeleteBoard?: (boardId: string) => void;
   onCreateBoard?: () => void;
   onRenameBoard?: (boardId: string, title: string) => void;
   onPruneEmptyBoards?: () => void;
+  onBindBoard?: (boardId: string, conv: AgyConversationSummary) => void;
+  onUnbindBoard?: (boardId: string) => void;
+  onRefreshConversations?: () => Promise<void> | void;
   onForkNode?: (nodeId: string, targetBoardId?: string) => void;
+  onForkNativeToPi?: (nodeId: string) => void;
+  onRetryWithModel?: (nodeId: string, model: string) => void;
   onOpenGlobal: () => void;
   onQuickCommand?: (cmd: string) => void;
   onOpenFile: (filePath: string, cwd?: string) => void;
@@ -176,8 +183,8 @@ function ClearSettledButton({
     nativeCount === 0
       ? `Clear ${piCount} settled ${piCount === 1 ? "subagent" : "subagents"}`
       : piCount === 0
-        ? `Hide ${nativeCount} settled native ${nativeCount === 1 ? "subagent" : "subagents"}`
-        : `Clear ${piCount} settled & hide ${nativeCount} native`;
+        ? `Archive ${nativeCount} settled native ${nativeCount === 1 ? "subagent" : "subagents"}`
+        : `Clear ${piCount} settled & archive ${nativeCount} native`;
 
   useEffect(() => {
     if (!confirming) return;
@@ -191,7 +198,11 @@ function ClearSettledButton({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setConfirming(false);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setConfirming(false);
+      }
     };
     const timer = window.setTimeout(() => setConfirming(false), 4000);
     document.addEventListener("mousedown", onDown);
@@ -245,59 +256,79 @@ function ClearSettledButton({
   );
 }
 
-export function HiddenNativeBar({
-  onRestoreNative,
-  disabled = false,
-}: {
+export function HiddenNativeBar(_props: {
   onRestoreNative?: () => void;
   disabled?: boolean;
 }): JSX.Element | null {
-  const hidden = hiddenNativeCount.value;
-  if (hidden <= 0 || !onRestoreNative) return null;
-  return (
-    <div class="ov-hidden-native-bar" role="status">
-      <span class="ov-hidden-native-text">
-        {hidden} hidden native
-      </span>
-      <button
-        type="button"
-        class="ov-hidden-native-btn"
-        disabled={disabled}
-        onClick={onRestoreNative}
-      >
-        {disabled ? "Restoring…" : "Restore"}
-      </button>
-    </div>
-  );
+  return null;
 }
 
 export function OverviewView({
   isWide = false,
   canDockToAgy = true,
+  models = [],
   onSelectNode,
   onBeamToAgy,
   onAbortNode,
   onDeleteNode,
   onClearSettled,
-  onRestoreNative,
-  restoringNative = false,
   onOpenHistory,
   onSwitchBoard,
   onDeleteBoard,
   onCreateBoard,
   onRenameBoard,
   onPruneEmptyBoards,
+  onBindBoard,
+  onUnbindBoard,
+  onRefreshConversations,
   onForkNode,
+  onForkNativeToPi,
+  onRetryWithModel,
   onOpenGlobal,
   onQuickCommand,
   onOpenFile,
 }: OverviewViewProps): JSX.Element {
   const meta = boardMeta.value;
   const boards = boardsList.value;
+  const convs = agyConversations.value;
   const globalMode = isGlobalSurface.value;
   const conn = connectionState.value;
-  const ids = nodeOrder.value;
+  const allIds = nodeOrder.value;
   const isGraphCollapsed = graphCollapsed.value;
+  const [bindOpen, setBindOpen] = useState(false);
+  const [justBound, setJustBound] = useState(false);
+  const prevBoundRef = useRef<string | null>(meta?.boundConversationId ?? null);
+
+  useEffect(() => {
+    const cur = meta?.boundConversationId ?? null;
+    if (prevBoundRef.current !== cur) {
+      prevBoundRef.current = cur;
+      setJustBound(true);
+      const t = window.setTimeout(() => setJustBound(false), 480);
+      return () => window.clearTimeout(t);
+    }
+  }, [meta?.boundConversationId]);
+
+  const ids = [...allIds].sort((idA, idB) => {
+    const a = getNodeSnapshot(idA);
+    const b = getNodeSnapshot(idB);
+    if (!a || !b) return 0;
+    const aEng = isNativeNode(a) ? 1 : 0;
+    const bEng = isNativeNode(b) ? 1 : 0;
+    if (aEng !== bEng) return aEng - bEng;
+    const aAct = isActiveStatus(a.status) ? 1 : 0;
+    const bAct = isActiveStatus(b.status) ? 1 : 0;
+    if (aAct !== bAct) return bAct - aAct;
+    if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+    return a.handle.localeCompare(b.handle);
+  });
+
+  const hasUnboundActiveNative = convs.some(
+    (c) => !c.boundBoardId && c.activeNativeCount > 0,
+  );
+  const boundId = meta?.boundConversationId ?? null;
+  const boundStale = Boolean(meta?.boundConversationStale && boundId);
+  const boundTitle = meta?.boundConversationTitle || (boundId ? boundId.slice(0, 8) : null);
 
   const effectiveCanDock = canDockToAgy && !globalMode;
   const agyIds = ids.filter((id) => getNodeSnapshot(id)?.parent.kind !== "direct");
@@ -315,12 +346,15 @@ export function OverviewView({
       arrivalIndex={idx}
       canDockToAgy={effectiveCanDock}
       boards={boards}
+      models={models}
       currentBoardId={meta?.boardId ?? ""}
       onSelect={onSelectNode}
       onBeamToAgy={onBeamToAgy}
       onAbort={onAbortNode}
       onDelete={onDeleteNode}
       onForkNode={onForkNode}
+      onForkNativeToPi={onForkNativeToPi}
+      onRetryWithModel={onRetryWithModel}
       onOpenFile={onOpenFile}
     />
   );
@@ -350,6 +384,50 @@ export function OverviewView({
             onPruneEmptyBoards={onPruneEmptyBoards}
           />
 
+          {meta && onBindBoard ? (
+            <div class="ov-bind-wrap">
+              <button
+                type="button"
+                class={`ov-bind-btn${boundId ? " is-linked" : " is-unlinked"}${boundStale ? " is-stale" : ""}${justBound ? " is-just-bound" : ""}`}
+                title={
+                  boundId
+                    ? boundStale
+                      ? `Bound AGY conversation "${boundTitle}" was archived or deleted — click to rebind or unbind`
+                      : `Bound to AGY: ${boundTitle} (${boundId.slice(0, 8)}) — click to manage`
+                    : "Standalone Pi board — click to bind an AGY conversation"
+                }
+                aria-label={
+                  boundId
+                    ? boundStale
+                      ? `Archived AGY binding ${boundTitle}`
+                      : `Bound to AGY ${boundTitle}`
+                    : "Bind to AGY conversation"
+                }
+                aria-haspopup="dialog"
+                aria-expanded={bindOpen}
+                onClick={() => setBindOpen((v) => !v)}
+              >
+                <DynamicLinkIcon linked={Boolean(boundId)} size={13} />
+                {!boundId && hasUnboundActiveNative ? (
+                  <span class="ov-bind-dot" aria-label="Unbound active native subagents" />
+                ) : null}
+              </button>
+              {bindOpen ? (
+                <AgyBindPopover
+                  conversations={convs}
+                  currentBoundConversationId={boundId}
+                  currentBoundStale={boundStale}
+                  currentBoardId={meta.boardId}
+                  align="left"
+                  onSelectConversation={(conv) => onBindBoard(meta.boardId, conv)}
+                  onUnbind={onUnbindBoard ? () => onUnbindBoard(meta.boardId) : undefined}
+                  onRefresh={onRefreshConversations}
+                  onClose={() => setBindOpen(false)}
+                />
+              ) : null}
+            </div>
+          ) : null}
+
           <ActiveSummaryPill />
 
           {conn === "reconnecting" || conn === "offline" ? (
@@ -374,7 +452,7 @@ export function OverviewView({
       </header>
 
       <div class="overview-scroll">
-        {ids.length === 0 ? (
+        {allIds.length === 0 ? (
           <div class="pi-empty-state">
             <div class="pi-empty-emblem">
               <PiMark size={24} />
@@ -406,7 +484,6 @@ export function OverviewView({
                 <code>/resume</code>
               </button>
             </div>
-            <HiddenNativeBar onRestoreNative={onRestoreNative} disabled={restoringNative} />
           </div>
         ) : isWide && hasBothGroups ? (
           <div class="overview-content is-dual-wide">
@@ -434,7 +511,6 @@ export function OverviewView({
                   <div class="overview-band-cards is-agy">
                     <section class="subagent-list" aria-label="Antigravity subagents">
                       {agyIds.map(renderCard)}
-                      <HiddenNativeBar onRestoreNative={onRestoreNative} disabled={restoringNative} />
                     </section>
                   </div>
                   <div class="overview-band-cards is-direct">
@@ -463,7 +539,6 @@ export function OverviewView({
                 <div class="overview-band-cards is-agy">
                   <section class="subagent-list" aria-label="Antigravity subagents">
                     {agyIds.map(renderCard)}
-                    <HiddenNativeBar onRestoreNative={onRestoreNative} disabled={restoringNative} />
                   </section>
                 </div>
 
@@ -484,7 +559,6 @@ export function OverviewView({
             <section class="subagent-list is-grid" aria-label="Subagents on this board">
               {ids.map(renderCard)}
             </section>
-            <HiddenNativeBar onRestoreNative={onRestoreNative} disabled={restoringNative} />
           </div>
         ) : (
           <div class="overview-content">
@@ -498,7 +572,6 @@ export function OverviewView({
                     <span class="ov-section-count">{agyIds.length}</span>
                   </div>
                   {agyIds.map(renderCard)}
-                  <HiddenNativeBar onRestoreNative={onRestoreNative} disabled={restoringNative} />
                 </section>
                 <section class="subagent-list" aria-label="Pi sessions">
                   <div class="ov-section-label" title="Pi" aria-label={`Pi ${piIds.length}`}>
@@ -514,7 +587,6 @@ export function OverviewView({
                 <section class="subagent-list" aria-label="Subagents on this board">
                   {ids.map(renderCard)}
                 </section>
-                <HiddenNativeBar onRestoreNative={onRestoreNative} disabled={restoringNative} />
               </>
             )}
           </div>

@@ -1,10 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
 
-use crate::domain::WorktreeInfo;
+use crate::domain::{OrphanWorktreeInfo, WorktreeInfo};
 use crate::util;
 
 const WORKTREE_BRANCH_PREFIX: &str = "pi-slice/";
@@ -405,6 +406,301 @@ pub fn remove_worktree(repo_cwd: &Path, info: &WorktreeInfo) -> Result<(), Strin
     Ok(())
 }
 
+fn run_git_with_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<std::process::Output, String> {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn git {}: {e}", args.join(" ")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(input)
+            .map_err(|e| format!("failed to write git stdin: {e}"))?;
+    }
+    child
+        .wait_with_output()
+        .map_err(|e| format!("failed to wait on git {}: {e}", args.join(" ")))
+}
+
+/// Safely applies both tracked changes (via `git apply --check` + `git apply`) and
+/// untracked files from an isolated worktree onto `repo_cwd` for human review before commit.
+pub fn apply_worktree_to_repo(repo_cwd: &Path, wt: &WorktreeInfo) -> Result<String, String> {
+    let wt_path = Path::new(&wt.path);
+    if !wt_path.is_dir() {
+        return Err(format!("Worktree directory missing: {}", wt_path.display()));
+    }
+    let patch_out = run_git(wt_path, &["diff", "--binary", &wt.base_commit])?;
+    if !patch_out.status.success() {
+        let stderr = String::from_utf8_lossy(&patch_out.stderr);
+        return Err(format!("Failed to generate worktree patch: {}", stderr.trim()));
+    }
+    let patch_bytes = patch_out.stdout;
+
+    let untracked_out = run_git(wt_path, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let untracked: Vec<String> = if untracked_out.status.success() {
+        untracked_out
+            .stdout
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if patch_bytes.is_empty() && untracked.is_empty() {
+        return Err("No changes in worktree to apply.".to_string());
+    }
+
+    // Preflight 1: verify tracked patch applies cleanly with zero mutation.
+    if !patch_bytes.is_empty() {
+        let check = run_git_with_stdin(repo_cwd, &["apply", "--check", "-"], &patch_bytes)?;
+        if !check.status.success() {
+            let stderr = String::from_utf8_lossy(&check.stderr);
+            return Err(format!(
+                "Patch conflict detected (workspace untouched): {}",
+                stderr.trim()
+            ));
+        }
+    }
+
+    // Preflight 2: ensure untracked files won't overwrite different files in repo_cwd.
+    for rel in &untracked {
+        let src = wt_path.join(rel);
+        let dst = repo_cwd.join(rel);
+        if dst.exists() {
+            let same = match (fs::read(&src), fs::read(&dst)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            };
+            if !same {
+                return Err(format!(
+                    "Untracked file conflict at `{rel}` (workspace untouched)"
+                ));
+            }
+        }
+    }
+
+    // Apply tracked patch.
+    if !patch_bytes.is_empty() {
+        let apply = run_git_with_stdin(repo_cwd, &["apply", "-"], &patch_bytes)?;
+        if !apply.status.success() {
+            let stderr = String::from_utf8_lossy(&apply.stderr);
+            return Err(format!("Failed to apply patch: {}", stderr.trim()));
+        }
+    }
+
+    // Copy untracked files.
+    for rel in &untracked {
+        let src = wt_path.join(rel);
+        let dst = repo_cwd.join(rel);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create parent dir for `{rel}`: {e}"))?;
+        }
+        fs::copy(&src, &dst)
+            .map_err(|e| format!("Failed to copy untracked file `{rel}`: {e}"))?;
+    }
+
+    let mut parts = Vec::new();
+    if !patch_bytes.is_empty() {
+        let names = run_git(wt_path, &["diff", "--name-only", &wt.base_commit])?;
+        let n = String::from_utf8_lossy(&names.stdout)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count();
+        parts.push(format!("{n} tracked {}", if n == 1 { "file" } else { "files" }));
+    }
+    if !untracked.is_empty() {
+        let n = untracked.len();
+        parts.push(format!("{n} new {}", if n == 1 { "file" } else { "files" }));
+    }
+    Ok(format!("Applied {} to workspace", parts.join(" + ")))
+}
+
+/// Commits dirty changes inside `wt.path` and runs `git merge --no-ff` into `repo_cwd`.
+/// Requires `repo_cwd` to be clean; on merge conflict immediately aborts and leaves repo intact.
+pub fn commit_and_merge_worktree(
+    repo_cwd: &Path,
+    wt: &WorktreeInfo,
+    commit_msg: &str,
+) -> Result<String, String> {
+    let wt_path = Path::new(&wt.path);
+    if !wt_path.is_dir() {
+        return Err(format!("Worktree directory missing: {}", wt_path.display()));
+    }
+    let repo_status = run_git(repo_cwd, &["status", "--porcelain"])?;
+    if !repo_status.status.success() {
+        return Err("Failed to inspect main workspace status.".to_string());
+    }
+    if !String::from_utf8_lossy(&repo_status.stdout).trim().is_empty() {
+        return Err(
+            "Main workspace has uncommitted changes. Commit/stash first or use Apply Patch."
+                .to_string(),
+        );
+    }
+
+    let wt_status = run_git(wt_path, &["status", "--porcelain"])?;
+    if !String::from_utf8_lossy(&wt_status.stdout).trim().is_empty() {
+        let add_out = run_git(wt_path, &["add", "-A"])?;
+        if !add_out.status.success() {
+            return Err(format!(
+                "git add failed in worktree: {}",
+                String::from_utf8_lossy(&add_out.stderr).trim()
+            ));
+        }
+        let msg = if commit_msg.trim().is_empty() {
+            format!("pi-slice: merge {}", wt.branch)
+        } else {
+            commit_msg.trim().to_string()
+        };
+        let commit_out = run_git(wt_path, &["commit", "-m", &msg])?;
+        if !commit_out.status.success() {
+            return Err(format!(
+                "git commit failed in worktree: {}",
+                String::from_utf8_lossy(&commit_out.stderr).trim()
+            ));
+        }
+    }
+
+    let ahead_range = format!("HEAD..{}", wt.branch);
+    let ahead = run_git(repo_cwd, &["rev-list", "--count", &ahead_range])?;
+    let count: u64 = String::from_utf8_lossy(&ahead.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    if count == 0 {
+        return Err(format!("Branch `{}` has no commits ahead of HEAD.", wt.branch));
+    }
+
+    let merge_msg = if commit_msg.trim().is_empty() {
+        format!("Merge {}", wt.branch)
+    } else {
+        commit_msg.trim().to_string()
+    };
+    let merge_out = run_git(
+        repo_cwd,
+        &["merge", "--no-ff", &wt.branch, "-m", &merge_msg],
+    )?;
+    if !merge_out.status.success() {
+        let stderr = String::from_utf8_lossy(&merge_out.stderr).trim().to_string();
+        let _ = run_git(repo_cwd, &["merge", "--abort"]);
+        return Err(format!("Merge conflict (rolled back cleanly): {stderr}"));
+    }
+
+    Ok(format!(
+        "Merged {} ({count} {}) into current branch",
+        wt.branch,
+        if count == 1 { "commit" } else { "commits" }
+    ))
+}
+
+/// Scans `${data_dir}/worktrees/<board_short>/<slug>` for directories not owned by any live node.
+pub fn list_orphan_worktrees(
+    data_dir: &Path,
+    active_paths: &HashSet<String>,
+) -> Vec<OrphanWorktreeInfo> {
+    let root = data_dir.join("worktrees");
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let norm_active: HashSet<String> = active_paths
+        .iter()
+        .map(|p| fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p)).to_string_lossy().into_owned())
+        .collect();
+
+    let mut out = Vec::new();
+    let Ok(board_dirs) = fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    for bd in board_dirs.flatten() {
+        let bpath = bd.path();
+        if !bpath.is_dir() {
+            continue;
+        }
+        let board_hint = bd.file_name().to_string_lossy().into_owned();
+        let Ok(slug_dirs) = fs::read_dir(&bpath) else {
+            continue;
+        };
+        for sd in slug_dirs.flatten() {
+            let spath = sd.path();
+            if !spath.is_dir() {
+                continue;
+            }
+            let canon = fs::canonicalize(&spath)
+                .unwrap_or_else(|_| spath.clone())
+                .to_string_lossy()
+                .into_owned();
+            if norm_active.contains(&canon) {
+                continue;
+            }
+            let branch = run_git(&spath, &["rev-parse", "--abbrev-ref", "HEAD"])
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty() && s != "HEAD");
+            let updated_at = fs::metadata(&spath)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            out.push(OrphanWorktreeInfo {
+                path: spath.to_string_lossy().into_owned(),
+                branch,
+                board_hint: board_hint.clone(),
+                updated_at,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    out
+}
+
+/// Removes orphan worktree directories strictly inside `${data_dir}/worktrees`.
+/// If `target_paths` is empty, prunes all discovered orphan worktrees.
+pub fn prune_orphan_worktrees(
+    data_dir: &Path,
+    active_paths: &HashSet<String>,
+    target_paths: &[String],
+) -> Result<usize, String> {
+    let root = data_dir.join("worktrees");
+    if !root.is_dir() {
+        return Ok(0);
+    }
+    let root_canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    let orphans = list_orphan_worktrees(data_dir, active_paths);
+    let filter: HashSet<&str> = target_paths.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+
+    let mut removed = 0usize;
+    for item in orphans {
+        if !filter.is_empty() && !filter.contains(item.path.as_str()) {
+            continue;
+        }
+        let p = PathBuf::from(&item.path);
+        let p_canon = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if !p_canon.starts_with(&root_canon) || p_canon == root_canon {
+            continue;
+        }
+        if p.exists() {
+            fs::remove_dir_all(&p)
+                .map_err(|e| format!("failed to prune orphan worktree '{}': {e}", p.display()))?;
+            removed += 1;
+        }
+        // Remove empty board folder if now unused.
+        if let Some(parent) = p.parent() {
+            if parent != root_canon {
+                let _ = fs::remove_dir(parent);
+            }
+        }
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,5 +807,47 @@ mod tests {
         assert_eq!(parsed[0].0, "src/my file.rs");
         assert_eq!(parsed[1].0, "new dir/renamed file.rs");
         assert_eq!(parsed[2].0, "untracked file.txt");
+    }
+
+    #[test]
+    fn apply_commit_merge_and_orphan_prune_closed_loop() {
+        let repo = init_temp_git_repo();
+        let data_dir = env::temp_dir().join(format!("pi-slice-wt-data2-{}", util::uuid_v7()));
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let info = create_worktree(&repo, &data_dir, "board-1", "gpt", "node-12345678").unwrap();
+        let wt_path = PathBuf::from(&info.path);
+
+        // Modify tracked file and add untracked file in worktree.
+        fs::write(wt_path.join("README.md"), "# Test Repo\nmodified line\n").unwrap();
+        fs::write(wt_path.join("new_note.md"), "# note\n").unwrap();
+
+        // Apply patch cleanly onto main repo (leaves repo uncommitted for review).
+        let applied = apply_worktree_to_repo(&repo, &info).unwrap();
+        assert!(applied.contains("1 tracked file"), "got: {applied}");
+        assert!(applied.contains("1 new file"), "got: {applied}");
+        assert_eq!(fs::read_to_string(repo.join("README.md")).unwrap(), "# Test Repo\nmodified line\n");
+        assert_eq!(fs::read_to_string(repo.join("new_note.md")).unwrap(), "# note\n");
+
+        // Dirty main repo must reject commit_and_merge_worktree loudly.
+        assert!(commit_and_merge_worktree(&repo, &info, "merge test").is_err());
+
+        // Reset main repo cleanly, then commit & merge succeeds.
+        assert!(run_git(&repo, &["checkout", "--", "README.md"]).unwrap().status.success());
+        let _ = fs::remove_file(repo.join("new_note.md"));
+        let merged = commit_and_merge_worktree(&repo, &info, "merge worker").unwrap();
+        assert!(merged.contains("Merged pi-slice/"));
+        assert_eq!(fs::read_to_string(repo.join("README.md")).unwrap(), "# Test Repo\nmodified line\n");
+
+        // Orphan detection: empty active_paths marks worktree as orphan and prunes it cleanly.
+        let active = HashSet::new();
+        let orphans = list_orphan_worktrees(&data_dir, &active);
+        assert_eq!(orphans.len(), 1);
+        let pruned = prune_orphan_worktrees(&data_dir, &active, &[]).unwrap();
+        assert_eq!(pruned, 1);
+        assert!(list_orphan_worktrees(&data_dir, &active).is_empty());
+
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&data_dir);
     }
 }

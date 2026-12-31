@@ -9,6 +9,7 @@ use crate::domain::{LiveActivity, TimelineBlock, TimelineItem, TimelineRole, Tok
 use crate::util;
 
 const MAX_READ_BYTES_PER_TICK: usize = 4 * 1024 * 1024;
+const MAX_CHUNKS_PER_POLL: usize = 16;
 const MAX_TOOL_RESULT_CHARS: usize = 8000;
 const MAX_TIMELINE_ITEMS: usize = 240;
 
@@ -90,6 +91,124 @@ pub fn read_new_complete_lines(
     Ok((lines, new_offset, reset, fp, has_more))
 }
 
+/// Prefers lightweight `transcript.jsonl` over `transcript_full.jsonl` when the compact sibling exists.
+pub fn prefer_compact_transcript_path(raw: &Path) -> PathBuf {
+    let is_full = raw
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "transcript_full.jsonl");
+    if is_full {
+        let compact = raw.with_file_name("transcript.jsonl");
+        if compact.is_file() {
+            return compact;
+        }
+    }
+    raw.to_path_buf()
+}
+
+/// Returns `true` for trivial one-word acknowledgements or bare slash commands that make
+/// poor conversation fallback titles (e.g. "开始", "继续", "ok", "/compact").
+pub fn is_low_signal_title(s: &str) -> bool {
+    let trimmed = s
+        .trim()
+        .trim_end_matches(['。', '.', '!', '！', '?', '？', '，', ',', ' ']);
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "开始"
+            | "开始吧"
+            | "继续"
+            | "继续吧"
+            | "好"
+            | "好的"
+            | "行"
+            | "可以"
+            | "收到"
+            | "谢谢"
+            | "ok"
+            | "okay"
+            | "yes"
+            | "yep"
+            | "go"
+            | "start"
+            | "continue"
+            | "proceed"
+            | "run"
+            | "next"
+            | "done"
+            | "hi"
+            | "hello"
+            | "test"
+            | "/compact"
+            | "/pi"
+            | "@pi"
+            | "/grill-me"
+            | "/plan"
+            | "/goal"
+    )
+}
+
+/// Strips leading slash command triggers (`/grill-me`, `/pi`, `@pi`, `/compact`) so
+/// fallback titles keep the substantive request body when present.
+pub fn strip_leading_slash_trigger(raw: &str) -> &str {
+    let trimmed = raw.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["/grill-me", "@[pi-slice]", "/compact", "/plan", "/goal", "/pi", "@pi"] {
+        if lower.starts_with(prefix) {
+            let rest = &trimmed[prefix.len()..];
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                return rest.trim();
+            }
+        }
+    }
+    trimmed
+}
+
+/// Fast prefix read (first 16 KiB) extracting a substantive fallback title from `USER_INPUT`
+/// `<USER_REQUEST>` (skipping bare commands & low-signal acks like "开始") and detecting child
+/// subagent transcripts whose first line is a parent `<SYSTEM_MESSAGE>`.
+pub fn extract_first_user_title_and_is_child(path: &Path) -> (Option<String>, bool) {
+    let Ok(mut file) = File::open(path) else {
+        return (None, false);
+    };
+    let mut buf = vec![0u8; 16384];
+    let Ok(n) = file.read(&mut buf) else {
+        return (None, false);
+    };
+    buf.truncate(n);
+    let text = String::from_utf8_lossy(&buf);
+    let mut is_child = false;
+    let mut first_user_title = None;
+    for (idx, line) in text.lines().take(24).enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
+            break;
+        };
+        let entry_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+        let content = obj.get("content").and_then(Value::as_str).unwrap_or("");
+        if idx == 0 && entry_type == "SYSTEM_MESSAGE" && content.contains("sender=") {
+            is_child = true;
+            break;
+        }
+        if entry_type == "USER_INPUT" && first_user_title.is_none() {
+            let cleaned = strip_user_request_tags(content);
+            let stripped = strip_leading_slash_trigger(&cleaned);
+            let snippet = util::clean_markdown_snippet(stripped, 80);
+            if !snippet.is_empty() && !is_low_signal_title(&snippet) {
+                first_user_title = Some(snippet);
+                break;
+            }
+        }
+    }
+    (first_user_title, is_child)
+}
+
 /// Derives a sibling child subagent transcript path from an official parent `transcriptPath`,
 /// supporting `antigravity/`, `antigravity-cli/`, and `antigravity-ide/`.
 pub fn derive_child_transcript_path(parent_transcript: &Path, child_conv_id: &str) -> Option<PathBuf> {
@@ -100,15 +219,22 @@ pub fn derive_child_transcript_path(parent_transcript: &Path, child_conv_id: &st
     for i in 0..components.len() {
         let is_brain = matches!(components[i], Component::Normal(s) if s == "brain");
         if is_brain && i + 1 < components.len() {
-            let mut out = PathBuf::new();
+            let mut logs_dir = PathBuf::new();
             for comp in &components[..=i] {
-                out.push(comp.as_os_str());
+                logs_dir.push(comp.as_os_str());
             }
-            out.push(child_conv_id);
-            out.push(".system_generated");
-            out.push("logs");
-            out.push("transcript.jsonl");
-            return Some(out);
+            logs_dir.push(child_conv_id);
+            logs_dir.push(".system_generated");
+            logs_dir.push("logs");
+            let compact = logs_dir.join("transcript.jsonl");
+            if compact.is_file() {
+                return Some(compact);
+            }
+            let full = logs_dir.join("transcript_full.jsonl");
+            if full.is_file() {
+                return Some(full);
+            }
+            return Some(compact);
         }
     }
     None
@@ -399,10 +525,18 @@ fn is_meta_send_ack(text: &str) -> bool {
         "results sent",
         "report sent",
         "delivered ",
+        "reported ",
+        "forwarded ",
+        "returned ",
     ];
+    let references_caller = lower.contains("parent")
+        || lower.contains("caller")
+        || lower.contains("调用方")
+        || lower.contains("主代理")
+        || lower.contains("send_message");
     zh_markers.iter().any(|m| trimmed.contains(m))
         || en_markers.iter().any(|m| lower.contains(m))
-        || (lower.contains("send_message") && chars <= 90)
+        || (references_caller && chars <= 280)
 }
 
 fn summarize_tool_activity(tool_name: &str, args: &Value) -> String {
@@ -490,7 +624,8 @@ impl ParentTranscriptState {
         *self = Self::default();
     }
 
-    /// Returns `(changed, was_reset)`. Persists `format_error` across polls until file resets or valid lines appear.
+    /// Returns `(changed, was_reset)`. Drains up to 16 chunks (64 MiB) in one call so long
+    /// transcripts catch up immediately without stalling across many watcher ticks.
     pub fn poll_file(&mut self, path: &Path, parent_conv_id: &str) -> Result<(bool, bool), String> {
         let fp = file_fingerprint(path)
             .ok_or_else(|| format!("parent transcript missing: {}", path.display()))?;
@@ -500,36 +635,46 @@ impl ParentTranscriptState {
             }
             return Ok((false, false));
         }
-        let (lines, new_offset, was_reset, next_fp, has_more) =
-            read_new_complete_lines(path, self.offset, self.inode)?;
-        if was_reset {
-            self.reset();
-        }
-        self.offset = new_offset;
-        if !has_more {
-            self.inode = next_fp.inode;
-            self.mtime_ns = next_fp.mtime_ns;
-            self.len = next_fp.len;
-        } else {
-            // Leave cached fingerprint stale so the next tick drains remaining bytes immediately.
-            self.inode = next_fp.inode;
-            self.len = 0;
-            self.mtime_ns = 0;
-        }
 
-        let mut changed = was_reset;
-        for line in lines {
-            match serde_json::from_str::<Value>(&line) {
-                Ok(obj) => {
-                    self.valid_lines += 1;
-                    self.format_error = None;
-                    if self.apply_entry(&obj, parent_conv_id) {
-                        changed = true;
+        let mut any_changed = false;
+        let mut any_reset = false;
+        for _ in 0..MAX_CHUNKS_PER_POLL {
+            let (lines, new_offset, was_reset, next_fp, has_more) =
+                read_new_complete_lines(path, self.offset, self.inode)?;
+            if was_reset {
+                self.reset();
+                any_reset = true;
+                any_changed = true;
+            }
+            self.offset = new_offset;
+            if !has_more {
+                self.inode = next_fp.inode;
+                self.mtime_ns = next_fp.mtime_ns;
+                self.len = next_fp.len;
+            } else {
+                // Leave cached fingerprint stale so the next tick drains remaining bytes immediately.
+                self.inode = next_fp.inode;
+                self.len = 0;
+                self.mtime_ns = 0;
+            }
+
+            let lines_empty = lines.is_empty();
+            for line in lines {
+                match serde_json::from_str::<Value>(&line) {
+                    Ok(obj) => {
+                        self.valid_lines += 1;
+                        self.format_error = None;
+                        if self.apply_entry(&obj, parent_conv_id) {
+                            any_changed = true;
+                        }
+                    }
+                    Err(_) => {
+                        self.malformed_lines += 1;
                     }
                 }
-                Err(_) => {
-                    self.malformed_lines += 1;
-                }
+            }
+            if !has_more || lines_empty {
+                break;
             }
         }
         if self.valid_lines == 0 && self.malformed_lines > 0 {
@@ -537,7 +682,7 @@ impl ParentTranscriptState {
             self.format_error = Some(msg.clone());
             return Err(msg);
         }
-        Ok((changed, was_reset))
+        Ok((any_changed, any_reset))
     }
 
     pub fn register_known_child(&mut self, child_id: &str) {
@@ -733,7 +878,8 @@ impl ChildTranscriptState {
         self.revision = next_rev;
     }
 
-    /// Returns `(changed, was_reset)`. Persists `format_error` across polls until file resets or valid lines appear.
+    /// Returns `(changed, was_reset)`. Drains up to 16 chunks in one poll so large child
+    /// transcripts catch up immediately.
     pub fn poll_file(&mut self, path: &Path) -> Result<(bool, bool), String> {
         let fp = file_fingerprint(path)
             .ok_or_else(|| "Child transcript not available yet".to_string())?;
@@ -743,38 +889,48 @@ impl ChildTranscriptState {
             }
             return Ok((false, false));
         }
-        let (lines, new_offset, was_reset, next_fp, has_more) =
-            read_new_complete_lines(path, self.offset, self.inode)?;
-        if was_reset {
-            self.reset();
-        }
-        self.offset = new_offset;
-        if !has_more {
-            self.inode = next_fp.inode;
-            self.mtime_ns = next_fp.mtime_ns;
-            self.len = next_fp.len;
-        } else {
-            self.inode = next_fp.inode;
-            self.len = 0;
-            self.mtime_ns = 0;
-        }
 
-        let mut changed = was_reset;
-        for line in lines {
-            match serde_json::from_str::<Value>(&line) {
-                Ok(obj) => {
-                    self.valid_lines += 1;
-                    self.format_error = None;
-                    if self.apply_entry(&obj) {
-                        changed = true;
+        let mut any_changed = false;
+        let mut any_reset = false;
+        for _ in 0..MAX_CHUNKS_PER_POLL {
+            let (lines, new_offset, was_reset, next_fp, has_more) =
+                read_new_complete_lines(path, self.offset, self.inode)?;
+            if was_reset {
+                self.reset();
+                any_reset = true;
+                any_changed = true;
+            }
+            self.offset = new_offset;
+            if !has_more {
+                self.inode = next_fp.inode;
+                self.mtime_ns = next_fp.mtime_ns;
+                self.len = next_fp.len;
+            } else {
+                self.inode = next_fp.inode;
+                self.len = 0;
+                self.mtime_ns = 0;
+            }
+
+            let lines_empty = lines.is_empty();
+            for line in lines {
+                match serde_json::from_str::<Value>(&line) {
+                    Ok(obj) => {
+                        self.valid_lines += 1;
+                        self.format_error = None;
+                        if self.apply_entry(&obj) {
+                            any_changed = true;
+                        }
+                    }
+                    Err(_) => {
+                        self.malformed_lines += 1;
                     }
                 }
-                Err(_) => {
-                    self.malformed_lines += 1;
-                }
+            }
+            if !has_more || lines_empty {
+                break;
             }
         }
-        if changed {
+        if any_changed {
             self.revision = self.revision.saturating_add(1);
             if self.items.len() > MAX_TIMELINE_ITEMS {
                 let drop_count = self.items.len() - MAX_TIMELINE_ITEMS;
@@ -788,7 +944,7 @@ impl ChildTranscriptState {
             self.format_error = Some(msg.clone());
             return Err(msg);
         }
-        Ok((changed, was_reset))
+        Ok((any_changed, any_reset))
     }
 
     fn apply_entry(&mut self, obj: &Value) -> bool {
@@ -895,10 +1051,21 @@ impl ChildTranscriptState {
                     });
                     let clean = util::clean_markdown_snippet(text, 280);
                     if !clean.is_empty() {
-                        if !(is_meta_send_ack(text) && self.last_send_message_preview.is_some()) {
+                        let keep_sent = self
+                            .last_send_message_preview
+                            .as_ref()
+                            .is_some_and(|sent| {
+                                is_meta_send_ack(text)
+                                    || (sent.chars().count() >= 24
+                                        && (text.chars().count() <= 280
+                                            && text.to_ascii_lowercase().contains("summar")))
+                            });
+                        if keep_sent {
+                            if let Some(ref sent) = self.last_send_message_preview {
+                                self.conclusion_preview = Some(sent.clone());
+                            }
+                        } else {
                             self.conclusion_preview = Some(clean);
-                        } else if let Some(ref sent) = self.last_send_message_preview {
-                            self.conclusion_preview = Some(sent.clone());
                         }
                     }
                 }
@@ -1369,6 +1536,107 @@ mod tests {
         assert!(preview.contains("含羞草"), "unexpected preview: {preview}");
         assert!(!preview.contains("已发送"), "unexpected meta ack preview: {preview}");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prefers_compact_transcript_and_distinguishes_top_level_vs_child() {
+        let dir = temp_dir("compact-role");
+        let full = dir.join("transcript_full.jsonl");
+        let compact = dir.join("transcript.jsonl");
+        fs::write(&full, "{}\n").unwrap();
+        // When compact sibling does not exist, keep full path.
+        assert_eq!(prefer_compact_transcript_path(&full), full);
+        // Once compact exists, prefer compact.
+        fs::write(
+            &compact,
+            format!(
+                "{}\n",
+                json!({
+                    "step_index": 0,
+                    "type": "USER_INPUT",
+                    "content": "<USER_REQUEST>Build v0.4.0-rc1 release</USER_REQUEST>"
+                })
+            ),
+        )
+        .unwrap();
+        assert_eq!(prefer_compact_transcript_path(&full), compact);
+        let (title, is_child) = extract_first_user_title_and_is_child(&compact);
+        assert!(!is_child);
+        assert!(title.as_deref().unwrap_or("").contains("Build v0.4.0-rc1 release"));
+
+        let child = dir.join("child.jsonl");
+        fs::write(
+            &child,
+            format!(
+                "{}\n",
+                json!({
+                    "step_index": 0,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": "<SYSTEM_MESSAGE>sender=parent content=Run audit</SYSTEM_MESSAGE>"
+                })
+            ),
+        )
+        .unwrap();
+        let (_, child_flag) = extract_first_user_title_and_is_child(&child);
+        assert!(child_flag);
+
+        // Low-signal prompts ("开始", "/compact") are skipped in favor of substantive prompt.
+        let noisy = dir.join("noisy.jsonl");
+        fs::write(
+            &noisy,
+            format!(
+                "{}\n{}\n{}\n",
+                json!({ "step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>/compact</USER_REQUEST>" }),
+                json!({ "step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>开始</USER_REQUEST>" }),
+                json!({ "step_index": 2, "type": "USER_INPUT", "content": "<USER_REQUEST>/grill-me Refactor bind icons and global 2x2 grid</USER_REQUEST>" })
+            ),
+        )
+        .unwrap();
+        let (clean_title, is_child_noisy) = extract_first_user_title_and_is_child(&noisy);
+        assert!(!is_child_noisy);
+        assert_eq!(clean_title.as_deref(), Some("Refactor bind icons and global 2x2 grid"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn long_english_send_ack_does_not_clobber_send_message_conclusion() {
+        let dir = temp_dir("long-ack");
+        let tp = dir.join("child.jsonl");
+        fs::write(
+            &tp,
+            format!(
+                "{}\n{}\n{}\n",
+                json!({
+                    "step_index": 0,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": "<SYSTEM_MESSAGE>sender=parent Summarize IPv4 fix</SYSTEM_MESSAGE>"
+                }),
+                json!({
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{
+                        "name": "send_message",
+                        "args": {
+                            "Recipient": "parent-1",
+                            "Message": "- IPv4-first resolution avoids [::1] timeout\n- Authoritative allow-list blocks stale hints"
+                        }
+                    }]
+                }),
+                json!({
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "I have analyzed /Users/hfluo/MCP/pi-slice/src/native/conversation_service.rs and sent the 3 concise bullet points summarizing IPv4-first connection handling to the parent agent."
+                })
+            ),
+        )
+        .unwrap();
+        let mut cs = ChildTranscriptState::default();
+        assert!(cs.poll_file(&tp).unwrap().0);
+        let preview = cs.conclusion_preview.as_deref().unwrap_or("");
+        assert!(preview.contains("IPv4-first resolution avoids"), "got: {preview}");
+        assert!(!preview.contains("I have analyzed"), "got: {preview}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -4,6 +4,7 @@ import {
   CheckIcon,
   ChevronIcon,
   CloseIcon,
+  DynamicLinkIcon,
   PencilIcon,
   PlusIcon,
   TrashIcon,
@@ -81,6 +82,8 @@ export function BoardSwitcher({
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         if (renamingId) {
           setRenamingId(null);
         } else {
@@ -239,6 +242,15 @@ export function BoardSwitcher({
                         <div class="board-switcher-item-top">
                           <span class="board-switcher-item-title">{label}</span>
                           <span class="board-switcher-item-right">
+                            {entry.boundConversationId ? (
+                              <span
+                                class="board-switcher-bound-chip"
+                                title={`Bound to AGY: ${entry.boundConversationTitle || entry.boundConversationId}`}
+                              >
+                                <DynamicLinkIcon linked={true} size={11} />
+                                <span>{entry.boundConversationTitle || entry.boundConversationId.slice(0, 8)}</span>
+                              </span>
+                            ) : null}
                             {entry.runningCount > 0 ? (
                               <span class="board-switcher-badge-active">
                                 {entry.runningCount} live

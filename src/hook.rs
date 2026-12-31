@@ -44,6 +44,7 @@ pub fn process_hook_payload_with_data_dir(raw: &str, data_dir: Option<&Path>) ->
         "SessionStart" => {
             if let Some(dir) = data_dir {
                 record_session_hint_event(&val, dir);
+                sync_live_conversations_cache(dir, true);
             }
             "{}".to_string()
         }
@@ -53,13 +54,27 @@ pub fn process_hook_payload_with_data_dir(raw: &str, data_dir: Option<&Path>) ->
             }
             "{}".to_string()
         }
+        "PostInvocation" | "Stop" => {
+            if let Some(dir) = data_dir {
+                record_lifecycle_event(&val, hook_event, dir);
+                sync_live_conversations_cache(dir, hook_event == "Stop");
+            }
+            "{}".to_string()
+        }
         "" | "PreInvocation" => {
             let invocation_num = val.get("invocationNum").and_then(Value::as_u64).unwrap_or(0);
             if invocation_num != 0 {
                 return "{}".to_string();
             }
             if let Some(dir) = data_dir {
-                write_hint_if_absent(&val, dir);
+                let has_tp = val
+                    .get("transcriptPath")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                if has_tp {
+                    enrich_hint(&val, dir, true);
+                    sync_live_conversations_cache(dir, false);
+                }
             }
             handle_pre_invocation_fastpath(&val)
         }
@@ -123,32 +138,176 @@ fn extract_workspace_cwd(val: &Value) -> String {
         .to_string()
 }
 
-fn write_hint_if_absent(val: &Value, data_dir: &Path) {
+fn derive_fallback_title(prompt: &str) -> Option<String> {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let body = crate::native::transcript::strip_leading_slash_trigger(trimmed);
+    if body.is_empty() {
+        return None;
+    }
+    let cleaned = util::clean_markdown_snippet(body, 120);
+    if cleaned.is_empty() || crate::native::transcript::is_low_signal_title(&cleaned) {
+        return None;
+    }
+    Some(cleaned)
+}
+
+/// Merges non-secret conversation metadata into `${PLUGIN_DATA}/native/<conv_id>.hint.json`.
+/// Never writes CSRF tokens or secrets to disk.
+fn enrich_hint(val: &Value, data_dir: &Path, allow_remote_lookup: bool) {
     let conv_id = val
         .get("conversationId")
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
+    if conv_id.is_empty() {
+        return;
+    }
+    let hint_path = native_dir(data_dir).join(format!("{}.hint.json", util::sanitize_id(conv_id)));
+    let mut obj: Map<String, Value> = fs::read_to_string(&hint_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    let mut changed = !hint_path.exists();
+    if obj.get("conversationId").and_then(Value::as_str) != Some(conv_id) {
+        obj.insert("conversationId".to_string(), json!(conv_id));
+        changed = true;
+    }
     let transcript_path = val
         .get("transcriptPath")
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    if conv_id.is_empty() || transcript_path.is_empty() {
+    if !transcript_path.is_empty()
+        && obj
+            .get("transcriptPath")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        obj.insert("transcriptPath".to_string(), json!(transcript_path));
+        changed = true;
+    } else if !transcript_path.is_empty() && allow_remote_lookup {
+        if obj.get("transcriptPath").and_then(Value::as_str) != Some(transcript_path) {
+            obj.insert("transcriptPath".to_string(), json!(transcript_path));
+            changed = true;
+        }
+    }
+
+    let workspace = extract_workspace_cwd(val);
+    if !workspace.is_empty()
+        && obj
+            .get("workspaceCwd")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        obj.insert("workspaceCwd".to_string(), json!(workspace));
+        changed = true;
+    }
+
+    let existing_fallback = obj
+        .get("fallbackTitle")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if existing_fallback.trim().is_empty()
+        || crate::native::transcript::is_low_signal_title(existing_fallback)
+    {
+        if let Some(prompt) = val.get("lastUserInput").and_then(Value::as_str) {
+            if let Some(ft) = derive_fallback_title(prompt) {
+                if obj.get("fallbackTitle").and_then(Value::as_str) != Some(ft.as_str()) {
+                    obj.insert("fallbackTitle".to_string(), json!(ft));
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    let missing_title = obj
+        .get("title")
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.trim().is_empty());
+    if allow_remote_lookup || missing_title {
+        if let Some(remote) = crate::native::conversation_service::get_conversation_sync(conv_id) {
+            if let Some(t) = remote.title.filter(|s| !s.trim().is_empty()) {
+                if obj.get("title").and_then(Value::as_str) != Some(t.as_str()) {
+                    obj.insert("title".to_string(), json!(t));
+                    changed = true;
+                }
+            }
+            if let Some(pid) = remote.parent_conversation_id.filter(|s| !s.trim().is_empty()) {
+                if obj.get("parentConversationId").and_then(Value::as_str) != Some(pid.as_str()) {
+                    obj.insert("parentConversationId".to_string(), json!(pid));
+                    changed = true;
+                }
+            }
+            if let Some(rs) = remote.run_state.filter(|s| !s.trim().is_empty()) {
+                if obj.get("runState").and_then(Value::as_str) != Some(rs.as_str()) {
+                    obj.insert("runState".to_string(), json!(rs));
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    let now = util::now_ms();
+    if changed || now - obj.get("updatedAt").and_then(Value::as_i64).unwrap_or(0) > 10_000 {
+        obj.insert("updatedAt".to_string(), json!(now));
+        if let Ok(bytes) = serde_json::to_vec(&Value::Object(obj)) {
+            let _ = util::atomic_write_file(&hint_path, &bytes);
+        }
+    }
+}
+
+fn write_hint_if_absent(val: &Value, data_dir: &Path) {
+    enrich_hint(val, data_dir, false);
+}
+
+const LIVE_CACHE_THROTTLE_MS: i64 = 2_000;
+
+/// Atomically caches the authoritative live non-archived top-level AGY conversation list
+/// to `${PLUGIN_DATA}/native/live_conversations.json` (never persists CSRF tokens or secrets).
+fn sync_live_conversations_cache(data_dir: &Path, force: bool) {
+    let dir = native_dir(data_dir);
+    let cache_path = dir.join("live_conversations.json");
+    let now = util::now_ms();
+    if !force {
+        if let Ok(raw) = fs::read_to_string(&cache_path) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                let synced_at = v.get("syncedAt").and_then(Value::as_i64).unwrap_or(0);
+                if synced_at > 0 && now.saturating_sub(synced_at) < LIVE_CACHE_THROTTLE_MS {
+                    return;
+                }
+            }
+        }
+    }
+    let Some(list) = crate::native::conversation_service::list_top_level_conversations_sync(100)
+    else {
+        return;
+    };
+    if util::ensure_private_dir(&dir).is_err() {
         return;
     }
-    let hint_path = native_dir(data_dir).join(format!("{}.hint.json", util::sanitize_id(conv_id)));
-    if hint_path.exists() {
-        return;
-    }
+    let items: Vec<Value> = list
+        .into_iter()
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "title": c.title,
+                "pinned": c.pinned,
+                "runState": c.run_state,
+                "updatedAt": c.updated_at,
+            })
+        })
+        .collect();
     let payload = json!({
-        "conversationId": conv_id,
-        "transcriptPath": transcript_path,
-        "workspaceCwd": extract_workspace_cwd(val),
-        "updatedAt": util::now_ms(),
+        "syncedAt": now,
+        "conversations": items,
     });
     if let Ok(bytes) = serde_json::to_vec(&payload) {
-        let _ = util::atomic_write_file(&hint_path, &bytes);
+        let _ = util::atomic_write_file(&cache_path, &bytes);
     }
 }
 
@@ -161,28 +320,44 @@ fn record_session_hint_event(val: &Value, data_dir: &Path) {
     if conv_id.is_empty() {
         return;
     }
+    enrich_hint(val, data_dir, true);
     let transcript_path = val
         .get("transcriptPath")
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
     let workspace = extract_workspace_cwd(val);
-    if !transcript_path.is_empty() {
-        let hint_path =
-            native_dir(data_dir).join(format!("{}.hint.json", util::sanitize_id(conv_id)));
-        let payload = json!({
-            "conversationId": conv_id,
-            "transcriptPath": transcript_path,
-            "workspaceCwd": workspace,
-            "updatedAt": util::now_ms(),
-        });
-        if let Ok(bytes) = serde_json::to_vec(&payload) {
-            let _ = util::atomic_write_file(&hint_path, &bytes);
-        }
-    }
     let record = json!({
         "ts": util::now_ms(),
         "event": "session_start",
+        "convId": conv_id,
+        "transcriptPath": transcript_path,
+        "workspace": workspace,
+    });
+    append_native_event(data_dir, conv_id, &record);
+}
+
+fn record_lifecycle_event(val: &Value, hook_event: &str, data_dir: &Path) {
+    let conv_id = val
+        .get("conversationId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if conv_id.is_empty() {
+        return;
+    }
+    let is_stop = hook_event == "Stop";
+    enrich_hint(val, data_dir, is_stop);
+    let transcript_path = val
+        .get("transcriptPath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let workspace = extract_workspace_cwd(val);
+    let slug = if is_stop { "stop" } else { "post_invocation" };
+    let record = json!({
+        "ts": util::now_ms(),
+        "event": slug,
         "convId": conv_id,
         "transcriptPath": transcript_path,
         "workspace": workspace,

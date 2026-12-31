@@ -2,7 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { formatContextPct } from "../bridge";
 import { CloseIcon, ComposerStopIcon, ProviderIcon, SendArrowIcon } from "../icons";
-import { authState, clockNow, isNativeNode } from "../store/board";
+import { authState, agyConversations, clockNow, isNativeNode } from "../store/board";
 import type {
   AgentNodeSummary,
   AgentRole,
@@ -709,10 +709,12 @@ export function CliComposer({
   const [treeEntries, setTreeEntries] = useState<SessionTreeEntry[] | null>(null);
   const [statsCard, setStatsCard] = useState<SessionStatsInfo | null>(null);
   const [diffCard, setDiffCard] = useState<{
+    nodeId: string;
     handle: string;
     branch?: string | null;
     diff: string;
   } | null>(null);
+  const [worktreeBusy, setWorktreeBusy] = useState(false);
 
   // Overview draft overrides (set via /model, /thinking, /mode in Overview)
   const [draftModel, setDraftModel] = useState<string | null>(null);
@@ -725,6 +727,7 @@ export function CliComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const liveAuthState = authState.value;
+  const liveAgyConvs = agyConversations.value;
 
   const closeAllOverlays = useCallback(() => {
     setAuthApiKeyTarget(null);
@@ -955,6 +958,94 @@ export function CliComposer({
       };
     }
 
+    const trimmedCmd = text.trimStart();
+    if (!paletteDismissed && !authApiKeyTarget && !authOauthOpen) {
+      const bindMatch = /^\/bind(?:\s+(.*))?$/i.exec(trimmedCmd);
+      if (bindMatch && /^\/bind\s/i.test(trimmedCmd)) {
+        const q = (bindMatch[1] ?? "").trim().toLowerCase();
+        const filtered = liveAgyConvs
+          .filter((c) => {
+            if (!q) return true;
+            return (
+              c.title.toLowerCase().includes(q) ||
+              c.conversationId.toLowerCase().includes(q) ||
+              c.workspaceCwd.toLowerCase().includes(q)
+            );
+          })
+          .sort((a, b) => {
+            const aFree = !a.boundBoardId || a.boundBoardId === currentBoardId ? 0 : 1;
+            const bFree = !b.boundBoardId || b.boundBoardId === currentBoardId ? 0 : 1;
+            if (aFree !== bFree) return aFree - bFree;
+            return b.updatedAt - a.updatedAt;
+          });
+        const items: PaletteItem[] = filtered.map((c) => {
+          const wsParts = c.workspaceCwd.replace(/\\/g, "/").split("/").filter(Boolean);
+          const wsName = wsParts.length > 0 ? wsParts[wsParts.length - 1] : "";
+          const parts: string[] = [];
+          if (wsName) parts.push(wsName);
+          if (c.nativeSubagentCount > 0) parts.push(`${c.nativeSubagentCount} native`);
+          return {
+            kind: "bind_target",
+            id: `bind-${c.conversationId}`,
+            conversationId: c.conversationId,
+            title: c.title,
+            workspaceCwd: c.workspaceCwd,
+            meta: parts.join(" · ") || c.conversationId.slice(0, 8),
+            boundOther: Boolean(c.boundBoardId && c.boundBoardId !== currentBoardId),
+            active: c.activeNativeCount > 0 || c.runState === "RUN_STATE_RUNNING",
+          };
+        });
+        return { open: true, mode: "bind", items };
+      }
+
+      const fanMatch = /^(\/(?:fanout|fo)\s+(?:(reviewer|worker)\s+)?)([^\s]*)$/i.exec(trimmedCmd);
+      if (fanMatch) {
+        const prefix = fanMatch[1];
+        const rawList = fanMatch[3] ?? "";
+        const tokens = rawList.split(",");
+        const already = new Set(
+          tokens
+            .slice(0, -1)
+            .map((t) => t.trim().toLowerCase())
+            .filter(Boolean),
+        );
+        const curFrag = (tokens[tokens.length - 1] ?? "").trim().toLowerCase();
+        const items: PaletteItem[] = models
+          .filter((m) => {
+            if (!curFrag) return true;
+            return (
+              m.id.toLowerCase().includes(curFrag) ||
+              m.modelId.toLowerCase().includes(curFrag) ||
+              m.familySlug.toLowerCase().includes(curFrag)
+            );
+          })
+          .slice(0, 12)
+          .map((m) => {
+            const short = m.familySlug || shortModelName(m.id);
+            const selected = already.has(m.id.toLowerCase()) || already.has(short.toLowerCase());
+            const prev = tokens.slice(0, -1).map((t) => t.trim()).filter((t) => t.length > 0);
+            const nextTokens = selected
+              ? prev.filter(
+                  (t) =>
+                    t.toLowerCase() !== m.id.toLowerCase() &&
+                    t.toLowerCase() !== short.toLowerCase(),
+                )
+              : [...prev, m.id];
+            const nextList = nextTokens.join(",");
+            return {
+              kind: "fanout_model",
+              id: `fo-${m.id}`,
+              modelId: m.id,
+              brand: m.brand,
+              label: shortModelName(m.id),
+              selected,
+              insertText: nextList ? `${prefix}${nextList},` : prefix,
+            };
+          });
+        return { open: items.length > 0, mode: "fanout", items };
+      }
+    }
+
     return derivePalette(
       text,
       paletteDismissed,
@@ -988,6 +1079,7 @@ export function CliComposer({
     activePiNode,
     draftThinking,
     draftMode,
+    liveAgyConvs,
   ]);
 
   useEffect(() => {
@@ -1658,10 +1750,116 @@ export function CliComposer({
                 return;
               }
               setDiffCard({
+                nodeId: targetNode.nodeId,
                 handle: targetNode.handle,
                 branch: targetNode.worktree?.branch ?? null,
                 diff: diffText,
               });
+              setText("");
+              return;
+            }
+
+            case "/bind": {
+              const boardId = currentBoardId;
+              if (!boardId) {
+                onNotify?.("warning", "No active board to bind");
+                return;
+              }
+              const convs = agyConversations.peek();
+              const q = rest.trim().toLowerCase();
+              const match = q
+                ? convs.find(
+                    (c) =>
+                      c.conversationId.toLowerCase() === q ||
+                      c.title.toLowerCase().includes(q) ||
+                      c.workspaceCwd.toLowerCase().includes(q),
+                  )
+                : convs.find((c) => !c.boundBoardId) ?? convs[0];
+              if (!match) {
+                onNotify?.("warning", q ? `No AGY conversation matched "${rest.trim()}"` : "No AGY conversations found");
+                return;
+              }
+              pushHistory(trimmed);
+              const res = await onDispatch({
+                action: "bind_board",
+                boardId,
+                conversationId: match.conversationId,
+                title: match.title,
+                ...(match.workspaceCwd ? { workspaceCwd: match.workspaceCwd } : {}),
+              });
+              if (!res.ok) {
+                onNotify?.("error", res.error || "Failed to bind board");
+                return;
+              }
+              onNotify?.("info", res.message || `Bound to ${match.title}`);
+              setText("");
+              return;
+            }
+
+            case "/unbind": {
+              if (!currentBoardId) {
+                onNotify?.("warning", "No active board to unbind");
+                return;
+              }
+              pushHistory(trimmed);
+              const res = await onDispatch({
+                action: "unbind_board",
+                boardId: currentBoardId,
+              });
+              if (!res.ok) {
+                onNotify?.("error", res.error || "Failed to unbind board");
+                return;
+              }
+              onNotify?.("info", res.message || "Unbound from AGY conversation");
+              setText("");
+              return;
+            }
+
+            case "/fanout":
+            case "/fo": {
+              const parts = rest.trim().split(/\s+/).filter(Boolean);
+              if (parts.length < 2) {
+                onNotify?.(
+                  "warning",
+                  "Usage: /fanout [reviewer|worker] model1,model2 <prompt>",
+                );
+                return;
+              }
+              let role: AgentRole = "reviewer";
+              let idx = 0;
+              if (parts[0] === "reviewer" || parts[0] === "worker") {
+                role = parts[0];
+                idx = 1;
+              }
+              if (idx >= parts.length - 1) {
+                onNotify?.(
+                  "warning",
+                  "Usage: /fanout [reviewer|worker] model1,model2 <prompt>",
+                );
+                return;
+              }
+              const rawModels = parts[idx]
+                .split(",")
+                .map((m) => m.trim())
+                .filter(Boolean);
+              const fanPrompt = parts.slice(idx + 1).join(" ").trim();
+              if (rawModels.length === 0 || !fanPrompt) {
+                onNotify?.("warning", "Provide at least one model and a prompt");
+                return;
+              }
+              pushHistory(trimmed);
+              const res = await onDispatch({
+                action: "fanout",
+                workspaceCwd,
+                prompt: fanPrompt,
+                models: rawModels,
+                role,
+              });
+              if (!res.ok) {
+                onNotify?.("error", res.error || "Fanout failed");
+                return;
+              }
+              onNotify?.("info", res.message || `Fanned out to ${rawModels.length} models`);
               setText("");
               return;
             }
@@ -2161,6 +2359,34 @@ export function CliComposer({
           void startProviderAuth(p, method);
           return;
         }
+        case "bind_target": {
+          if (!currentBoardId) {
+            onNotify?.("warning", "No active board to bind");
+            return;
+          }
+          void onDispatch({
+            action: "bind_board",
+            boardId: currentBoardId,
+            conversationId: item.conversationId,
+            title: item.title,
+            ...(item.workspaceCwd ? { workspaceCwd: item.workspaceCwd } : {}),
+          }).then((res) => {
+            if (!res.ok) {
+              onNotify?.("error", res.error || "Failed to bind board");
+              return;
+            }
+            onNotify?.("info", res.message || `Bound to ${item.title}`);
+            setText("");
+            setPaletteDismissed(false);
+          });
+          return;
+        }
+        case "fanout_model": {
+          setText(item.insertText);
+          setPaletteDismissed(false);
+          requestAnimationFrame(() => textareaRef.current?.focus());
+          return;
+        }
         case "move_target": {
           const targetNode = activePiNode ?? piNodes[0] ?? null;
           if (!targetNode) {
@@ -2540,8 +2766,34 @@ export function CliComposer({
           <div class="cli-stats-grid">
             <div><span class="cli-stats-k">Model</span> <code>{statsCard.model ?? "default"}{statsCard.thinking ? `:${statsCard.thinking}` : ""}</code></div>
             <div><span class="cli-stats-k">Tokens</span> <code>{formatNumber(statsCard.tokenTotal)}</code> (in {formatNumber(statsCard.inputTokens)} / out {formatNumber(statsCard.outputTokens)})</div>
-            <div><span class="cli-stats-k">Cache</span> <code>read {formatNumber(statsCard.cacheRead)} / write {formatNumber(statsCard.cacheWrite)}</code></div>
+            <div>
+              <span class="cli-stats-k">Cache</span>{" "}
+              <code>
+                read {formatNumber(statsCard.cacheRead)} / write {formatNumber(statsCard.cacheWrite)}
+                {statsCard.cacheHitRate != null
+                  ? ` (${Math.round(statsCard.cacheHitRate)}% hit)`
+                  : ""}
+              </code>
+            </div>
             <div><span class="cli-stats-k">Context</span> <code>{formatContextPct(statsCard.contextPct, statsCard.tokenTotal, false) ?? "—"}</code> · {statsCard.messageCount} msgs</div>
+            {statsCard.turns && statsCard.turns.length > 0 ? (
+              <div class="cli-stats-wide cli-stats-turns">
+                <div class="cli-stats-turns-head">
+                  <span>Turn</span>
+                  <span>In</span>
+                  <span>Cache</span>
+                  <span>Out</span>
+                </div>
+                {statsCard.turns.slice(-6).map((t) => (
+                  <div key={t.turnIndex} class="cli-stats-turns-row">
+                    <span>#{t.turnIndex}</span>
+                    <span>{formatNumber(t.inputTokens)}</span>
+                    <span>{formatNumber(t.cacheRead)}</span>
+                    <span>{formatNumber(t.outputTokens)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
             {statsCard.worktreeBranch && (
               <div><span class="cli-stats-k">Worktree</span> <code>{statsCard.worktreeBranch}</code></div>
             )}
@@ -2560,6 +2812,19 @@ export function CliComposer({
               @{diffCard.handle} · Git Diff{diffCard.branch ? ` (${diffCard.branch})` : ""}
             </span>
             <div class="cli-diff-actions">
+              <button
+                type="button"
+                class="cli-mini-btn"
+                title="Scan and remove orphaned worktree directories"
+                onClick={() => {
+                  void onDispatch({ action: "prune_orphan_worktrees", paths: [] }).then((r) => {
+                    if (!r.ok && r.error) onNotify?.("error", r.error);
+                    else if (r.message) onNotify?.("info", r.message);
+                  });
+                }}
+              >
+                Prune orphans
+              </button>
               {diffCard.branch && (
                 <button
                   type="button"
@@ -2585,7 +2850,29 @@ export function CliComposer({
             </div>
           </div>
           <div class="cli-diff-scroll">
-            <DiffView unified={diffCard.diff} />
+            <DiffView
+              unified={diffCard.diff}
+              worktreeBranch={diffCard.branch}
+              worktreeBusy={worktreeBusy}
+              onApplyWorktree={(mode, cleanup) => {
+                setWorktreeBusy(true);
+                void onDispatch({
+                  action: "apply_worktree",
+                  nodeId: diffCard.nodeId,
+                  mode,
+                  cleanup,
+                })
+                  .then((r) => {
+                    if (!r.ok) {
+                      onNotify?.("error", r.error || "Worktree operation failed");
+                      return;
+                    }
+                    onNotify?.("info", r.message || "Worktree changes applied");
+                    if (cleanup) setDiffCard(null);
+                  })
+                  .finally(() => setWorktreeBusy(false));
+              }}
+            />
           </div>
         </div>
       )}

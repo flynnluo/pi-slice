@@ -71,6 +71,31 @@ fn derive_board_title(workspace_cwd: &str, _pending: bool) -> String {
     }
 }
 
+fn is_default_board_title(title: &str, workspace_cwd: &str) -> bool {
+    let t = title.trim();
+    if t.is_empty() {
+        return true;
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower == "untitled"
+        || lower == "pi-slice"
+        || lower == "pi slice board"
+        || lower == "new board"
+        || lower.ends_with("(pending)")
+    {
+        return true;
+    }
+    let base = Path::new(workspace_cwd)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if !base.is_empty() && lower == base.to_ascii_lowercase() {
+        return true;
+    }
+    false
+}
+
 fn allocate_unique_board_title(
     boards: &HashMap<String, BoardSnapshot>,
     base_title: String,
@@ -135,6 +160,16 @@ impl BoardManager {
                 dirty = true;
             } else if board.title == "Pending board" {
                 board.title = derive_board_title(&board.workspace_cwd, false);
+                dirty = true;
+            }
+            // Legacy migration: UUID-keyed boards from v0.3.0 automatically record bound_conversation_id.
+            if !board.pending
+                && board.bound_conversation_id.is_none()
+                && !board.board_id.starts_with("board-")
+                && !board.board_id.starts_with("pending-")
+                && !board.board_id.trim().is_empty()
+            {
+                board.bound_conversation_id = Some(board.board_id.clone());
                 dirty = true;
             }
             for node in &mut board.nodes {
@@ -229,6 +264,9 @@ impl BoardManager {
                     running_count: b.nodes.iter().filter(|n| n.status.is_active()).count(),
                     updated_at: b.updated_at,
                     nodes,
+                    bound_conversation_id: b.bound_conversation_id.clone(),
+                    bound_conversation_title: b.bound_conversation_title.clone(),
+                    bound_conversation_stale: false,
                 }
             })
             .collect();
@@ -244,6 +282,145 @@ impl BoardManager {
     pub fn get_snapshot(&self, board_id: &str) -> Option<BoardSnapshot> {
         let guard = self.boards.read().unwrap_or_else(|e| e.into_inner());
         guard.get(board_id).cloned()
+    }
+
+    /// Finds the board currently bound to AGY conversation `conv_id` (1:1 unique binding).
+    pub fn find_board_by_conversation(&self, conv_id: &str) -> Option<BoardSnapshot> {
+        let trimmed = conv_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let guard = self.boards.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(exact) = guard.get(trimmed) {
+            if exact.bound_conversation_id.as_deref() == Some(trimmed) {
+                return Some(exact.clone());
+            }
+        }
+        guard
+            .values()
+            .find(|b| b.bound_conversation_id.as_deref() == Some(trimmed))
+            .cloned()
+    }
+
+    /// Binds `board_id` exclusively (1:1) to AGY conversation `conv_id`.
+    /// If another board previously owned `conv_id`, clears that board's binding and returns it.
+    pub fn bind_board(
+        &self,
+        board_id: &str,
+        conv_id: &str,
+        title: Option<&str>,
+        workspace_cwd: Option<&str>,
+    ) -> Result<(BoardSnapshot, Option<BoardSnapshot>), String> {
+        let bid = board_id.trim();
+        let cid = conv_id.trim();
+        if bid.is_empty() || cid.is_empty() {
+            return Err("board_id and conversation_id must not be empty".to_string());
+        }
+        let now = util::now_ms();
+        let mut guard = self.boards.write().unwrap_or_else(|e| e.into_inner());
+        if !guard.contains_key(bid) {
+            return Err(format!("board not found: {bid}"));
+        }
+
+        // Enforce 1:1 uniqueness by unbinding any previous owner of `cid`.
+        let prev_owner_id = guard
+            .iter()
+            .find(|(k, b)| k.as_str() != bid && b.bound_conversation_id.as_deref() == Some(cid))
+            .map(|(k, _)| k.clone());
+
+        let previous_owner = if let Some(prev_id) = prev_owner_id {
+            if let Some(prev) = guard.get_mut(&prev_id) {
+                prev.bound_conversation_id = None;
+                prev.bound_conversation_title = None;
+                prev.revision = prev.revision.saturating_add(1);
+                prev.updated_at = now;
+                storage::save_board(&self.data_dir, prev)?;
+                Some(prev.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let target = guard.get_mut(bid).expect("verified above");
+        let prev_bound_title = target.bound_conversation_title.clone();
+        target.bound_conversation_id = Some(cid.to_string());
+        let cleaned_title = title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| util::truncate_chars(s, 80));
+        if let Some(ref ct) = cleaned_title {
+            let sync_board_title = is_default_board_title(&target.title, &target.workspace_cwd)
+                || prev_bound_title
+                    .as_deref()
+                    .is_some_and(|p| p == target.title);
+            if sync_board_title {
+                target.title = util::truncate_chars(ct, 64);
+            }
+        }
+        target.bound_conversation_title = cleaned_title;
+        target.pending = false;
+        if let Some(ws) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            target.workspace_cwd = normalize_workspace_cwd(ws);
+        }
+        target.revision = target.revision.saturating_add(1);
+        target.updated_at = now;
+        storage::save_board(&self.data_dir, target)?;
+
+        Ok((target.clone(), previous_owner))
+    }
+
+    /// Removes any AGY conversation binding from `board_id`, making it a standalone Pi board.
+    pub fn unbind_board(&self, board_id: &str) -> Result<BoardSnapshot, String> {
+        let bid = board_id.trim();
+        let now = util::now_ms();
+        let mut guard = self.boards.write().unwrap_or_else(|e| e.into_inner());
+        let target = guard
+            .get_mut(bid)
+            .ok_or_else(|| format!("board not found: {bid}"))?;
+        if target.bound_conversation_id.is_some() || target.bound_conversation_title.is_some() {
+            target.bound_conversation_id = None;
+            target.bound_conversation_title = None;
+            target.revision = target.revision.saturating_add(1);
+            target.updated_at = now;
+            storage::save_board(&self.data_dir, target)?;
+        }
+        Ok(target.clone())
+    }
+
+    /// Updates `bound_conversation_title` on `board_id` when discovered lazily, and keeps
+    /// `board.title` aligned if it still uses a default name or matched the old bound title.
+    pub fn update_bound_conversation_title(&self, board_id: &str, title: &str) -> bool {
+        let cleaned = util::truncate_chars(title.trim(), 80);
+        if cleaned.is_empty() {
+            return false;
+        }
+        let mut guard = self.boards.write().unwrap_or_else(|e| e.into_inner());
+        let Some(board) = guard.get_mut(board_id.trim()) else {
+            return false;
+        };
+        if board.bound_conversation_id.is_none() {
+            return false;
+        }
+        let title_matches_old_bound = board
+            .bound_conversation_title
+            .as_deref()
+            .is_some_and(|p| p == board.title);
+        let needs_board_title_sync =
+            title_matches_old_bound || is_default_board_title(&board.title, &board.workspace_cwd);
+        let bound_changed = board.bound_conversation_title.as_deref() != Some(cleaned.as_str());
+        let board_title_changed = needs_board_title_sync && board.title != util::truncate_chars(&cleaned, 64);
+        if !bound_changed && !board_title_changed {
+            return false;
+        }
+        board.bound_conversation_title = Some(cleaned.clone());
+        if board_title_changed {
+            board.title = util::truncate_chars(&cleaned, 64);
+        }
+        board.revision = board.revision.saturating_add(1);
+        let _ = storage::save_board(&self.data_dir, board);
+        true
     }
 
     /// Opens or creates a `pending: true` board keyed by the workspace hash when `AuxPane`
@@ -270,15 +447,19 @@ impl BoardManager {
             updated_at: now,
             revision: 1,
             hidden_native_count: 0,
+            bound_conversation_id: None,
+            bound_conversation_title: None,
+            bound_conversation_stale: false,
         };
         storage::save_board(&self.data_dir, &board)?;
         guard.insert(board_id, board.clone());
         Ok(board)
     }
 
-    /// Opens an existing conversation board, or atomically claims a matching `pending` board
-    /// for the same normalized `workspace_cwd` (`pending = false`, re-keyed on disk and in
-    /// every `AgentNodeSummary`), emitting `Some(BoardEvent::BoardRebound { .. })`.
+    /// Opens an existing conversation board (either keyed by `conversation_id` or bound via
+    /// `bound_conversation_id`), or atomically claims a matching `pending` board for the same
+    /// normalized `workspace_cwd` (`pending = false`, re-keyed on disk and in every
+    /// `AgentNodeSummary`), emitting `Some(BoardEvent::BoardRebound { .. })`.
     pub fn open_or_claim_board(
         &self,
         conversation_id: &str,
@@ -293,12 +474,46 @@ impl BoardManager {
         let norm_cwd = normalize_workspace_cwd(workspace_cwd);
         let mut guard = self.boards.write().unwrap_or_else(|e| e.into_inner());
 
-        // 1. Existing board for conversation_id -> return as-is (backfill empty workspace_cwd).
-        if let Some(existing) = guard.get_mut(conv_id) {
+        // 1a. Existing board explicitly bound via bound_conversation_id (including manual board-<uuid>).
+        let bound_key = guard
+            .iter()
+            .find(|(_, b)| b.bound_conversation_id.as_deref() == Some(conv_id))
+            .map(|(k, _)| k.clone());
+        if let Some(key) = bound_key {
+            let existing = guard.get_mut(&key).expect("verified above");
+            let mut dirty = false;
             if (existing.workspace_cwd.is_empty() || existing.workspace_cwd == ".")
                 && norm_cwd != "."
             {
                 existing.workspace_cwd = norm_cwd;
+                dirty = true;
+            }
+            if existing.pending {
+                existing.pending = false;
+                dirty = true;
+            }
+            if dirty {
+                existing.revision = existing.revision.saturating_add(1);
+                existing.updated_at = util::now_ms();
+                storage::save_board(&self.data_dir, existing)?;
+            }
+            return Ok((existing.clone(), None));
+        }
+
+        // 1b. Existing legacy board keyed directly by conversation_id -> backfill binding.
+        if let Some(existing) = guard.get_mut(conv_id) {
+            let mut dirty = false;
+            if existing.bound_conversation_id.is_none() {
+                existing.bound_conversation_id = Some(conv_id.to_string());
+                dirty = true;
+            }
+            if (existing.workspace_cwd.is_empty() || existing.workspace_cwd == ".")
+                && norm_cwd != "."
+            {
+                existing.workspace_cwd = norm_cwd;
+                dirty = true;
+            }
+            if dirty {
                 existing.revision = existing.revision.saturating_add(1);
                 existing.updated_at = util::now_ms();
                 storage::save_board(&self.data_dir, existing)?;
@@ -327,6 +542,7 @@ impl BoardManager {
                 let now = util::now_ms();
                 board.board_id = conv_id.to_string();
                 board.pending = false;
+                board.bound_conversation_id = Some(conv_id.to_string());
                 board.workspace_cwd = norm_cwd.clone();
                 if board.title.ends_with(" (pending)") || board.title == "Pending board" {
                     board.title = derive_board_title(&norm_cwd, false);
@@ -366,6 +582,9 @@ impl BoardManager {
             updated_at: now,
             revision: 1,
             hidden_native_count: 0,
+            bound_conversation_id: Some(conv_id.to_string()),
+            bound_conversation_title: None,
+            bound_conversation_stale: false,
         };
         storage::save_board(&self.data_dir, &board)?;
         guard.insert(conv_id.to_string(), board.clone());
@@ -399,6 +618,7 @@ impl BoardManager {
 
         let now = util::now_ms();
         let pending = trimmed.starts_with("pending-");
+        let bound_conv = (!pending && !trimmed.starts_with("board-")).then(|| trimmed.to_string());
         let title = allocate_unique_board_title(&guard, derive_board_title(&norm_cwd, pending));
         let board = BoardSnapshot {
             board_id: trimmed.to_string(),
@@ -411,6 +631,9 @@ impl BoardManager {
             updated_at: now,
             revision: 1,
             hidden_native_count: 0,
+            bound_conversation_id: bound_conv,
+            bound_conversation_title: None,
+            bound_conversation_stale: false,
         };
         storage::save_board(&self.data_dir, &board)?;
         guard.insert(trimmed.to_string(), board.clone());
@@ -766,13 +989,18 @@ impl BoardManager {
             updated_at: now,
             revision: 1,
             hidden_native_count: 0,
+            bound_conversation_id: None,
+            bound_conversation_title: None,
+            bound_conversation_stale: false,
         };
         storage::save_board(&self.data_dir, &board)?;
         guard.insert(board_id, board.clone());
         Ok(board)
     }
 
-    /// Renames a persisted board's display title atomically.
+    /// Renames a persisted board's display title atomically. When bound to a conversation whose
+    /// local display title is missing, low-signal (e.g. "开始"), or matched the old board title,
+    /// keeps `bound_conversation_title` aligned so the UI stays consistent without LS credentials.
     pub fn rename_board(&self, board_id: &str, title: &str) -> Result<BoardSnapshot, String> {
         let trimmed = title.trim();
         if trimmed.is_empty() {
@@ -784,7 +1012,16 @@ impl BoardManager {
         let board = guard
             .get_mut(board_id)
             .ok_or_else(|| format!("board not found: {board_id}"))?;
-        board.title = next_title;
+        let old_title = board.title.clone();
+        board.title = next_title.clone();
+        if board.bound_conversation_id.is_some() {
+            let sync_bound_alias = board.bound_conversation_title.as_deref().is_none_or(|t| {
+                t == old_title || crate::native::transcript::is_low_signal_title(t)
+            });
+            if sync_bound_alias {
+                board.bound_conversation_title = Some(next_title);
+            }
+        }
         board.revision = board.revision.saturating_add(1);
         board.updated_at = util::now_ms();
         storage::save_board(&self.data_dir, board)?;
@@ -1077,6 +1314,7 @@ mod tests {
             last_error: None,
             engine: crate::domain::NodeEngine::Pi,
             native_meta: None,
+            handoff_context: None,
         }
     }
 
@@ -1428,6 +1666,65 @@ mod tests {
         assert_eq!(b1.title, "myrepo");
         assert_eq!(b2.title, "myrepo 2");
         assert_eq!(b3.title, "myrepo 3");
+
+        let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn legacy_uuid_board_migrates_and_bind_enforces_one_to_one_uniqueness() {
+        let data_dir = env::temp_dir().join(format!("pi-slice-board-bind-{}", util::uuid_v7()));
+        fs::create_dir_all(data_dir.join("boards")).unwrap();
+
+        // Simulate legacy v0.3.0 UUID-keyed board without boundConversationId.
+        let legacy_id = "8800d366-6a73-470c-bca8-a4782fbe3870";
+        let legacy_json = serde_json::json!({
+            "boardId": legacy_id,
+            "workspaceCwd": "/tmp/legacy",
+            "pending": false,
+            "title": "Legacy",
+            "nodes": [],
+            "edges": [],
+            "createdAt": 1,
+            "updatedAt": 1,
+            "revision": 1
+        });
+        fs::write(
+            storage::board_file_path(&data_dir, legacy_id),
+            serde_json::to_vec_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let mgr = BoardManager::open(data_dir.clone()).unwrap();
+        let migrated = mgr.get_snapshot(legacy_id).unwrap();
+        assert_eq!(migrated.bound_conversation_id.as_deref(), Some(legacy_id));
+
+        // Bind the same conversation to a manual board-<uuid> -> previous owner is unbound.
+        let manual = mgr.create_board("/tmp/fallback", Some("Paper 1")).unwrap();
+        assert!(manual.bound_conversation_id.is_none());
+        let (bound, prev) = mgr
+            .bind_board(
+                &manual.board_id,
+                legacy_id,
+                Some("paper1 v0.3.0"),
+                Some("/tmp/paper1"),
+            )
+            .unwrap();
+        assert_eq!(bound.bound_conversation_id.as_deref(), Some(legacy_id));
+        assert_eq!(bound.bound_conversation_title.as_deref(), Some("paper1 v0.3.0"));
+        assert_eq!(bound.workspace_cwd, "/tmp/paper1");
+        assert!(prev.is_some());
+        assert_eq!(prev.unwrap().board_id, legacy_id);
+        assert!(mgr.get_snapshot(legacy_id).unwrap().bound_conversation_id.is_none());
+
+        // open_or_claim_board reuses the manually bound board-<uuid>.
+        let (reused, ev) = mgr.open_or_claim_board(legacy_id, "/tmp/paper1").unwrap();
+        assert!(ev.is_none());
+        assert_eq!(reused.board_id, manual.board_id);
+
+        // unbind_board clears binding cleanly.
+        let unbound = mgr.unbind_board(&manual.board_id).unwrap();
+        assert!(unbound.bound_conversation_id.is_none());
+        assert!(unbound.bound_conversation_title.is_none());
 
         let _ = fs::remove_dir_all(&data_dir);
     }

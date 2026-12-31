@@ -484,6 +484,7 @@ fn event_matches_board(event: &BoardEvent, filter_board_id: Option<&str>) -> boo
         BoardEvent::CatalogUpdated { .. }
         | BoardEvent::AuthState { .. }
         | BoardEvent::BoardsUpdated { .. }
+        | BoardEvent::AgyConversationsUpdated { .. }
         | BoardEvent::FocusNode { .. } => true,
         BoardEvent::Notice { board_id, .. } => {
             board_id.is_none() || board_id.as_deref() == Some(target)
@@ -636,6 +637,9 @@ mod tests {
             updated_at: 1,
             revision: 1,
             hidden_native_count: 0,
+            bound_conversation_id: None,
+            bound_conversation_title: None,
+            bound_conversation_stale: false,
         };
         hub.publish(BoardEvent::BoardRebound {
             old_board_id: "pending-1".to_string(),

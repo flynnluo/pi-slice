@@ -338,6 +338,8 @@ pub struct AgentNodeSummary {
     pub engine: NodeEngine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_meta: Option<NativeNodeMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_context: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -368,6 +370,10 @@ pub struct BeamPulse {
     pub timestamp: i64,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardSnapshot {
@@ -382,6 +388,12 @@ pub struct BoardSnapshot {
     pub revision: u64,
     #[serde(default)]
     pub hidden_native_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_conversation_title: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bound_conversation_stale: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -427,6 +439,59 @@ pub struct BoardListEntry {
     pub updated_at: i64,
     #[serde(default)]
     pub nodes: Vec<BoardNodePreview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_conversation_title: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bound_conversation_stale: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyConversationSummary {
+    pub conversation_id: String,
+    pub title: String,
+    pub workspace_cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_state: Option<String>,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub native_subagent_count: usize,
+    #[serde(default)]
+    pub active_native_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_board_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_board_title: Option<String>,
+    /// "conversation_service" | "live_cache" | "hint" | "brain"
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanWorktreeInfo {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub board_hint: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnTelemetry {
+    pub turn_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub total_tokens: u64,
+    pub timestamp: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -477,6 +542,16 @@ pub struct HistorySessionMeta {
     pub board_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<NodeEngine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -533,6 +608,10 @@ pub struct SessionStatsInfo {
     pub diff_stat: Option<String>,
     #[serde(default)]
     pub touched_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_hit_rate: Option<f32>,
+    #[serde(default)]
+    pub turns: Vec<TurnTelemetry>,
 }
 
 // ============================================================================
@@ -750,6 +829,9 @@ pub enum BoardEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         active_board_title: Option<String>,
     },
+    AgyConversationsUpdated {
+        conversations: Vec<AgyConversationSummary>,
+    },
     FocusNode {
         board_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -833,6 +915,8 @@ pub struct UiBootstrapResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus_node_id: Option<String>,
     pub server_version: String,
+    #[serde(default)]
+    pub agy_conversations: Vec<AgyConversationSummary>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -975,9 +1059,82 @@ pub enum UiDispatchRequest {
         board_id: Option<String>,
         node_id: String,
     },
+    ArchiveNative {
+        #[serde(default)]
+        board_id: Option<String>,
+        node_id: String,
+    },
     RestoreNative {
         #[serde(default)]
         board_id: Option<String>,
+        #[serde(default)]
+        node_id: Option<String>,
+        #[serde(default)]
+        conversation_id: Option<String>,
+    },
+    ListAgyConversations,
+    BindBoard {
+        board_id: String,
+        conversation_id: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        workspace_cwd: Option<String>,
+    },
+    UnbindBoard {
+        board_id: String,
+    },
+    SyncBoards,
+    ForkNativeToPi {
+        #[serde(default)]
+        board_id: Option<String>,
+        #[serde(default)]
+        conversation_id: Option<String>,
+        node_id: String,
+        #[serde(default)]
+        target_board_id: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    Fanout {
+        #[serde(default)]
+        board_id: Option<String>,
+        #[serde(default)]
+        workspace_cwd: Option<String>,
+        prompt: String,
+        models: Vec<String>,
+        #[serde(default)]
+        role: Option<AgentRole>,
+        #[serde(default)]
+        mode: Option<ExecMode>,
+        #[serde(default)]
+        thinking: Option<ThinkingEffort>,
+        #[serde(default)]
+        isolated: Option<bool>,
+    },
+    RetryWithModel {
+        #[serde(default)]
+        board_id: Option<String>,
+        node_id: String,
+        model: String,
+        #[serde(default)]
+        thinking: Option<ThinkingEffort>,
+    },
+    ApplyWorktree {
+        #[serde(default)]
+        board_id: Option<String>,
+        node_id: String,
+        /// "apply" | "commit_merge"
+        mode: String,
+        #[serde(default)]
+        cleanup: Option<bool>,
+    },
+    ListOrphanWorktrees,
+    PruneOrphanWorktrees {
+        #[serde(default)]
+        paths: Vec<String>,
     },
     ListHistory {
         #[serde(default)]
@@ -1211,6 +1368,12 @@ pub struct UiDispatchResponse {
     pub auth_state: Option<AuthLoginState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_cursor: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Vec<AgentNodeSummary>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_conversations: Option<Vec<AgyConversationSummary>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orphan_worktrees: Option<Vec<OrphanWorktreeInfo>>,
 }
 
 impl UiDispatchResponse {

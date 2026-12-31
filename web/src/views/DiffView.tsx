@@ -9,6 +9,9 @@ export interface DiffViewProps {
   filePath?: string | null;
   maxLines?: number;
   onOpenFile?: (path: string) => void;
+  worktreeBranch?: string | null;
+  onApplyWorktree?: (mode: "apply" | "commit_merge", cleanup: boolean) => void;
+  worktreeBusy?: boolean;
 }
 
 type DiffRowKind = "ctx" | "add" | "del" | "hunk";
@@ -377,7 +380,170 @@ function buildSegments(rows: DiffRow[]): DiffSegment[] {
   return segments;
 }
 
-export function DiffView({
+function splitUnifiedDiffByFile(unified: string): Array<{
+  path: string;
+  chunk: string;
+  added: number;
+  removed: number;
+}> {
+  const normalized = unified.replace(/\r\n/g, "\n");
+  const starts: number[] = [];
+  const lines = normalized.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].startsWith("diff --git ")) {
+      starts.push(i);
+    }
+  }
+  if (starts.length <= 1) {
+    return [];
+  }
+  const files: Array<{ path: string; chunk: string; added: number; removed: number }> = [];
+  for (let s = 0; s < starts.length; s++) {
+    const startLine = starts[s];
+    const endLine = s + 1 < starts.length ? starts[s + 1] : lines.length;
+    const slice = lines.slice(startLine, endLine);
+    let path = "changes";
+    const hdrMatch = /^diff --git a\/(.+?) b\/(.+)$/.exec(slice[0]);
+    if (hdrMatch) {
+      path = hdrMatch[2];
+    }
+    let added = 0;
+    let removed = 0;
+    for (const l of slice) {
+      if (l.startsWith("+++ b/")) {
+        path = l.slice(6).trim();
+      } else if (l.startsWith("+") && !l.startsWith("+++")) {
+        added++;
+      } else if (l.startsWith("-") && !l.startsWith("---")) {
+        removed++;
+      }
+    }
+    files.push({ path, chunk: slice.join("\n"), added, removed });
+  }
+  return files;
+}
+
+export function DiffView(props: DiffViewProps) {
+  const { onOpenFile, worktreeBranch, onApplyWorktree, worktreeBusy } = props;
+  const unified = props.unified ?? props.diff?.unified ?? null;
+  const multiFiles = useMemo(
+    () => (unified ? splitUnifiedDiffByFile(unified) : []),
+    [unified],
+  );
+  const [collapsedFiles, setCollapsedFiles] = useState<Record<string, boolean>>({});
+  const [cleanupAfter, setCleanupAfter] = useState(false);
+
+  const worktreeBar =
+    worktreeBranch && onApplyWorktree ? (
+      <div class="diff-wt-bar">
+        <span class="diff-wt-branch" title={worktreeBranch}>
+          {worktreeBranch}
+        </span>
+        <label class="diff-wt-clean">
+          <input
+            type="checkbox"
+            checked={cleanupAfter}
+            onChange={(e) => setCleanupAfter((e.target as HTMLInputElement).checked)}
+          />
+          <span>cleanup</span>
+        </label>
+        <button
+          type="button"
+          class="diff-wt-btn is-primary"
+          disabled={worktreeBusy}
+          title="Preflight with git apply --check and apply patch to workspace"
+          onClick={() => onApplyWorktree("apply", cleanupAfter)}
+        >
+          Apply Patch
+        </button>
+        <button
+          type="button"
+          class="diff-wt-btn"
+          disabled={worktreeBusy}
+          title="Commit inside worktree and merge --no-ff (requires clean main repo)"
+          onClick={() => onApplyWorktree("commit_merge", cleanupAfter)}
+        >
+          Commit &amp; Merge
+        </button>
+      </div>
+    ) : null;
+
+  if (multiFiles.length > 1) {
+    return (
+      <div class="diff-multi-root">
+        {worktreeBar}
+        <div class="diff-file-nav" role="navigation" aria-label="Changed files">
+          {multiFiles.map((f) => {
+            const isOpen = !collapsedFiles[f.path];
+            return (
+              <button
+                key={f.path}
+                type="button"
+                class={`diff-file-chip${isOpen ? " is-open" : ""}`}
+                onClick={() =>
+                  setCollapsedFiles((prev) => ({ ...prev, [f.path]: isOpen }))
+                }
+              >
+                <span class="diff-file-chip-name">{f.path}</span>
+                {f.added > 0 && <span class="diff-stat-add">+{f.added}</span>}
+                {f.removed > 0 && <span class="diff-stat-del">-{f.removed}</span>}
+              </button>
+            );
+          })}
+        </div>
+        {multiFiles.map((f) => {
+          const isCollapsed = Boolean(collapsedFiles[f.path]);
+          return (
+            <div key={f.path} class={`diff-file-section${isCollapsed ? " is-collapsed" : ""}`}>
+              <div
+                class="diff-file-section-head"
+                onClick={() =>
+                  setCollapsedFiles((prev) => ({ ...prev, [f.path]: !isCollapsed }))
+                }
+              >
+                <span class="diff-file-section-chevron">{isCollapsed ? "▸" : "▾"}</span>
+                <span class="diff-file-section-path">{f.path}</span>
+                <span class="diff-stats">
+                  {f.added > 0 && <span class="diff-stat-add">+{f.added}</span>}
+                  {f.removed > 0 && <span class="diff-stat-del">-{f.removed}</span>}
+                </span>
+                {onOpenFile ? (
+                  <button
+                    type="button"
+                    class="diff-file-open-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenFile(f.path);
+                    }}
+                  >
+                    Open
+                  </button>
+                ) : null}
+              </div>
+              {!isCollapsed ? (
+                <SingleFileDiffView
+                  unified={f.chunk}
+                  filePath={f.path}
+                  maxLines={props.maxLines}
+                  onOpenFile={onOpenFile}
+                />
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  return (
+    <div class="diff-multi-root">
+      {worktreeBar}
+      <SingleFileDiffView {...props} />
+    </div>
+  );
+}
+
+function SingleFileDiffView({
   diff,
   before,
   after,

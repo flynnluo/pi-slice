@@ -41,6 +41,20 @@
           }
         ]
       }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "./bin/pi-slice hook",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./bin/pi-slice hook",
+        "timeout": 5
+      }
     ]
   }
 }

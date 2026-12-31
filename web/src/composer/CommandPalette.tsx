@@ -21,6 +21,8 @@ export type PaletteMode =
   | "mention"
   | "tree"
   | "move"
+  | "bind"
+  | "fanout"
   | "auth_login"
   | "auth_logout";
 
@@ -115,6 +117,15 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     argHint: "[role] [model]",
     description: "Spawn a new subagent",
     insertText: "/spawn ",
+    category: "session",
+  },
+  {
+    name: "/fanout",
+    aliases: ["/fo"],
+    usage: "/fanout [reviewer|worker] <m1,m2> <prompt>",
+    argHint: "[role] <models> <prompt>",
+    description: "Fan out one prompt across models",
+    insertText: "/fanout ",
     category: "session",
   },
   {
@@ -238,6 +249,24 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     immediate: true,
   },
   {
+    name: "/bind",
+    aliases: [],
+    usage: "/bind [query]",
+    argHint: "[conversation]",
+    description: "Bind board to an AGY conversation",
+    insertText: "/bind ",
+    category: "workspace",
+  },
+  {
+    name: "/unbind",
+    aliases: [],
+    usage: "/unbind",
+    description: "Unbind board from AGY conversation",
+    insertText: "/unbind",
+    category: "workspace",
+    immediate: true,
+  },
+  {
     name: "/global",
     aliases: ["/boards"],
     usage: "/global",
@@ -352,6 +381,25 @@ export type PaletteItem =
       meta: string;
     }
   | {
+      kind: "bind_target";
+      id: string;
+      conversationId: string;
+      title: string;
+      workspaceCwd: string;
+      meta: string;
+      boundOther: boolean;
+      active: boolean;
+    }
+  | {
+      kind: "fanout_model";
+      id: string;
+      modelId: string;
+      brand: ProviderBrand;
+      label: string;
+      selected: boolean;
+      insertText: string;
+    }
+  | {
       kind: "auth_provider";
       id: string;
       provider: AuthProviderInfo;
@@ -410,6 +458,10 @@ function modeTitle(mode: PaletteMode): string {
       return "Session Tree";
     case "move":
       return "Move to Board";
+    case "bind":
+      return "Bind to AGY Conversation";
+    case "fanout":
+      return "Fan Out Models";
     case "auth_login":
       return "Sign In";
     case "auth_logout":
@@ -917,6 +969,52 @@ export function CommandPalette({
                     <span class="cp-cmd-usage">{item.label}</span>
                   </div>
                   <span class="cp-item-desc">{item.meta}</span>
+                </button>
+              );
+            }
+
+            if (item.kind === "bind_target") {
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  class={`cp-item${isSelected ? " is-selected" : ""}`}
+                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                  onClick={() => onChooseItem(item)}
+                >
+                  <div class="cp-item-main">
+                    <span class={`agy-bind-dot${item.active ? " is-active" : ""}`} />
+                    <span class="cp-cmd-usage">{item.title}</span>
+                    {item.boundOther ? <span class="cp-badge">rebind</span> : null}
+                  </div>
+                  <span class="cp-item-desc">{item.meta}</span>
+                </button>
+              );
+            }
+
+            if (item.kind === "fanout_model") {
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  class={`cp-item${isSelected ? " is-selected" : ""}`}
+                  onMouseMove={(e) => handleItemPointerMove(idx, e)}
+                  onClick={() => onChooseItem(item)}
+                >
+                  <div class="cp-item-main">
+                    {renderBrandIcon && (
+                      <span class="cp-brand-slot">
+                        {renderBrandIcon(item.brand, 14)}
+                      </span>
+                    )}
+                    <span class="cp-cmd-usage">{item.label}</span>
+                    {item.selected ? <CheckIcon size={13} /> : null}
+                  </div>
+                  <span class="cp-item-desc">{item.selected ? "Selected" : "Append"}</span>
                 </button>
               );
             }

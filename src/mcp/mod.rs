@@ -211,6 +211,21 @@ pub struct AppRuntime {
     git_snapshots: Arc<StdMutex<HashMap<String, BTreeMap<String, String>>>>,
 }
 
+fn is_plugin_install_dir(path: &str) -> bool {
+    let norm = path.replace('\\', "/");
+    if norm.contains("/.gemini/config/plugins/") {
+        return true;
+    }
+    if let Ok(root) = std::env::var("PLUGIN_ROOT") {
+        let r = root.replace('\\', "/");
+        let r = r.trim_end_matches('/');
+        if !r.is_empty() && (norm == r || norm.starts_with(&format!("{r}/"))) {
+            return true;
+        }
+    }
+    false
+}
+
 impl AppRuntime {
     /// Initializes all daemon subsystems using standard environment & plugin paths.
     pub async fn start() -> Result<Arc<Self>, String> {
@@ -306,25 +321,38 @@ impl AppRuntime {
     }
 
     /// Returns a UI-merged board snapshot combining persisted Pi nodes with visible
-    /// virtual AGY native subagents and the count of locally hidden native nodes.
+    /// virtual AGY native subagents (projected via `bound_conversation_id`).
     pub fn get_ui_board_snapshot(&self, board_id: &str) -> Option<BoardSnapshot> {
         let mut snap = self.board.get_snapshot(board_id)?;
-        let (native_nodes, hidden_count) = self.native.visible_nodes_for_board(&snap.board_id);
-        snap.hidden_native_count = hidden_count;
-        if !native_nodes.is_empty() {
-            snap.nodes.extend(native_nodes);
+        if let Some(ref conv_id) = snap.bound_conversation_id {
+            let (native_nodes, hidden_count) =
+                self.native.visible_nodes_for_conversation(conv_id, &snap.board_id);
+            snap.hidden_native_count = hidden_count;
+            snap.bound_conversation_stale = self.native.is_conversation_stale(conv_id);
+            if !native_nodes.is_empty() {
+                snap.nodes.extend(native_nodes);
+            }
+        } else {
+            snap.hidden_native_count = 0;
+            snap.bound_conversation_stale = false;
         }
         native::sort_summaries_pi_first(&mut snap.nodes);
         Some(snap)
     }
 
-    /// Lists existing Pi boards enriched with visible virtual AGY native node previews.
-    /// Does NOT synthesize boards for native-only conversations so Global wall stays focused.
+    /// Lists existing Pi boards enriched with visible virtual AGY native node previews
+    /// mapped via `bound_conversation_id`.
     pub fn list_ui_boards(&self) -> Vec<BoardListEntry> {
         let mut list = self.board.list_boards();
         for entry in &mut list {
-            let (native_nodes, _) = self.native.visible_nodes_for_board(&entry.board_id);
-            native::merge_native_into_board_entry(entry, &native_nodes);
+            if let Some(ref conv_id) = entry.bound_conversation_id {
+                let (native_nodes, _) =
+                    self.native.visible_nodes_for_conversation(conv_id, &entry.board_id);
+                entry.bound_conversation_stale = self.native.is_conversation_stale(conv_id);
+                native::merge_native_into_board_entry(entry, &native_nodes);
+            } else {
+                entry.bound_conversation_stale = false;
+            }
         }
         list.sort_by(|a, b| {
             b.updated_at
@@ -334,26 +362,104 @@ impl AppRuntime {
         list
     }
 
-    /// Prunes empty Pi boards while protecting `keep_board_id` and any board with visible native nodes.
-    /// Syncs empty non-pending boards first so cold-start pruning never deletes a board whose
-    /// native sidecar events have not yet been loaded into memory.
+    /// Synchronizes all bound boards' native projections on demand (blocking I/O offloaded).
+    pub async fn sync_all_bound_boards(&self) -> Vec<native::NativeSyncDelta> {
+        let targets: Vec<(String, String, String)> = self
+            .board
+            .list_boards()
+            .into_iter()
+            .filter(|b| !b.pending && b.bound_conversation_id.is_some())
+            .filter_map(|b| {
+                b.bound_conversation_id
+                    .map(|cid| (cid, b.board_id, b.workspace_cwd))
+            })
+            .collect();
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let mgr = Arc::clone(&self.native);
+        tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            for (cid, bid, cwd) in targets {
+                let d = mgr.sync_conversation(&cid, &bid, Some(&cwd));
+                if !d.upserts.is_empty() || !d.detail_changed.is_empty() || d.board_changed {
+                    out.push(d);
+                }
+            }
+            out
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// Prunes empty Pi boards while protecting `keep_board_id` and any board bound to a
+    /// conversation carrying visible native nodes.
     pub fn prune_empty_boards_preserving_native(
         &self,
         keep_board_id: Option<&str>,
     ) -> Result<usize, String> {
-        let empty_candidates: Vec<(String, String)> = self
+        let empty_candidates: Vec<(String, String, String)> = self
             .board
             .list_boards()
             .into_iter()
             .filter(|b| b.node_count == 0 && !b.pending && keep_board_id != Some(b.board_id.as_str()))
-            .map(|b| (b.board_id, b.workspace_cwd))
+            .filter_map(|b| {
+                b.bound_conversation_id
+                    .map(|cid| (cid, b.board_id, b.workspace_cwd))
+            })
             .collect();
-        for (bid, cwd) in empty_candidates {
-            let _ = self.native.sync_board(&bid, Some(&cwd));
+        let mut protected = self.native.protected_board_ids();
+        for (cid, bid, cwd) in empty_candidates {
+            let _ = self.native.sync_conversation(&cid, &bid, Some(&cwd));
+            if self.native.has_visible_nodes(&cid) {
+                protected.insert(bid);
+            }
         }
-        let protected = self.native.protected_board_ids();
         self.board
             .prune_empty_boards_except(keep_board_id, &protected)
+    }
+
+    /// Backfills `bound_conversation_title` on any bound board whose title is missing or stale.
+    pub fn backfill_bound_conversation_titles(
+        &self,
+        convs: &[crate::domain::AgyConversationSummary],
+    ) -> bool {
+        let mut changed = false;
+        for conv in convs {
+            if let Some(ref bid) = conv.bound_board_id {
+                if self.board.update_bound_conversation_title(bid, &conv.title) {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Broadcasts the latest AGY conversation discovery list to connected panel pollers.
+    pub async fn publish_agy_conversations_updated(&self) -> Vec<crate::domain::AgyConversationSummary> {
+        let boards = self.list_ui_boards();
+        let conversations = self.native.discover_agy_conversations(&boards).await;
+        if self.backfill_bound_conversation_titles(&conversations) {
+            self.publish_boards_updated(None, None);
+        }
+        self.event_hub.publish(BoardEvent::AgyConversationsUpdated {
+            conversations: conversations.clone(),
+        });
+        conversations
+    }
+
+    /// Returns active worktree paths across all persisted boards (for orphan scanning).
+    pub fn active_worktree_paths(&self) -> HashSet<String> {
+        let mut paths = HashSet::new();
+        for (bid, _, node) in self.board.list_all_board_nodes_for_history() {
+            let _ = bid;
+            if let Some(ref wt) = node.worktree {
+                if !wt.merged_or_cleaned {
+                    paths.insert(wt.path.clone());
+                }
+            }
+        }
+        paths
     }
 
     /// Broadcasts the latest global board list to every connected side-pane poller.
@@ -398,10 +504,29 @@ impl AppRuntime {
     }
 
     /// Returns a sensible fallback workspace directory when callers omit `workspace_cwd`.
+    /// Never falls back to the plugin installation directory (`~/.gemini/config/plugins/...`).
     pub fn fallback_workspace_cwd(&self) -> String {
-        std::env::current_dir()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| ".".to_string())
+        if let Ok(cwd) = std::env::current_dir() {
+            let s = cwd.to_string_lossy().into_owned();
+            if !s.trim().is_empty() && !is_plugin_install_dir(&s) {
+                return s;
+            }
+        }
+        for b in self.board.list_boards() {
+            let ws = b.workspace_cwd.trim();
+            if !ws.is_empty() && ws != "." && !is_plugin_install_dir(ws) {
+                return ws.to_string();
+            }
+        }
+        if let Some(ws) = self.native.latest_hint_workspace_cwd() {
+            if !is_plugin_install_dir(&ws) {
+                return ws;
+            }
+        }
+        std::env::var("HOME")
+            .ok()
+            .filter(|h| !h.trim().is_empty())
+            .unwrap_or_else(|| ".".to_string())
     }
 
     /// Opens or claims a conversation board, rebinding active pool slots & peer bridge tokens
@@ -435,6 +560,9 @@ impl AppRuntime {
     /// `active_board_hint`, or the most recently updated persisted board.
     pub fn resolve_existing_board(&self, conversation_id: Option<&str>) -> Result<BoardSnapshot, String> {
         if let Some(cid) = conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(snap) = self.board.find_board_by_conversation(cid) {
+                return Ok(snap);
+            }
             if let Some(snap) = self.board.get_snapshot(cid) {
                 return Ok(snap);
             }
@@ -545,11 +673,15 @@ impl AppRuntime {
             (spec.workspace_cwd.clone(), None)
         };
 
-        // Resolve Route A `context_from` upstream nodes on the same board.
+        // Resolve Route A `context_from` upstream nodes (Pi nodes first, then bound AGY native nodes).
         let mut upstream_blocks: Vec<String> = Vec::new();
         let mut resolved_from_handles: Vec<String> = Vec::new();
         let mut relay_edges: Vec<(PeerEdge, BeamPulse)> = Vec::new();
         let mut seen_upstream = HashSet::new();
+        let bound_conv_id = self
+            .board
+            .get_snapshot(&spec.board_id)
+            .and_then(|b| b.bound_conversation_id);
 
         for raw_ref in &spec.context_from {
             let trimmed = raw_ref.trim();
@@ -557,6 +689,36 @@ impl AppRuntime {
                 continue;
             }
             let Some(upstream) = self.board.resolve_node(&spec.board_id, trimmed) else {
+                // Fallback: allow referencing visible AGY native subagents by node_id, handle, or role_label.
+                if let Some(ref cid) = bound_conv_id {
+                    if let Ok(payload) = self.native.build_handoff_context(cid, trimmed) {
+                        if seen_upstream.insert(payload.node_id.clone()) {
+                            resolved_from_handles.push(payload.title.clone());
+                            upstream_blocks.push(payload.handoff_text);
+                            relay_edges.push((
+                                PeerEdge {
+                                    id: util::uuid_v7(),
+                                    from_node_id: payload.node_id.clone(),
+                                    from_handle: payload.title.clone(),
+                                    to_node_id: node_id.clone(),
+                                    to_handle: handle.clone(),
+                                    kind: "context_relay".to_string(),
+                                    active: false,
+                                    label: Some("context_from".to_string()),
+                                    timestamp: now,
+                                },
+                                BeamPulse {
+                                    id: util::uuid_v7(),
+                                    board_id: spec.board_id.clone(),
+                                    from_node_id: payload.node_id,
+                                    to_target: node_id.clone(),
+                                    kind: "context_relay".to_string(),
+                                    timestamp: now,
+                                },
+                            ));
+                        }
+                    }
+                }
                 continue;
             };
             if !seen_upstream.insert(upstream.node_id.clone()) {
@@ -672,6 +834,7 @@ impl AppRuntime {
             last_error: None,
             engine: NodeEngine::Pi,
             native_meta: None,
+            handoff_context: None,
         };
 
         let saved = self.board.add_node(&spec.board_id, node)?;
@@ -976,6 +1139,7 @@ impl AppRuntime {
             last_error: None,
             engine: NodeEngine::Pi,
             native_meta: None,
+            handoff_context: None,
         };
 
         let saved = self.board.add_node(&dest_board_id, summary)?;
@@ -994,6 +1158,167 @@ impl AppRuntime {
         self.publish_boards_updated(None, None);
 
         Ok((saved, detail, dest_board_id, dest_title))
+    }
+
+    /// Creates an idle, ready-to-chat Pi node seeded with structured handoff context (~8k chars)
+    /// extracted from a read-only AGY native subagent (spends zero tokens until first prompt).
+    pub async fn fork_native_to_pi(
+        &self,
+        conv_id: &str,
+        node_id: &str,
+        target_board_id: Option<&str>,
+        model: Option<&str>,
+        explicit_name: Option<&str>,
+    ) -> Result<(AgentNodeSummary, NodeDetailStream, String), String> {
+        let conv_owned = conv_id.to_string();
+        let nid_owned = node_id.to_string();
+        let native_mgr = Arc::clone(&self.native);
+        let payload = tokio::task::spawn_blocking(move || {
+            let _ = native_mgr.sync_conversation(&conv_owned, &conv_owned, None);
+            native_mgr.build_handoff_context(&conv_owned, &nid_owned)
+        })
+        .await
+        .map_err(|e| format!("Native handoff failed: {e}"))??;
+
+        let dest_board_id = target_board_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| self.board.find_board_by_conversation(conv_id).map(|b| b.board_id))
+            .or_else(|| self.get_active_board_hint())
+            .ok_or_else(|| "No target board found for native fork".to_string())?;
+        let dest_board = self
+            .board
+            .get_snapshot(&dest_board_id)
+            .ok_or_else(|| format!("Target board `{dest_board_id}` not found"))?;
+        let same_board = dest_board.bound_conversation_id.as_deref() == Some(conv_id.trim());
+
+        let resolved_model = self.catalog.resolve_model(model).await;
+        let desired_name = explicit_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&payload.handle_base);
+        let (handle, handle_locked) = self.board.allocate_handle(
+            &dest_board.board_id,
+            Some(desired_name),
+            resolved_model.model.as_deref(),
+        );
+        let cwd = if !payload.workspace_cwd.trim().is_empty() {
+            payload.workspace_cwd.clone()
+        } else {
+            dest_board.workspace_cwd.clone()
+        };
+        let now = util::now_ms();
+        let new_node_id = util::uuid_v7();
+        let summary = AgentNodeSummary {
+            node_id: new_node_id.clone(),
+            board_id: dest_board.board_id.clone(),
+            handle: handle.clone(),
+            handle_locked,
+            title: format!("{} (Pi)", payload.title),
+            task_brief: format!("Follow-up on native subagent: {}", payload.title),
+            parent: ParentKind::Direct,
+            depth: 0,
+            role: Some(AgentRole::Reviewer),
+            mode: ExecMode::Readonly,
+            brand: resolved_model.brand,
+            model: resolved_model.model,
+            thinking: resolved_model.default_thinking.or(Some(ThinkingEffort::High)),
+            cwd,
+            worktree: None,
+            session_id: util::uuid_v7(),
+            session_file: None,
+            status: NodeStatus::Idle,
+            docked_to_agy: false,
+            activity: LiveActivity::settled(
+                format!("Forked from {} · send a prompt to continue", payload.title),
+                now,
+            ),
+            conclusion_preview: Some(util::clean_markdown_snippet(&payload.handoff_text, 240)),
+            touched_files: Vec::new(),
+            diff_stat: None,
+            interventions: Vec::new(),
+            context_from: vec![payload.title.clone()],
+            started_at: None,
+            finished_at: None,
+            created_at: now,
+            updated_at: now,
+            token_total: 0,
+            context_pct: None,
+            decode_tps: None,
+            last_error: None,
+            engine: NodeEngine::Pi,
+            native_meta: None,
+            handoff_context: Some(payload.handoff_text.clone()),
+        };
+
+        let saved = self.board.add_node(&dest_board.board_id, summary)?;
+        let detail = NodeDetailStream {
+            node_id: new_node_id.clone(),
+            items: vec![crate::domain::TimelineItem {
+                id: format!("handoff-{new_node_id}"),
+                role: TimelineRole::System,
+                blocks: vec![TimelineBlock::SystemNotice {
+                    level: "info".to_string(),
+                    text: format!(
+                        "Handoff context staged from AGY native subagent `{}` (0 tokens spent). Choose a model and send your follow-up prompt below.\n\n{}",
+                        payload.title,
+                        util::truncate_chars(&payload.handoff_text, 1200)
+                    ),
+                }],
+                created_at: now,
+                updated_at: now,
+                streaming: false,
+                model: None,
+                error_message: None,
+                usage: None,
+            }],
+            queued_steer: Vec::new(),
+            queued_follow_up: Vec::new(),
+            revision: 1,
+        };
+        self.pool.register_node(saved.clone(), None).await;
+        self.event_hub.publish(BoardEvent::NodeUpsert {
+            board_id: dest_board.board_id.clone(),
+            node: saved.clone(),
+        });
+        if same_board {
+            let edge = PeerEdge {
+                id: util::uuid_v7(),
+                from_node_id: payload.node_id.clone(),
+                from_handle: payload.title.clone(),
+                to_node_id: new_node_id.clone(),
+                to_handle: handle,
+                kind: "context_relay".to_string(),
+                active: false,
+                label: Some("fork_native".to_string()),
+                timestamp: now,
+            };
+            if let Ok(saved_edge) = self.board.record_edge(&dest_board.board_id, edge) {
+                self.event_hub.publish(BoardEvent::PeerEdgeUpsert {
+                    board_id: dest_board.board_id.clone(),
+                    edge: saved_edge,
+                });
+            }
+        }
+        self.publish_boards_updated(None, None);
+        Ok((saved, detail, dest_board.board_id))
+    }
+
+    /// Consumes and clears a staged `handoff_context` from `node` before sending the first prompt.
+    pub async fn consume_handoff_context(&self, board_id: &str, node: &AgentNodeSummary, user_message: &str) -> String {
+        let Some(ref ctx) = node.handoff_context else {
+            return user_message.to_string();
+        };
+        if ctx.trim().is_empty() {
+            return user_message.to_string();
+        }
+        if let Ok(updated) = self.board.update_node(board_id, &node.node_id, |slot| {
+            slot.handoff_context = None;
+        }) {
+            self.pool.register_node(updated, None).await;
+        }
+        format!("{ctx}\n---\n\n{user_message}")
     }
 
     /// Pulls an external `.jsonl` session into `board_id` via `Fork` (default) or `Adopt`.
@@ -1099,6 +1424,7 @@ impl AppRuntime {
             last_error: None,
             engine: NodeEngine::Pi,
             native_meta: None,
+            handoff_context: None,
         };
 
         let saved = self.board.add_node(board_id, node)?;
@@ -1217,8 +1543,11 @@ impl PoolHooks for RuntimePoolHooks {
                 boards: {
                     let mut list = board.list_boards();
                     for entry in &mut list {
-                        let (native_nodes, _) = self.native.visible_nodes_for_board(&entry.board_id);
-                        native::merge_native_into_board_entry(entry, &native_nodes);
+                        if let Some(ref cid) = entry.bound_conversation_id {
+                            let (native_nodes, _) =
+                                self.native.visible_nodes_for_conversation(cid, &entry.board_id);
+                            native::merge_native_into_board_entry(entry, &native_nodes);
+                        }
                     }
                     list.sort_by(|a, b| {
                         b.updated_at

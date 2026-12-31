@@ -391,10 +391,13 @@ function splitSubtreeSlots(
   expanded: boolean,
 ): { visible: AgentNodeSummary[]; stacked: AgentNodeSummary[]; overflow: boolean } {
   const sorted = [...candidates].sort((a, b) => {
+    const aEng = isNativeNode(a) ? 1 : 0;
+    const bEng = isNativeNode(b) ? 1 : 0;
+    if (aEng !== bEng) return aEng - bEng;
     const aAct = isActiveStatus(a.status) ? 1 : 0;
     const bAct = isActiveStatus(b.status) ? 1 : 0;
     if (aAct !== bAct) return bAct - aAct;
-    if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+    if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
     return a.handle.localeCompare(b.handle);
   });
 

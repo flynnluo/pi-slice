@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  AntigravityHubIcon,
   BackIcon,
   ChevronIcon,
   CloseIcon,
@@ -35,6 +36,7 @@ export interface HistorySheetProps {
   onSearch: (query: string) => void;
   onSelectPreview: (filePath: string) => void;
   onPull: (filePath: string, mode: PullMode) => void;
+  onRestoreNative?: (conversationId: string, nodeId: string) => void;
   onJumpToNode?: (boardId: string, nodeId: string) => void;
   onDeleteSession?: (filePath: string) => Promise<void> | void;
   renderBrandIcon?: (brand: ProviderBrand, size?: number) => ComponentChildren;
@@ -287,11 +289,13 @@ export function HistorySheet({
   onSearch,
   onSelectPreview,
   onPull,
+  onRestoreNative,
   onJumpToNode,
   onDeleteSession,
   renderBrandIcon,
 }: HistorySheetProps) {
   const [query, setQuery] = useState("");
+  const [engineTab, setEngineTab] = useState<"all" | "pi" | "native">("all");
   const [workspaceOnly, setWorkspaceOnly] = useState(Boolean(workspaceCwd));
   const [issuesOnly, setIssuesOnly] = useState(false);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -314,9 +318,15 @@ export function HistorySheet({
   }, [open]);
 
   const scopeSessions = useMemo(() => {
-    if (!workspaceOnly || !workspaceCwd) return sessions;
-    return sessions.filter((s) => matchesWorkspace(s.cwd, workspaceCwd));
-  }, [sessions, workspaceOnly, workspaceCwd]);
+    const byEngine =
+      engineTab === "all"
+        ? sessions
+        : engineTab === "native"
+          ? sessions.filter((s) => s.engine === "agy_native")
+          : sessions.filter((s) => s.engine !== "agy_native");
+    if (!workspaceOnly || !workspaceCwd) return byEngine;
+    return byEngine.filter((s) => matchesWorkspace(s.cwd, workspaceCwd));
+  }, [sessions, engineTab, workspaceOnly, workspaceCwd]);
 
   const issueStats = useMemo(() => {
     let count = 0;
@@ -529,14 +539,20 @@ export function HistorySheet({
           const isSelected = selectedPath === session.filePath;
           const snippet = cleanMarkdownSnippet(session.preview);
           const isMounted = Boolean(session.boardId && session.nodeId);
+          const isNativeRow = session.engine === "agy_native";
+          const isArchivedNative = isNativeRow && Boolean(session.archived);
           const effectiveStatus = resolveEffectiveStatus(session);
           const isLiveRunning =
             session.liveStatus != null && isActiveStatus(session.liveStatus);
-          const metaParts: string[] = [shortModel(session.model)];
+          const metaParts: string[] = [isNativeRow ? (session.subagentType || "native") : shortModel(session.model)];
           metaParts.push(
             `${session.messageCount} ${session.messageCount === 1 ? "msg" : "msgs"}`,
           );
-          if (session.cwd) metaParts.push(compactCwd(session.cwd));
+          if (isNativeRow && session.conversationTitle) {
+            metaParts.push(session.conversationTitle);
+          } else if (session.cwd) {
+            metaParts.push(compactCwd(session.cwd));
+          }
 
           return (
             <div
@@ -553,14 +569,23 @@ export function HistorySheet({
               >
                 <div class="hs-session-top">
                   <div class="hs-session-brand">
-                    {renderBrandIcon && (
+                    {isNativeRow ? (
+                      <span class="hs-brand-icon">
+                        <AntigravityHubIcon size={15} />
+                      </span>
+                    ) : renderBrandIcon ? (
                       <span class="hs-brand-icon">
                         {renderBrandIcon(session.brand, 15)}
                       </span>
-                    )}
+                    ) : null}
                     <span class="hs-session-title">
                       {session.title || session.sessionId.slice(0, 8)}
                     </span>
+                    {isNativeRow ? (
+                      <span class="hs-native-tag">
+                        {isArchivedNative ? "Archived" : "Native"}
+                      </span>
+                    ) : null}
                     {effectiveStatus ? (
                       <StatusLed
                         status={effectiveStatus}
@@ -606,7 +631,7 @@ export function HistorySheet({
                 ) : null}
               </button>
 
-              {onDeleteSession ? (
+              {onDeleteSession && !isNativeRow ? (
                 <div
                   class={`hs-row-action-overlay${isConfirming ? " is-confirming" : ""}`}
                   onClick={(e) => e.stopPropagation()}
@@ -665,6 +690,7 @@ export function HistorySheet({
   const selectedIsMounted = Boolean(
     selectedMeta?.boardId && selectedMeta?.nodeId && onJumpToNode,
   );
+  const selectedIsNative = selectedMeta?.engine === "agy_native";
 
   const previewPane = (
     <div class="hs-preview-pane">
@@ -712,45 +738,74 @@ export function HistorySheet({
               </div>
             ) : (
               <div class="hs-preview-actions">
-                <button
-                  type="button"
-                  class="hs-preview-act-btn"
-                  title={
-                    selectedIsMounted
-                      ? `Resume on ${selectedMeta?.boardTitle || "board"}`
-                      : "Resume original session"
-                  }
-                  aria-label="Resume session"
-                  onClick={() => {
-                    if (selectedIsMounted) {
-                      onJumpToNode?.(selectedMeta!.boardId!, selectedMeta!.nodeId!);
-                    } else {
-                      onPull(selectedPath, "adopt");
-                    }
-                  }}
-                >
-                  <ResumeIcon size={15} />
-                </button>
-                <button
-                  type="button"
-                  class="hs-preview-act-btn"
-                  title="Fork into a new copy"
-                  aria-label="Fork session"
-                  onClick={() => onPull(selectedPath, "fork")}
-                >
-                  <ForkIcon size={15} />
-                </button>
-                {onDeleteSession ? (
-                  <button
-                    type="button"
-                    class="hs-preview-act-btn is-del"
-                    title="Delete session"
-                    aria-label="Delete session"
-                    onClick={() => setConfirmDeletePath(selectedPath)}
-                  >
-                    <TrashIcon size={15} />
-                  </button>
-                ) : null}
+                {selectedIsNative ? (
+                  <>
+                    {selectedMeta?.archived && onRestoreNative && selectedMeta.conversationId && selectedMeta.nodeId ? (
+                      <button
+                        type="button"
+                        class="hs-preview-act-btn"
+                        title="Restore to board"
+                        aria-label="Restore native subagent"
+                        onClick={() =>
+                          onRestoreNative(selectedMeta.conversationId!, selectedMeta.nodeId!)
+                        }
+                      >
+                        <ResumeIcon size={15} />
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      class="hs-preview-act-btn"
+                      title="Fork conclusion to a Pi node"
+                      aria-label="Fork native to Pi"
+                      onClick={() => onPull(selectedPath, "fork")}
+                    >
+                      <ForkIcon size={15} />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      class="hs-preview-act-btn"
+                      title={
+                        selectedIsMounted
+                          ? `Resume on ${selectedMeta?.boardTitle || "board"}`
+                          : "Resume original session"
+                      }
+                      aria-label="Resume session"
+                      onClick={() => {
+                        if (selectedIsMounted) {
+                          onJumpToNode?.(selectedMeta!.boardId!, selectedMeta!.nodeId!);
+                        } else {
+                          onPull(selectedPath, "adopt");
+                        }
+                      }}
+                    >
+                      <ResumeIcon size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      class="hs-preview-act-btn"
+                      title="Fork into a new copy"
+                      aria-label="Fork session"
+                      onClick={() => onPull(selectedPath, "fork")}
+                    >
+                      <ForkIcon size={15} />
+                    </button>
+                    {onDeleteSession ? (
+                      <button
+                        type="button"
+                        class="hs-preview-act-btn is-del"
+                        title="Delete session"
+                        aria-label="Delete session"
+                        onClick={() => setConfirmDeletePath(selectedPath)}
+                      >
+                        <TrashIcon size={15} />
+                      </button>
+                    ) : null}
+                  </>
+                )}
               </div>
             )
           ) : null}
@@ -763,11 +818,19 @@ export function HistorySheet({
         <>
           <div class="hs-preview-header">
             <div class="hs-preview-title">
-              {renderBrandIcon && renderBrandIcon(preview.meta.brand, 15)}
+              {preview.meta.engine === "agy_native" ? (
+                <AntigravityHubIcon size={15} />
+              ) : (
+                renderBrandIcon && renderBrandIcon(preview.meta.brand, 15)
+              )}
               <span>{preview.meta.title || preview.meta.sessionId}</span>
             </div>
             <div class="hs-preview-sub">
-              <span>{shortModel(preview.meta.model)}</span>
+              <span>
+                {preview.meta.engine === "agy_native"
+                  ? preview.meta.subagentType || "AGY Native"
+                  : shortModel(preview.meta.model)}
+              </span>
               <span>·</span>
               <span>
                 {preview.meta.messageCount}{" "}
@@ -781,7 +844,11 @@ export function HistorySheet({
               ) : (
                 <>
                   <span>·</span>
-                  <span>Board only</span>
+                  <span>
+                    {preview.meta.engine === "agy_native"
+                      ? preview.meta.conversationTitle || "AGY Native"
+                      : "Board only"}
+                  </span>
                 </>
               )}
             </div>
@@ -879,6 +946,21 @@ export function HistorySheet({
 
             <div class="hs-toolbar-row2">
               <div class="hs-toolbar-filters">
+                <div class="hs-filter-tabs" role="tablist" aria-label="Session engine filter">
+                  {(["all", "pi", "native"] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      role="tab"
+                      aria-selected={engineTab === tab}
+                      class={`hs-filter-tab${engineTab === tab ? " is-active" : ""}`}
+                      onClick={() => setEngineTab(tab)}
+                    >
+                      {tab === "all" ? "All" : tab === "pi" ? "Pi" : "Native"}
+                    </button>
+                  ))}
+                </div>
+
                 <div class="hs-filter-tabs" role="tablist" aria-label="Workspace filter">
                   <button
                     type="button"

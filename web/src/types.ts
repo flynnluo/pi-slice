@@ -133,6 +133,7 @@ export interface AgentNodeSummary {
   lastError: string | null;
   engine?: NodeEngine;
   nativeMeta?: NativeNodeMeta | null;
+  handoffContext?: string | null;
 }
 
 export interface PeerEdge {
@@ -168,6 +169,9 @@ export interface BoardSnapshot {
   updatedAt: number;
   revision: number;
   hiddenNativeCount?: number;
+  boundConversationId?: string | null;
+  boundConversationTitle?: string | null;
+  boundConversationStale?: boolean;
 }
 
 export interface BoardNodePreview {
@@ -200,6 +204,41 @@ export interface BoardListEntry {
   runningCount: number;
   updatedAt: number;
   nodes?: BoardNodePreview[];
+  boundConversationId?: string | null;
+  boundConversationTitle?: string | null;
+  boundConversationStale?: boolean;
+}
+
+export interface AgyConversationSummary {
+  conversationId: string;
+  title: string;
+  workspaceCwd: string;
+  runState?: string | null;
+  updatedAt: number;
+  pinned?: boolean;
+  nativeSubagentCount: number;
+  activeNativeCount: number;
+  boundBoardId?: string | null;
+  boundBoardTitle?: string | null;
+  source: "conversation_service" | "live_cache" | "hint" | "brain" | (string & {});
+}
+
+export interface OrphanWorktreeInfo {
+  path: string;
+  branch?: string | null;
+  boardHint: string;
+  updatedAt: number;
+}
+
+export interface TurnTelemetry {
+  turnIndex: number;
+  model?: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  timestamp: number;
 }
 
 export interface ModelCatalogEntry {
@@ -237,6 +276,11 @@ export interface HistorySessionMeta {
   boardId?: string | null;
   boardTitle?: string | null;
   nodeId?: string | null;
+  engine?: NodeEngine | null;
+  archived?: boolean | null;
+  subagentType?: string | null;
+  conversationId?: string | null;
+  conversationTitle?: string | null;
 }
 
 export interface PiSlashCommandEntry {
@@ -275,6 +319,8 @@ export interface SessionStatsInfo {
   worktreePath?: string | null;
   diffStat?: string | null;
   touchedFiles: string[];
+  cacheHitRate?: number | null;
+  turns?: TurnTelemetry[];
 }
 
 // ============================================================================
@@ -461,6 +507,10 @@ export type BoardEvent =
       activeBoardTitle?: string | null;
     }
   | {
+      type: "agy_conversations_updated";
+      conversations: AgyConversationSummary[];
+    }
+  | {
       type: "focus_node";
       boardId: string;
       nodeId?: string | null;
@@ -513,6 +563,7 @@ export interface UiBootstrapResponse {
   eventCursor: number;
   focusNodeId?: string;
   serverVersion: string;
+  agyConversations?: AgyConversationSummary[];
 }
 
 export interface UiEventsRequest {
@@ -631,8 +682,73 @@ export type UiDispatchRequest =
       nodeId: string;
     }
   | {
+      action: "archive_native";
+      boardId?: string;
+      nodeId: string;
+    }
+  | {
       action: "restore_native";
       boardId?: string;
+      nodeId?: string;
+      conversationId?: string;
+    }
+  | {
+      action: "list_agy_conversations";
+    }
+  | {
+      action: "bind_board";
+      boardId: string;
+      conversationId: string;
+      title?: string;
+      workspaceCwd?: string;
+    }
+  | {
+      action: "unbind_board";
+      boardId: string;
+    }
+  | {
+      action: "sync_boards";
+    }
+  | {
+      action: "fork_native_to_pi";
+      boardId?: string;
+      conversationId?: string;
+      nodeId: string;
+      targetBoardId?: string;
+      model?: string;
+      name?: string;
+    }
+  | {
+      action: "fanout";
+      boardId?: string;
+      workspaceCwd?: string;
+      prompt: string;
+      models: string[];
+      role?: AgentRole;
+      mode?: ExecMode;
+      thinking?: ThinkingEffort;
+      isolated?: boolean;
+    }
+  | {
+      action: "retry_with_model";
+      boardId?: string;
+      nodeId: string;
+      model: string;
+      thinking?: ThinkingEffort;
+    }
+  | {
+      action: "apply_worktree";
+      boardId?: string;
+      nodeId: string;
+      mode: "apply" | "commit_merge";
+      cleanup?: boolean;
+    }
+  | {
+      action: "list_orphan_worktrees";
+    }
+  | {
+      action: "prune_orphan_worktrees";
+      paths?: string[];
     }
   | {
       action: "list_history";
@@ -823,4 +939,7 @@ export interface UiDispatchResponse {
   authProviders?: AuthProviderInfo[];
   authState?: AuthLoginState;
   eventCursor?: number;
+  nodes?: AgentNodeSummary[];
+  agyConversations?: AgyConversationSummary[];
+  orphanWorktrees?: OrphanWorktreeInfo[];
 }

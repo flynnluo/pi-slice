@@ -16,8 +16,9 @@ check:
 	  const cargo = (fs.readFileSync("Cargo.toml", "utf8").match(/^version\s*=\s*"([^"]+)"/m) || [])[1]; \
 	  const plugin = JSON.parse(fs.readFileSync("plugin/plugin.json", "utf8")).version; \
 	  const web = JSON.parse(fs.readFileSync("web/package.json", "utf8")).version; \
-	  if (!cargo || cargo !== plugin || cargo !== web) { \
-	    console.error("Version mismatch:", { cargo, plugin, web }); \
+	  const root = JSON.parse(fs.readFileSync("package.json", "utf8")).version; \
+	  if (!cargo || cargo !== plugin || cargo !== web || cargo !== root) { \
+	    console.error("Version mismatch:", { cargo, plugin, web, root }); \
 	    process.exit(1); \
 	  } \
 	  console.log("Version sync OK:", cargo); \
@@ -46,7 +47,7 @@ install: build
 	@cp plugin/skills/pi/SKILL.md "$(AGY_PLUGIN_DIR)/skills/pi/SKILL.md"
 	@echo "Installed pi-slice to $(AGY_PLUGIN_DIR)"
 	@if [ -n "$$ANTIGRAVITY_LS_ADDRESS" ] && [ -n "$$ANTIGRAVITY_CSRF_TOKEN" ]; then \
-	  curl -sf -H "Content-Type: application/json" \
+	  curl -4 -sf -H "Content-Type: application/json" \
 	    -H "x-codeium-csrf-token: $$ANTIGRAVITY_CSRF_TOKEN" \
 	    -d '{"serverName":"pi-slice_app"}' \
 	    "http://$$ANTIGRAVITY_LS_ADDRESS/exa.language_server_pb.LanguageServerService/RefreshMcpServers" >/dev/null && \

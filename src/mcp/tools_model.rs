@@ -43,6 +43,10 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "description": "Antigravity Conversation ID from <user_information>."
                     },
+                    "conversation_title": {
+                        "type": "string",
+                        "description": "Optional Antigravity conversation title for display and board naming."
+                    },
                     "workspace_cwd": {
                         "type": "string",
                         "description": "Absolute path to the active workspace directory."
@@ -71,6 +75,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "conversation_id": {
                         "type": "string",
                         "description": "Antigravity Conversation ID from <user_information>."
+                    },
+                    "conversation_title": {
+                        "type": "string",
+                        "description": "Optional Antigravity conversation title for display and board naming."
                     },
                     "workspace_cwd": {
                         "type": "string",
@@ -219,6 +227,8 @@ pub async fn dispatch(
 struct PiOpenArgs {
     #[serde(default, alias = "conversationId")]
     conversation_id: Option<String>,
+    #[serde(default, alias = "conversationTitle")]
+    conversation_title: Option<String>,
     #[serde(default, alias = "workspaceCwd")]
     workspace_cwd: Option<String>,
     #[serde(default, alias = "focusHandle")]
@@ -242,7 +252,19 @@ async fn handle_pi_open(runtime: &Arc<AppRuntime>, args: Value) -> ToolResult {
         .filter(|s| !s.is_empty())
     {
         Some(conv_id) => match runtime.open_or_claim_board(conv_id, &cwd).await {
-            Ok(b) => b,
+            Ok(b) => {
+                if let Some(title) = req
+                    .conversation_title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if runtime.board.update_bound_conversation_title(&b.board_id, title) {
+                        runtime.publish_boards_updated(None, None);
+                    }
+                }
+                runtime.board.get_snapshot(&b.board_id).unwrap_or(b)
+            }
             Err(e) => return ToolResult::error(e),
         },
         None => {
@@ -300,6 +322,17 @@ async fn handle_pi_open(runtime: &Arc<AppRuntime>, args: Value) -> ToolResult {
         focus_handle: focus_handle.clone(),
     };
 
+    if let Some(ref conv_id) = board.bound_conversation_id {
+        let cid = conv_id.clone();
+        let bid = board.board_id.clone();
+        let cwd_sync = board.workspace_cwd.clone();
+        let native_mgr = Arc::clone(&runtime.native);
+        let _ = tokio::task::spawn_blocking(move || {
+            native_mgr.sync_conversation(&cid, &bid, Some(&cwd_sync))
+        })
+        .await;
+    }
+
     let running = board.nodes.iter().filter(|n| n.status.is_active()).count();
     let msg = if let Some(ref fh) = focus_handle {
         format!(
@@ -326,6 +359,8 @@ async fn handle_pi_open(runtime: &Arc<AppRuntime>, args: Value) -> ToolResult {
 struct PiSubagentArgs {
     #[serde(default, alias = "conversationId")]
     conversation_id: Option<String>,
+    #[serde(default, alias = "conversationTitle")]
+    conversation_title: Option<String>,
     #[serde(default, alias = "workspaceCwd")]
     workspace_cwd: Option<String>,
     tasks: Vec<SpawnTaskInput>,
@@ -373,7 +408,19 @@ async fn handle_pi_subagent(
         .filter(|s| !s.is_empty())
     {
         Some(cid) => match runtime.open_or_claim_board(cid, &workspace_cwd).await {
-            Ok(b) => b,
+            Ok(b) => {
+                if let Some(title) = req
+                    .conversation_title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if runtime.board.update_bound_conversation_title(&b.board_id, title) {
+                        runtime.publish_boards_updated(None, None);
+                    }
+                }
+                runtime.board.get_snapshot(&b.board_id).unwrap_or(b)
+            }
             Err(e) => return ToolResult::error(e),
         },
         None => match runtime.resolve_or_create_ui_board(None, Some(&workspace_cwd)) {
@@ -560,7 +607,14 @@ async fn handle_pi_interact(
                 None => return ToolResult::error("action='send' requires a non-empty `message`"),
             };
             runtime.snapshot_git_before_turn(&node).await;
-            if let Err(e) = runtime.pool.send_prompt(&node.node_id, msg, Vec::new()).await {
+            let effective_msg = runtime
+                .consume_handoff_context(&board.board_id, &node, msg)
+                .await;
+            if let Err(e) = runtime
+                .pool
+                .send_prompt(&node.node_id, &effective_msg, Vec::new())
+                .await
+            {
                 return ToolResult::error(e);
             }
             runtime.publish_boards_updated(None, None);
@@ -888,7 +942,7 @@ async fn handle_pi_query(runtime: &Arc<AppRuntime>, args: Value) -> ToolResult {
     match req.query.trim().to_ascii_lowercase().as_str() {
         "board" => {
             let board = match runtime.resolve_existing_board(req.conversation_id.as_deref()) {
-                Ok(b) => b,
+                Ok(b) => runtime.get_ui_board_snapshot(&b.board_id).unwrap_or(b),
                 Err(e) => return ToolResult::error(e),
             };
             let text = format::format_board_summary(&board);

@@ -358,6 +358,11 @@ fn scan_session_meta(path: &Path) -> Option<HistorySessionMeta> {
         board_id: None,
         board_title: None,
         node_id: None,
+        engine: None,
+        archived: None,
+        subagent_type: None,
+        conversation_id: None,
+        conversation_title: None,
     })
 }
 
@@ -732,6 +737,11 @@ pub fn load_session_timeline(file_path: &Path, max_items: usize) -> Result<Histo
         board_id: None,
         board_title: None,
         node_id: None,
+        engine: None,
+        archived: None,
+        subagent_type: None,
+        conversation_id: None,
+        conversation_title: None,
     };
 
     Ok(HistoryPreview {

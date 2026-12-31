@@ -4,12 +4,14 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { formatContextPct, shortModelName } from "../bridge";
 import {
   AntigravityHubIcon,
+  ArchiveIcon,
   BeamToAgyIcon,
   BrandIcon,
   CheckIcon,
   CloseIcon,
   ForkIcon,
   PlusIcon,
+  RetryIcon,
   StatusLed,
   StopIcon,
   TrashIcon,
@@ -26,7 +28,7 @@ import {
   recentlyBeamedIds,
   showToast,
 } from "../store/board";
-import type { AgentNodeSummary, BoardListEntry } from "../types";
+import type { AgentNodeSummary, BoardListEntry, ModelCatalogEntry } from "../types";
 import { sanitizeXmlToolCalls } from "./xmlToolSanitizer";
 
 const STAGGER_MS = [0, 32, 56, 74, 88];
@@ -36,12 +38,15 @@ export interface SubagentCardProps {
   arrivalIndex?: number;
   canDockToAgy?: boolean;
   boards?: BoardListEntry[];
+  models?: ModelCatalogEntry[];
   currentBoardId?: string;
   onSelect: (nodeId: string) => void;
   onBeamToAgy: (nodeId: string) => void;
   onAbort: (nodeId: string) => void;
   onDelete: (nodeId: string) => void;
   onForkNode?: (nodeId: string, targetBoardId?: string) => void;
+  onForkNativeToPi?: (nodeId: string) => void;
+  onRetryWithModel?: (nodeId: string, model: string) => void;
   onOpenFile: (filePath: string, cwd?: string) => void;
 }
 
@@ -139,20 +144,25 @@ export function SubagentCard({
   arrivalIndex = 0,
   canDockToAgy = true,
   boards = [],
+  models = [],
   currentBoardId = "",
   onSelect,
   onBeamToAgy,
   onAbort,
   onDelete,
   onForkNode,
+  onForkNativeToPi,
+  onRetryWithModel,
   onOpenFile,
 }: SubagentCardProps): JSX.Element | null {
   const node = nodeSignal.value;
   const [forkOpen, setForkOpen] = useState(false);
+  const [retryOpen, setRetryOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [justSettled, setJustSettled] = useState(false);
   const prevStatusRef = useRef<AgentNodeSummary["status"] | null>(null);
   const forkRef = useRef<HTMLDivElement>(null);
+  const retryRef = useRef<HTMLDivElement>(null);
   const deleteRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -167,15 +177,30 @@ export function SubagentCard({
   }, [node?.status]);
 
   useEffect(() => {
-    if (!forkOpen) return;
+    if (!forkOpen && !retryOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (forkRef.current && !forkRef.current.contains(e.target as Node)) {
+      if (forkOpen && forkRef.current && !forkRef.current.contains(e.target as Node)) {
         setForkOpen(false);
+      }
+      if (retryOpen && retryRef.current && !retryRef.current.contains(e.target as Node)) {
+        setRetryOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setForkOpen(false);
+        setRetryOpen(false);
       }
     };
     document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [forkOpen]);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [forkOpen, retryOpen]);
 
   useEffect(() => {
     if (!confirmDelete) return;
@@ -235,7 +260,7 @@ export function SubagentCard({
   const modelText = node.model
     ? shortModelName(node.model)
     : isNative
-      ? "AGY Native"
+      ? (nativeMeta?.subagentType || "subagent")
       : shortModelName(node.model);
   const thinkingText =
     node.thinking && node.thinking !== "off" ? node.thinking : null;
@@ -274,7 +299,7 @@ export function SubagentCard({
 
   return (
     <article
-      class={`subagent-card${isNative ? " is-native" : ""}${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isTooling ? " is-tooling" : ""}${justSettled ? " is-just-settled" : ""}${arrivalOrigin === "agy" ? " is-arrive-agy" : arrivalOrigin === "direct" ? " is-arrive-direct" : ""}${isBeamSweeping ? " is-beam-sweeping" : ""}${isHighlighted ? " is-highlighted" : ""}${forkOpen || confirmDelete ? " has-menu-open" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
+      class={`subagent-card${isNative ? " is-native" : ""}${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isTooling ? " is-tooling" : ""}${justSettled ? " is-just-settled" : ""}${arrivalOrigin === "agy" ? " is-arrive-agy" : arrivalOrigin === "direct" ? " is-arrive-direct" : ""}${isBeamSweeping ? " is-beam-sweeping" : ""}${isHighlighted ? " is-highlighted" : ""}${forkOpen || retryOpen || confirmDelete ? " has-menu-open" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
       style={
         {
           "--card-brand": brandColor,
@@ -314,15 +339,18 @@ export function SubagentCard({
 
           {isNative ? (
             <span class="card-pill card-pill-role is-native">Native</span>
-          ) : node.role ? (
-            <span class={`card-pill card-pill-role is-${node.role}`}>
-              {node.role === "worker" ? "Worker" : "Reviewer"}
-            </span>
-          ) : null}
-
-          <span class={`card-pill card-pill-mode is-${node.mode}`}>
-            {node.mode === "readonly" ? "Read Only" : "Write"}
-          </span>
+          ) : (
+            <>
+              {node.role ? (
+                <span class={`card-pill card-pill-role is-${node.role}`}>
+                  {node.role === "worker" ? "Worker" : "Reviewer"}
+                </span>
+              ) : null}
+              <span class={`card-pill card-pill-mode is-${node.mode}`}>
+                {node.mode === "readonly" ? "Read Only" : "Write"}
+              </span>
+            </>
+          )}
         </div>
 
         <div
@@ -335,21 +363,37 @@ export function SubagentCard({
           </span>
 
           <div
-            class={`card-actions${!isNative && active ? " is-active-only" : ""}${!isNative && justBeamed ? " is-beamed-pin" : ""}${forkOpen ? " is-menu-open" : ""}${confirmDelete ? " is-confirming" : ""}`}
+            class={`card-actions${!isNative && active ? " is-active-only" : ""}${!isNative && justBeamed ? " is-beamed-pin" : ""}${forkOpen || retryOpen ? " is-menu-open" : ""}${confirmDelete ? " is-confirming" : ""}`}
           >
             {isNative ? (
-              <button
-                type="button"
-                class="card-action-btn card-delete-btn"
-                title="Hide native subagent (local only)"
-                aria-label={`Hide ${displayName} (local only)`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDelete(node.nodeId);
-                }}
-              >
-                <CloseIcon size={15} />
-              </button>
+              <>
+                {onForkNativeToPi ? (
+                  <button
+                    type="button"
+                    class="card-action-btn"
+                    title="Fork conclusion to a ready Pi node"
+                    aria-label={`Fork ${displayName} to Pi`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onForkNativeToPi(node.nodeId);
+                    }}
+                  >
+                    <ForkIcon size={14} />
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  class="card-action-btn card-delete-btn"
+                  title="Archive to History → Native"
+                  aria-label={`Archive ${displayName}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDelete(node.nodeId);
+                  }}
+                >
+                  <ArchiveIcon size={14} />
+                </button>
+              </>
             ) : (
               <>
             {canDockToAgy ? (
@@ -388,6 +432,42 @@ export function SubagentCard({
               >
                 <StopIcon size={14} />
               </button>
+            ) : null}
+
+            {(node.status === "error" || node.status === "aborted") &&
+            onRetryWithModel &&
+            models.length > 0 ? (
+              <div class="move-pop-wrap" ref={retryRef} onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  class="card-action-btn"
+                  title="Retry with another model"
+                  aria-label={`Retry @${node.handle} with model`}
+                  aria-haspopup="menu"
+                  aria-expanded={retryOpen}
+                  onClick={() => setRetryOpen((prev) => !prev)}
+                >
+                  <RetryIcon size={14} />
+                </button>
+                {retryOpen ? (
+                  <div class="move-popover" role="menu">
+                    {models.slice(0, 12).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        class="move-pop-item"
+                        onClick={() => {
+                          setRetryOpen(false);
+                          onRetryWithModel(node.nodeId, m.id);
+                        }}
+                      >
+                        <BrandIcon brand={m.brand} size={13} />
+                        <span>{shortModelName(m.id)}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             ) : null}
 
             {onForkNode ? (() => {

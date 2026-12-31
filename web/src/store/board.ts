@@ -7,10 +7,12 @@ import {
 import { callUiBootstrap, callUiEvents } from "../bridge";
 import type {
   AgentNodeSummary,
+  AgyConversationSummary,
   AuthLoginState,
   BeamPulse,
   BoardEvent,
   BoardListEntry,
+  BoardNodePreview,
   BoardSnapshot,
   ModelCatalogEntry,
   NodeStatus,
@@ -36,6 +38,9 @@ export interface BoardMeta {
   createdAt: number;
   updatedAt: number;
   revision: number;
+  boundConversationId: string | null;
+  boundConversationTitle: string | null;
+  boundConversationStale: boolean;
 }
 
 export type ConnectionState =
@@ -66,6 +71,7 @@ const DEFAULT_WAIT_MS = 25_000;
 
 export const boardMeta = signal<BoardMeta | null>(null);
 export const boardsList = signal<BoardListEntry[]>([]);
+export const agyConversations = signal<AgyConversationSummary[]>([]);
 export const nodeOrder = signal<string[]>([]);
 export const peerEdges = signal<PeerEdge[]>([]);
 export const beamPulses = signal<BeamPulse[]>([]);
@@ -654,6 +660,9 @@ export function applyBoardSnapshot(
       createdAt: snapshot.createdAt,
       updatedAt: snapshot.updatedAt,
       revision: snapshot.revision,
+      boundConversationId: snapshot.boundConversationId ?? null,
+      boundConversationTitle: snapshot.boundConversationTitle ?? null,
+      boundConversationStale: Boolean(snapshot.boundConversationStale),
     };
 
     const incomingIds = new Set<string>();
@@ -712,6 +721,9 @@ export function hydrateBootstrap(res: UiBootstrapResponse): void {
   batch(() => {
     applyBoardSnapshot(res.board, true);
     boardsList.value = res.boards;
+    if (Array.isArray(res.agyConversations)) {
+      agyConversations.value = res.agyConversations;
+    }
 
     if (res.models.length > 0 || modelsCatalog.peek().length === 0) {
       modelsCatalog.value = res.models;
@@ -791,6 +803,26 @@ function applySingleBoardEvent(event: BoardEvent): void {
       batch(() => {
         applyBoardSnapshot(event.snapshot, true);
         const list = boardsList.peek();
+        const previews: BoardNodePreview[] = event.snapshot.nodes.map((n) => ({
+          nodeId: n.nodeId,
+          handle: n.handle,
+          parent: n.parent,
+          brand: n.brand,
+          model: n.model,
+          thinking: n.thinking,
+          mode: n.mode,
+          status: n.status,
+          activityKind: n.activity.kind,
+          activitySummary: n.activity.summary.slice(0, 80),
+          startedAt: n.startedAt,
+          finishedAt: n.finishedAt ?? null,
+          contextPct: n.contextPct,
+          decodeTps: n.decodeTps,
+          updatedAt: n.updatedAt,
+          engine: n.engine ?? "pi",
+          subagentType: n.nativeMeta?.subagentType ?? null,
+          displayName: n.nativeMeta?.roleLabel ?? (n.engine === "agy_native" ? n.title : null),
+        }));
         const nextEntry: BoardListEntry = {
           boardId: event.snapshot.boardId,
           workspaceCwd: event.snapshot.workspaceCwd,
@@ -801,6 +833,10 @@ function applySingleBoardEvent(event: BoardEvent): void {
             isActiveStatus(n.status),
           ).length,
           updatedAt: event.snapshot.updatedAt,
+          nodes: previews,
+          boundConversationId: event.snapshot.boundConversationId ?? null,
+          boundConversationTitle: event.snapshot.boundConversationTitle ?? null,
+          boundConversationStale: Boolean(event.snapshot.boundConversationStale),
         };
         const filtered = list.filter(
           (b) =>
@@ -808,6 +844,10 @@ function applySingleBoardEvent(event: BoardEvent): void {
         );
         boardsList.value = [nextEntry, ...filtered];
       });
+      return;
+    }
+    case "agy_conversations_updated": {
+      agyConversations.value = event.conversations;
       return;
     }
     case "peer_edge_upsert": {
@@ -838,6 +878,26 @@ function applySingleBoardEvent(event: BoardEvent): void {
     }
     case "boards_updated": {
       boardsList.value = event.boards;
+      if (currentBoardId) {
+        const curMeta = boardMeta.peek();
+        const curEntry = event.boards.find((b) => b.boardId === currentBoardId);
+        if (curMeta && curEntry) {
+          const nextStale = Boolean(curEntry.boundConversationStale);
+          const nextBoundTitle = curEntry.boundConversationTitle ?? null;
+          if (
+            curMeta.boundConversationStale !== nextStale ||
+            curMeta.boundConversationTitle !== nextBoundTitle ||
+            curMeta.title !== curEntry.title
+          ) {
+            boardMeta.value = {
+              ...curMeta,
+              title: curEntry.title,
+              boundConversationTitle: nextBoundTitle,
+              boundConversationStale: nextStale,
+            };
+          }
+        }
+      }
       if (event.activeBoardId && event.activeBoardId !== currentBoardId) {
         const label = event.activeBoardTitle || event.activeBoardId;
         const hasLocalRunning = peekAllNodes().some((n) =>

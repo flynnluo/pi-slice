@@ -2409,7 +2409,7 @@
 
 .hs-body.is-wide {
   display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
+  grid-template-columns: 382px minmax(0, 1fr);
 }
 
 .hs-list {
@@ -2569,6 +2569,8 @@
   font-size: 13px;
   font-weight: 600;
   line-height: 1;
+  min-width: 0;
+  flex: 1 1 auto;
   text-box-trim: trim-both;
   text-box-edge: cap alphabetic;
   padding-block: 3px;
@@ -2588,13 +2590,13 @@
 }
 
 .hs-board-tag {
-  flex-shrink: 0;
-  max-width: 104px;
-  padding: 1.5px 6px;
+  flex-shrink: 1;
+  max-width: 80px;
+  padding: 1px 5px;
   border-radius: 4px;
   background: var(--bg-tertiary);
   color: var(--text-tertiary);
-  font-size: var(--fs-xs);
+  font-size: 10px;
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3044,5 +3046,264 @@
 }
 
 .dv-native-footer-source.is-degraded {
+  color: var(--text-tertiary);
+}
+
+/* ============================================================================
+ * v0.4.0-rc1: Detail Search, Multi-file Collapsible Diff, Worktree Bar & Telemetry
+ * ============================================================================ */
+
+.dv-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+  color: var(--text-tertiary);
+}
+
+.dv-search-input {
+  flex: 1 1 auto;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  outline: none;
+}
+
+.dv-search-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  padding: 0 2px;
+}
+
+.dv-search-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dv-search-nav-btn:hover:not(:disabled) {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.dv-search-nav-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.dv-search-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.dv-search-close:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.is-search-match {
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent-solid) 65%, transparent);
+  padding-left: 8px;
+  border-radius: 6px;
+}
+
+.is-search-current {
+  box-shadow: inset 3px 0 0 var(--accent-solid);
+  background: color-mix(in srgb, var(--accent-solid) 8%, transparent);
+  padding-left: 8px;
+  border-radius: 6px;
+}
+
+.hs-native-tag {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-secondary);
+  background: color-mix(in srgb, var(--bg-tertiary) 80%, transparent);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.diff-multi-root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.diff-wt-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+}
+
+.diff-wt-branch {
+  font-family: var(--font-code);
+  font-size: 11px;
+  color: var(--text-secondary);
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-wt-clean {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.diff-wt-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.diff-wt-btn.is-primary {
+  border-color: color-mix(in srgb, var(--accent-solid) 65%, transparent);
+  background: color-mix(in srgb, var(--accent-solid) 18%, transparent);
+}
+
+.diff-wt-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.diff-file-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.diff-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.diff-file-chip.is-open {
+  border-color: var(--border-primary);
+  color: var(--text-primary);
+}
+
+.diff-file-chip-name {
+  font-family: var(--font-code);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-file-section {
+  border: 1px solid var(--border-secondary);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.diff-file-section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  background: var(--bg-secondary);
+  cursor: pointer;
+  font-size: 11px;
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.diff-file-section.is-collapsed .diff-file-section-head {
+  border-bottom: 0;
+}
+
+.diff-file-section .diff-header {
+  display: none;
+}
+
+.diff-file-section-path {
+  flex: 1 1 auto;
+  font-family: var(--font-code);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-file-open-btn {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-secondary);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.diff-file-open-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-primary);
+}
+
+.cli-stats-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border-secondary);
+  font-family: var(--font-code);
+  font-size: 10.5px;
+}
+
+.cli-stats-turns-head,
+.cli-stats-turns-row {
+  display: grid;
+  grid-template-columns: 42px 1fr 1fr 1fr;
+  gap: 6px;
+}
+
+.cli-stats-turns-head {
   color: var(--text-tertiary);
 }

@@ -2315,6 +2315,7 @@ mod tests {
             last_error: None,
             engine: crate::domain::NodeEngine::Pi,
             native_meta: None,
+            handoff_context: None,
         }
     }
 

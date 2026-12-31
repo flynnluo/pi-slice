@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type {
   AgentNodeSummary,
   BoardListEntry,
+  ModelCatalogEntry,
   NodeDetailStream,
   NodeStatus,
   ProviderBrand,
@@ -12,15 +13,20 @@ import type {
 } from "../types";
 import {
   AntigravityHubIcon,
+  ArchiveIcon,
   ArrowDownIcon,
   BackIcon,
   BeamToAgyIcon,
+  BrandIcon,
   CheckIcon,
   ChevronIcon,
   CloseIcon,
   CopyIcon,
+  ExportIcon,
   ForkIcon,
   PlusIcon,
+  RetryIcon,
+  SearchIcon,
   StatusLed,
   ToolGlyph,
   TrashIcon,
@@ -51,7 +57,10 @@ export interface DetailViewProps {
   onDelete: (nodeId: string) => void;
   onRename: (nodeId: string, newHandle: string) => void;
   onRetry?: (nodeId: string, promptText: string) => void;
+  onRetryWithModel?: (nodeId: string, model: string) => void;
   onForkNode?: (nodeId: string, targetBoardId?: string) => void;
+  onForkNativeToPi?: (nodeId: string) => void;
+  models?: ModelCatalogEntry[];
   boards?: BoardListEntry[];
   currentBoardId?: string;
   onOpenFile: (fileRef: string) => void;
@@ -121,8 +130,29 @@ function displayNodeName(node: AgentNodeSummary): string {
   return `@${node.handle}`;
 }
 
-function summarizeToolArgs(toolName: string, args: unknown, filePath?: string | null): string {
-  if (filePath) return filePath;
+function shortenPathForWorkspace(textOrPath: string, workspaceCwd?: string): string {
+  if (!textOrPath || !workspaceCwd) return textOrPath;
+  const normWs = workspaceCwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!normWs || normWs === "/") return textOrPath;
+  const normVal = textOrPath.replace(/\\/g, "/");
+  if (normVal === normWs) {
+    const base = normWs.split("/").pop();
+    return base || textOrPath;
+  }
+  const prefix = `${normWs}/`;
+  if (normVal.startsWith(prefix)) {
+    return normVal.slice(prefix.length);
+  }
+  return textOrPath;
+}
+
+function summarizeToolArgs(
+  toolName: string,
+  args: unknown,
+  filePath?: string | null,
+  workspaceCwd?: string,
+): string {
+  if (filePath) return shortenPathForWorkspace(filePath, workspaceCwd);
   if (!args || typeof args !== "object") {
     return typeof args === "string" ? args.slice(0, 100) : "";
   }
@@ -163,7 +193,10 @@ function summarizeToolArgs(toolName: string, args: unknown, filePath?: string | 
   for (const key of priorityKeys) {
     const val = obj[key];
     if (typeof val === "string" && val.trim().length > 0) {
-      const cleaned = val.replace(/\s+/g, " ").trim();
+      const cleaned = shortenPathForWorkspace(
+        val.replace(/\s+/g, " ").trim(),
+        workspaceCwd,
+      );
       return cleaned.length > 100 ? `${cleaned.slice(0, 100)}…` : cleaned;
     }
   }
@@ -445,7 +478,7 @@ function describeToolCall(
     }
   }
 
-  const summary = summarizeToolArgs(toolName, args, filePath);
+  const summary = summarizeToolArgs(toolName, args, filePath, cwd);
   const isPathLike =
     Boolean(filePath) || (summary.includes("/") && !summary.includes(" "));
   const pathParts = isPathLike ? formatRelativeToolPath(summary, cwd) : null;
@@ -630,6 +663,7 @@ function summarizeExplorationEntries(
         latestRunningTool.toolName,
         latestRunningTool.args,
         latestRunningTool.filePath,
+        cwd,
       );
       const target = rawArg ? ` ${shortTargetLabel(rawArg, cwd)}` : "";
       return {
@@ -2041,7 +2075,10 @@ export function DetailView({
   onDelete,
   onRename,
   onRetry,
+  onRetryWithModel,
   onForkNode,
+  onForkNativeToPi,
+  models = [],
   boards = [],
   currentBoardId = "",
   onOpenFile,
@@ -2057,19 +2094,115 @@ export function DetailView({
   const [renameDraft, setRenameDraft] = useState("");
   const [sibDropdownOpen, setSibDropdownOpen] = useState(false);
   const [forkOpen, setForkOpen] = useState(false);
+  const [retryOpen, setRetryOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchMatchIdx, setSearchMatchIdx] = useState(0);
+  const [searchMatchCount, setSearchMatchCount] = useState(0);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const siblingsRef = useRef<HTMLDivElement>(null);
   const sibDropdownRef = useRef<HTMLDivElement>(null);
   const forkRef = useRef<HTMLDivElement>(null);
+  const retryRef = useRef<HTMLDivElement>(null);
   const deleteWrapRef = useRef<HTMLDivElement>(null);
+  const detailRootRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     setRenaming(false);
     setSibDropdownOpen(false);
     setForkOpen(false);
+    setRetryOpen(false);
     setConfirmDelete(false);
   }, [node?.nodeId]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setSearchOpen(true);
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      } else if (e.key === "Escape" && searchOpen) {
+        e.preventDefault();
+        setSearchOpen(false);
+        setSearchQuery("");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [searchOpen]);
+
+  useEffect(() => {
+    const root = detailRootRef.current;
+    if (!root) return;
+    const turns = Array.from(root.querySelectorAll<HTMLElement>(".dv-turn, .dv-item"));
+    if (!searchOpen) {
+      for (const el of turns) {
+        el.classList.remove("is-search-match", "is-search-current");
+      }
+      setSearchMatchCount(0);
+      return;
+    }
+    const q = searchQuery.trim().toLowerCase();
+    const matches: HTMLElement[] = [];
+    for (const el of turns) {
+      el.classList.remove("is-search-match", "is-search-current");
+      if (q && (el.textContent ?? "").toLowerCase().includes(q)) {
+        el.classList.add("is-search-match");
+        matches.push(el);
+      }
+    }
+    setSearchMatchCount(matches.length);
+    if (matches.length > 0) {
+      const idx = ((searchMatchIdx % matches.length) + matches.length) % matches.length;
+      const cur = matches[idx];
+      cur.classList.add("is-search-current");
+      cur.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [searchOpen, searchQuery, searchMatchIdx]);
+
+  const handleExportMarkdown = () => {
+    if (!node) return;
+    const stream = streamSignal.peek();
+    const lines: string[] = [
+      `# ${displayNodeName(node)}`,
+      "",
+      `- **Model:** ${node.model ?? "default"}${node.thinking ? ` (${node.thinking})` : ""}`,
+      `- **Status:** ${node.status}`,
+      `- **Workspace:** ${node.cwd}`,
+      "",
+    ];
+    for (const it of stream?.items ?? []) {
+      const heading =
+        it.role === "user"
+          ? "## User"
+          : it.role === "assistant"
+            ? `## Assistant${it.model ? ` (${shortModelLabel(it.model)})` : ""}`
+            : `## ${it.role}`;
+      lines.push(heading, "");
+      for (const b of it.blocks) {
+        if (b.type === "text") {
+          lines.push(b.text, "");
+        } else if (b.type === "thinking") {
+          lines.push("<details><summary>Thinking</summary>\n", b.text, "\n</details>\n");
+        } else if (b.type === "tool_call") {
+          lines.push(`> **Tool:** \`${b.toolName}\` (${b.status})${b.filePath ? ` — \`${b.filePath}\`` : ""}`, "");
+        } else if (b.type === "bash") {
+          lines.push("```sh", `$ ${b.command}`, b.output.slice(0, 1200), "```", "");
+        } else if (b.type === "system_notice") {
+          lines.push(`> ${b.text}`, "");
+        }
+      }
+      if (it.errorMessage) {
+        lines.push(`> **Error:** ${it.errorMessage}`, "");
+      }
+    }
+    const md = lines.join("\n");
+    void copyTextToClipboard(md).then((ok) => {
+      onNotify?.("info", ok ? "Exported timeline Markdown to clipboard" : "Copy failed");
+    });
+  };
 
   useEffect(() => {
     if (!confirmDelete) return;
@@ -2092,15 +2225,30 @@ export function DetailView({
   }, [confirmDelete]);
 
   useEffect(() => {
-    if (!forkOpen) return;
+    if (!forkOpen && !retryOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (forkRef.current && !forkRef.current.contains(e.target as Node)) {
+      if (forkOpen && forkRef.current && !forkRef.current.contains(e.target as Node)) {
         setForkOpen(false);
+      }
+      if (retryOpen && retryRef.current && !retryRef.current.contains(e.target as Node)) {
+        setRetryOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setForkOpen(false);
+        setRetryOpen(false);
       }
     };
     document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [forkOpen]);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [forkOpen, retryOpen]);
 
   useEffect(() => {
     if (renaming && renameInputRef.current) {
@@ -2221,29 +2369,39 @@ export function DetailView({
       ? `${shortModelLabel(node.model)} · ${node.thinking}`
       : shortModelLabel(node.model)
     : isNative
-      ? "AGY Native"
+      ? null
       : shortModelLabel(node.model);
 
   const identityBadgesEl = (
     <div class="dv-identity">
-      <span
-        class="dv-badge dv-badge-model"
-        title={node.model ?? (isNative ? "Antigravity native subagent" : "Default model")}
-      >
-        {modelBadge}
-      </span>
-
-      {isNative ? (
-        <span class="dv-badge dv-badge-role is-native">Native</span>
-      ) : node.role ? (
-        <span class={`dv-badge dv-badge-role is-${node.role}`}>
-          {node.role === "worker" ? "Worker" : "Reviewer"}
+      {modelBadge ? (
+        <span
+          class="dv-badge dv-badge-model"
+          title={node.model ?? "Default model"}
+        >
+          {modelBadge}
         </span>
       ) : null}
 
-      <span class={`dv-badge dv-badge-mode is-${node.mode}`}>
-        {node.mode === "readonly" ? "Read Only" : "Write"}
-      </span>
+      {isNative ? (
+        <>
+          <span class="dv-badge dv-badge-role is-native">Native</span>
+          {node.nativeMeta?.subagentType ? (
+            <span class="dv-badge dv-badge-mode">{node.nativeMeta.subagentType}</span>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {node.role ? (
+            <span class={`dv-badge dv-badge-role is-${node.role}`}>
+              {node.role === "worker" ? "Worker" : "Reviewer"}
+            </span>
+          ) : null}
+          <span class={`dv-badge dv-badge-mode is-${node.mode}`}>
+            {node.mode === "readonly" ? "Read Only" : "Write"}
+          </span>
+        </>
+      )}
 
       {node.worktree && (
         <button
@@ -2268,16 +2426,104 @@ export function DetailView({
     <div class="dv-actions">
       <button
         type="button"
+        class="dv-icon-btn"
+        onClick={() => {
+          setSearchOpen((v) => !v);
+          requestAnimationFrame(() => searchInputRef.current?.focus());
+        }}
+        aria-label="Search timeline"
+        title="Search timeline (⌘F)"
+      >
+        <SearchIcon size={15} />
+      </button>
+      <button
+        type="button"
+        class="dv-icon-btn"
+        onClick={handleExportMarkdown}
+        aria-label="Export timeline as Markdown"
+        title="Copy timeline as Markdown"
+      >
+        <ExportIcon size={15} />
+      </button>
+      {onForkNativeToPi ? (
+        <button
+          type="button"
+          class="dv-icon-btn"
+          onClick={() => onForkNativeToPi(node.nodeId)}
+          aria-label={`Fork ${displayNodeName(node)} to Pi`}
+          title="Fork conclusion to a ready Pi node"
+        >
+          <ForkIcon size={15} />
+        </button>
+      ) : null}
+      <button
+        type="button"
         class="dv-icon-btn dv-delete-btn"
         onClick={() => onDelete(node.nodeId)}
-        aria-label={`Hide ${displayNodeName(node)} (local only)`}
-        title="Hide native subagent (local only)"
+        aria-label={`Archive ${displayNodeName(node)}`}
+        title="Archive to History → Native"
       >
-        <CloseIcon size={15} />
+        <ArchiveIcon size={15} />
       </button>
     </div>
   ) : (
     <div class="dv-actions">
+      <button
+        type="button"
+        class="dv-icon-btn"
+        onClick={() => {
+          setSearchOpen((v) => !v);
+          requestAnimationFrame(() => searchInputRef.current?.focus());
+        }}
+        aria-label="Search timeline"
+        title="Search timeline (⌘F)"
+      >
+        <SearchIcon size={15} />
+      </button>
+      <button
+        type="button"
+        class="dv-icon-btn"
+        onClick={handleExportMarkdown}
+        aria-label="Export timeline as Markdown"
+        title="Copy timeline as Markdown"
+      >
+        <ExportIcon size={15} />
+      </button>
+      {(node.status === "error" || node.status === "aborted") &&
+      onRetryWithModel &&
+      models.length > 0 ? (
+        <div class="move-pop-wrap" ref={retryRef}>
+          <button
+            type="button"
+            class="dv-icon-btn"
+            title="Retry with another model"
+            aria-label="Retry with model"
+            aria-haspopup="menu"
+            aria-expanded={retryOpen}
+            onClick={() => setRetryOpen((v) => !v)}
+          >
+            <RetryIcon size={15} />
+          </button>
+          {retryOpen ? (
+            <div class="move-popover" role="menu">
+              {models.slice(0, 12).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  class="move-pop-item"
+                  onClick={() => {
+                    setRetryOpen(false);
+                    onRetryWithModel(node.nodeId, m.id);
+                  }}
+                >
+                  <BrandIcon brand={m.brand} size={13} />
+                  <span>{shortModelLabel(m.id)}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <button
         type="button"
         class={`dv-icon-btn dv-beam-btn${justBeamed ? " is-beamed" : ""}`}
@@ -2401,6 +2647,7 @@ export function DetailView({
 
   return (
     <section
+      ref={detailRootRef}
       class={`dv-root${isBeamSweeping ? " is-beam-sweeping" : ""}`}
       aria-label={`Detail view for @${node.handle}`}
     >
@@ -2649,6 +2896,73 @@ export function DetailView({
         </header>
       )}
 
+      {searchOpen ? (
+        <div class="dv-search-bar" role="search">
+          <SearchIcon size={13} />
+          <input
+            ref={searchInputRef}
+            type="text"
+            class="dv-search-input"
+            value={searchQuery}
+            placeholder="Search timeline… (Enter next, Esc close)"
+            onInput={(e) => {
+              setSearchQuery((e.target as HTMLInputElement).value);
+              setSearchMatchIdx(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                setSearchMatchIdx((i) => i + (e.shiftKey ? -1 : 1));
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setSearchOpen(false);
+                setSearchQuery("");
+              }
+            }}
+          />
+          {searchQuery.trim().length > 0 ? (
+            <>
+              <span class="dv-search-count">
+                {searchMatchCount > 0
+                  ? `${(((searchMatchIdx % searchMatchCount) + searchMatchCount) % searchMatchCount) + 1} / ${searchMatchCount}`
+                  : "0 / 0"}
+              </span>
+              <button
+                type="button"
+                class="dv-search-nav-btn"
+                disabled={searchMatchCount === 0}
+                aria-label="Previous match"
+                title="Previous match (Shift+Enter)"
+                onClick={() => setSearchMatchIdx((i) => i - 1)}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                class="dv-search-nav-btn"
+                disabled={searchMatchCount === 0}
+                aria-label="Next match"
+                title="Next match (Enter)"
+                onClick={() => setSearchMatchIdx((i) => i + 1)}
+              >
+                ↓
+              </button>
+            </>
+          ) : null}
+          <button
+            type="button"
+            class="dv-search-close"
+            aria-label="Close search"
+            onClick={() => {
+              setSearchOpen(false);
+              setSearchQuery("");
+            }}
+          >
+            <CloseIcon size={13} />
+          </button>
+        </div>
+      ) : null}
+
       <DetailTimeline
         node={node}
         streamSignal={streamSignal}
@@ -2663,10 +2977,7 @@ export function DetailView({
         <footer class="dv-native-footer" role="status">
           <span class="dv-native-footer-left">
             <AntigravityHubIcon size={13} />
-            <span>
-              Native · Read-only
-              {nativeMeta?.subagentType ? ` · ${nativeMeta.subagentType}` : ""}
-            </span>
+            <span>Read-only transcript</span>
           </span>
           <span
             class={`dv-native-footer-source${nativeMeta?.dataSource === "child_transcript" ? " is-live" : " is-degraded"}`}

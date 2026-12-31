@@ -7,6 +7,7 @@ import {
   ChevronIcon,
   CloseIcon,
   DirectHubIcon,
+  DynamicLinkIcon,
   GridOverviewIcon,
   HistoryIcon,
   PencilIcon,
@@ -15,8 +16,9 @@ import {
   TrashIcon,
   statusOpticColor,
 } from "../icons";
-import { clockNow, historyOpen, isActiveStatus } from "../store/board";
-import type { BoardListEntry, BoardNodePreview } from "../types";
+import { agyConversations, clockNow, historyOpen, isActiveStatus } from "../store/board";
+import type { AgyConversationSummary, BoardListEntry, BoardNodePreview } from "../types";
+import { AgyBindPopover } from "./AgyBindPopover";
 import { BoardStatusCapsule } from "./OverviewView";
 
 export interface GlobalBoardsViewProps {
@@ -24,10 +26,13 @@ export interface GlobalBoardsViewProps {
   currentBoardId: string;
   onSelectBoard: (boardId: string) => void;
   onOpenNode: (boardId: string, nodeId: string) => void;
-  onCreateBoard: () => Promise<string | null> | void;
+  onCreateBoard: (bindConv?: AgyConversationSummary) => Promise<string | null> | void;
   onRenameBoard: (boardId: string, title: string) => void;
   onDeleteBoard: (boardId: string) => void;
   onPruneEmptyBoards: () => void;
+  onBindBoard: (boardId: string, conv: AgyConversationSummary) => void;
+  onUnbindBoard: (boardId: string) => void;
+  onRefreshConversations?: () => Promise<void> | void;
   onOpenHistory: () => void;
   onCloseGlobal?: () => void;
   onMoveNode: (
@@ -259,12 +264,16 @@ function groupBoardNodes(nodes: BoardNodePreview[]): {
   return { agy: flattenTree(agyRoots), direct: flattenTree(directRoots) };
 }
 
-function buildPages(ordered: BoardListEntry[]): PageSlot[][] {
+function buildPages(ordered: BoardListEntry[], includeNewSlot: boolean): PageSlot[][] {
   if (ordered.length === 0) {
-    return [[{ kind: "new" }]];
+    return includeNewSlot ? [[{ kind: "new" }]] : [[]];
   }
   if (ordered.length <= 4) {
-    return [ordered.map((board): PageSlot => ({ kind: "board", board }))];
+    const slots: PageSlot[] = ordered.map((board): PageSlot => ({ kind: "board", board }));
+    if (includeNewSlot && slots.length < 4) {
+      slots.push({ kind: "new" });
+    }
+    return [slots];
   }
   // Hybrid stacked horizontal pagination:
   // Page 0 = [b0, b1, b2, deck(b3..)], Page 1..k = b3.. chunked by 4
@@ -278,9 +287,16 @@ function buildPages(ordered: BoardListEntry[]): PageSlot[][] {
     ],
   ];
   for (let i = 0; i < overflow.length; i += 4) {
-    pages.push(
-      overflow.slice(i, i + 4).map((board): PageSlot => ({ kind: "board", board })),
-    );
+    const chunk: PageSlot[] = overflow
+      .slice(i, i + 4)
+      .map((board): PageSlot => ({ kind: "board", board }));
+    pages.push(chunk);
+  }
+  if (includeNewSlot) {
+    const last = pages[pages.length - 1];
+    if (last && last.length < 4) {
+      last.push({ kind: "new" });
+    }
   }
   return pages;
 }
@@ -539,13 +555,18 @@ export function GlobalBoardsView({
   onRenameBoard,
   onDeleteBoard,
   onPruneEmptyBoards,
+  onBindBoard,
+  onUnbindBoard,
+  onRefreshConversations,
   onOpenHistory,
   onCloseGlobal,
   onMoveNode,
   onForkNode,
 }: GlobalBoardsViewProps): JSX.Element {
   const now = clockNow.value;
+  const convs = agyConversations.value;
   const [boardOrder, setBoardOrder] = useState<string[]>(() => readSavedOrder());
+  const [boardFilter, setBoardFilter] = useState<"all" | "active" | "linked" | "standalone">("all");
   const [activePage, setActivePage] = useState(0);
   const [hoverBoardId, setHoverBoardId] = useState<string | null>(null);
 
@@ -559,19 +580,46 @@ export function GlobalBoardsView({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmPrune, setConfirmPrune] = useState(false);
   const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
+  const [bindPopoverBoardId, setBindPopoverBoardId] = useState<string | null>(null);
+  const [dockBindOpen, setDockBindOpen] = useState(false);
+  const [dockHoverZone, setDockHoverZone] = useState<"link" | "unlink" | null>(null);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [inlineCreateMenuOpen, setInlineCreateMenuOpen] = useState(false);
+  const [justBoundId, setJustBoundId] = useState<string | null>(null);
+  const [expandedCardIds, setExpandedCardIds] = useState<Record<string, boolean>>({});
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const creatingBoardRef = useRef(false);
   const createdTimerRef = useRef<number | null>(null);
+  const boundPulseTimerRef = useRef<number | null>(null);
   const edgeFlipTimerRef = useRef<number | null>(null);
   const deckFlipTimerRef = useRef<number | null>(null);
 
+  const pulseBoardBind = (boardId: string) => {
+    setJustBoundId(boardId);
+    if (boundPulseTimerRef.current !== null) {
+      window.clearTimeout(boundPulseTimerRef.current);
+    }
+    boundPulseTimerRef.current = window.setTimeout(() => {
+      boundPulseTimerRef.current = null;
+      setJustBoundId((cur) => (cur === boardId ? null : cur));
+    }, 520);
+  };
+
   const orderedBoards = useMemo(() => {
-    if (boardOrder.length === 0) return boards;
+    const filtered =
+      boardFilter === "all"
+        ? boards
+        : boardFilter === "active"
+          ? boards.filter((b) => b.runningCount > 0)
+          : boardFilter === "linked"
+            ? boards.filter((b) => Boolean(b.boundConversationId))
+            : boards.filter((b) => !b.boundConversationId);
+    if (boardOrder.length === 0) return filtered;
     const rank = new Map<string, number>();
     boardOrder.forEach((id, idx) => rank.set(id, idx));
-    return [...boards].sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       const ra = rank.get(a.boardId);
       const rb = rank.get(b.boardId);
       if (ra !== undefined && rb !== undefined) return ra - rb;
@@ -579,9 +627,14 @@ export function GlobalBoardsView({
       if (rb !== undefined) return 1;
       return 0;
     });
-  }, [boards, boardOrder]);
+  }, [boards, boardOrder, boardFilter]);
 
-  const pages = useMemo(() => buildPages(orderedBoards), [orderedBoards]);
+  const pages = useMemo(
+    () => buildPages(orderedBoards, boardFilter === "all"),
+    [orderedBoards, boardFilter],
+  );
+  const currentPageHasNewSlot = (pages[activePage] ?? []).some((s) => s.kind === "new");
+  const isFilterEmpty = boardFilter !== "all" && orderedBoards.length === 0;
 
   useEffect(() => {
     if (activePage >= pages.length) {
@@ -618,10 +671,12 @@ export function GlobalBoardsView({
     }
   };
 
-  const triggerCreateBoard = async () => {
+  const triggerCreateBoard = async (bindConv?: AgyConversationSummary) => {
     if (creatingBoardRef.current) return;
     creatingBoardRef.current = true;
     try {
+      setCreateMenuOpen(false);
+      setInlineCreateMenuOpen(false);
       if (renamingId) {
         commitRename(renamingId);
       }
@@ -630,7 +685,7 @@ export function GlobalBoardsView({
       }
       setConfirmDeleteId(null);
       setConfirmPrune(false);
-      const newId = await onCreateBoard();
+      const newId = await onCreateBoard(bindConv);
       if (!newId) return;
       setBoardOrder((prev) => {
         if (prev.length === 0) return prev;
@@ -724,9 +779,25 @@ export function GlobalBoardsView({
         }
       }
       if (e.key === "Escape") {
-        if (confirmDeleteId) {
+        if (bindPopoverBoardId) {
+          e.preventDefault();
+          e.stopPropagation();
+          setBindPopoverBoardId(null);
+        } else if (createMenuOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          setCreateMenuOpen(false);
+        } else if (inlineCreateMenuOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          setInlineCreateMenuOpen(false);
+        } else if (confirmDeleteId) {
+          e.preventDefault();
+          e.stopPropagation();
           setConfirmDeleteId(null);
         } else if (confirmPrune) {
+          e.preventDefault();
+          e.stopPropagation();
           setConfirmPrune(false);
         } else {
           onCloseGlobal?.();
@@ -741,8 +812,8 @@ export function GlobalBoardsView({
         goToPage(activePage + 1);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [
     activePage,
     pages.length,
@@ -750,6 +821,9 @@ export function GlobalBoardsView({
     renameDraft,
     confirmDeleteId,
     confirmPrune,
+    bindPopoverBoardId,
+    createMenuOpen,
+    inlineCreateMenuOpen,
     orderedBoards,
     currentBoardId,
     onSelectBoard,
@@ -791,12 +865,23 @@ export function GlobalBoardsView({
       if (edgeFlipTimerRef.current !== null) window.clearTimeout(edgeFlipTimerRef.current);
       if (deckFlipTimerRef.current !== null) window.clearTimeout(deckFlipTimerRef.current);
       if (createdTimerRef.current !== null) window.clearTimeout(createdTimerRef.current);
+      if (boundPulseTimerRef.current !== null) window.clearTimeout(boundPulseTimerRef.current);
     };
   }, []);
 
+  useEffect(() => {
+    if (!createMenuOpen && !inlineCreateMenuOpen) return;
+    const onDown = () => {
+      setCreateMenuOpen(false);
+      setInlineCreateMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [createMenuOpen, inlineCreateMenuOpen]);
+
   const totalActive = boards.reduce((sum, b) => sum + b.runningCount, 0);
   const emptyCount = boards.filter((b) => b.nodeCount === 0).length;
-  const showInlineNewCard = orderedBoards.length === 0;
+  const showInlineNewCard = boardFilter === "all" && orderedBoards.length === 0;
 
   const commitRename = (boardId: string) => {
     const cleaned = renameDraft.trim();
@@ -848,6 +933,8 @@ export function GlobalBoardsView({
   const handleBoardDragEnd = () => {
     setDragBoardId(null);
     setReorderTargetId(null);
+    setDockBindOpen(false);
+    setDockHoverZone(null);
   };
 
   const commitBoardReorder = (srcBoardId: string, destBoardId: string) => {
@@ -942,17 +1029,27 @@ export function GlobalBoardsView({
       if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
       return a.handle.localeCompare(b.handle);
     });
-    const visibleNodes = sorted.slice(0, MAX_GLOBAL_NODES_PER_BOARD);
-    const overflowNodes = sorted.slice(MAX_GLOBAL_NODES_PER_BOARD);
+    const isCardExpanded = Boolean(expandedCardIds[board.boardId]);
+    const visibleNodes = isCardExpanded
+      ? sorted
+      : sorted.slice(0, MAX_GLOBAL_NODES_PER_BOARD);
+    const overflowNodes = isCardExpanded
+      ? []
+      : sorted.slice(MAX_GLOBAL_NODES_PER_BOARD);
     const nodes = allNodes;
     const { agy, direct } = groupBoardNodes(visibleNodes);
     const updatedLabel = formatRelativeTime(board.updatedAt, now);
+    const boundId = board.boundConversationId ?? null;
+    const boundStale = Boolean(board.boundConversationStale && boundId);
+    const boundTitle = board.boundConversationTitle || (boundId ? boundId.slice(0, 8) : null);
+    const isBindPopOpen = bindPopoverBoardId === board.boardId;
+    const isJustBound = justBoundId === board.boardId;
 
     return (
       <div
         key={board.boardId}
         draggable={!isRenaming && !isConfirming}
-        class={`gb-card${isCurrent ? " is-current" : ""}${isJustCreated ? " is-just-created" : ""}${isRenaming ? " is-renaming" : ""}${isBoardDragging ? " is-board-dragging" : ""}${isReorderOver ? " is-reorder-target" : ""}${isNeutralDrop ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
+        class={`gb-card${isCurrent ? " is-current" : ""}${isJustCreated ? " is-just-created" : ""}${isJustBound ? " is-just-bound" : ""}${isRenaming ? " is-renaming" : ""}${isBindPopOpen ? " has-bind-open" : ""}${isBoardDragging ? " is-board-dragging" : ""}${isReorderOver ? " is-reorder-target" : ""}${isNeutralDrop ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
         onClick={() => {
           if (!isRenaming && !isConfirming) {
             onSelectBoard(board.boardId);
@@ -1024,7 +1121,18 @@ export function GlobalBoardsView({
               />
             ) : (
               <>
-                <span class="gb-card-title">{board.title}</span>
+                <span
+                  class="gb-card-title"
+                  title="Double-click to rename"
+                  onDblClick={(e) => {
+                    e.stopPropagation();
+                    setConfirmDeleteId(null);
+                    setRenameDraft(board.title);
+                    setRenamingId(board.boardId);
+                  }}
+                >
+                  {board.title}
+                </span>
                 {updatedLabel ? (
                   <span class="gb-card-updated">{updatedLabel}</span>
                 ) : null}
@@ -1185,7 +1293,10 @@ export function GlobalBoardsView({
                   class="gb-overflow-pill"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onSelectBoard(board.boardId);
+                    setExpandedCardIds((prev) => ({
+                      ...prev,
+                      [board.boardId]: true,
+                    }));
                   }}
                 >
                   <span class="gb-overflow-icons">
@@ -1199,14 +1310,81 @@ export function GlobalBoardsView({
                   </span>
                   <span class="gb-overflow-count">+{overflowNodes.length} more</span>
                 </button>
+              ) : isCardExpanded && sorted.length > MAX_GLOBAL_NODES_PER_BOARD ? (
+                <button
+                  type="button"
+                  class="gb-overflow-pill"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setExpandedCardIds((prev) => ({
+                      ...prev,
+                      [board.boardId]: false,
+                    }));
+                  }}
+                >
+                  <span class="gb-overflow-count">Show less</span>
+                </button>
               ) : null}
             </>
           )}
         </div>
 
-        {!isCardHoveredByDrag && board.workspaceCwd ? (
-          <div class="gb-card-footer" title={board.workspaceCwd}>
-            {shortenWorkspacePath(board.workspaceCwd)}
+        {!isCardHoveredByDrag ? (
+          <div class="gb-card-footer" onClick={(e) => e.stopPropagation()}>
+            <span class="gb-card-path" title={board.workspaceCwd}>
+              {board.workspaceCwd ? shortenWorkspacePath(board.workspaceCwd) : ""}
+            </span>
+            <div class="gb-card-bind-wrap">
+              <button
+                type="button"
+                class={`gb-bind-icon-btn${boundId ? " is-linked" : " is-unlinked"}${boundStale ? " is-stale" : ""}${isJustBound ? " is-just-bound" : ""}`}
+                title={
+                  boundId
+                    ? boundStale
+                      ? `Archived/deleted AGY conversation: ${boundTitle} — click to rebind or unbind`
+                      : `Bound to AGY: ${boundTitle} (${boundId.slice(0, 8)}) — click to manage`
+                    : "Standalone board — click to bind an AGY conversation"
+                }
+                aria-label={
+                  boundId
+                    ? boundStale
+                      ? `Archived AGY binding ${boundTitle}`
+                      : `Bound to AGY ${boundTitle}`
+                    : `Bind ${board.title} to AGY conversation`
+                }
+                onClick={() =>
+                  setBindPopoverBoardId((cur) =>
+                    cur === board.boardId ? null : board.boardId,
+                  )
+                }
+              >
+                <DynamicLinkIcon linked={Boolean(boundId)} size={12} />
+              </button>
+              {isBindPopOpen ? (
+                <AgyBindPopover
+                  conversations={convs}
+                  currentBoundConversationId={boundId}
+                  currentBoundStale={boundStale}
+                  currentBoardId={board.boardId}
+                  align="left"
+                  direction="up"
+                  onSelectConversation={(conv) => {
+                    onBindBoard(board.boardId, conv);
+                    pulseBoardBind(board.boardId);
+                  }}
+                  onUnbind={
+                    boundId
+                      ? () => {
+                          onUnbindBoard(board.boardId);
+                          pulseBoardBind(board.boardId);
+                        }
+                      : undefined
+                  }
+                  onRefresh={onRefreshConversations}
+                  onClose={() => setBindPopoverBoardId(null)}
+                />
+              ) : null}
+            </div>
           </div>
         ) : null}
 
@@ -1261,6 +1439,26 @@ export function GlobalBoardsView({
           <span class="gb-header-count">
             {boards.length} {boards.length === 1 ? "board" : "boards"}
           </span>
+          <div class="gb-filter-pills" role="tablist" aria-label="Filter boards">
+            {(["all", "active", "linked", "standalone"] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                role="tab"
+                aria-selected={boardFilter === f}
+                class={`gb-filter-pill${boardFilter === f ? " is-active" : ""}`}
+                onClick={() => setBoardFilter(f)}
+              >
+                {f === "all"
+                  ? "All"
+                  : f === "active"
+                    ? "Active"
+                    : f === "linked"
+                      ? "Linked"
+                      : "Standalone"}
+              </button>
+            ))}
+          </div>
           {totalActive > 0 ? (
             <span class="ov-count-pill is-active">
               <span class="pi-led pi-led-sm is-thinking" />
@@ -1314,15 +1512,61 @@ export function GlobalBoardsView({
               </button>
             )
           ) : null}
-          <button
-            type="button"
-            class="pi-icon-btn"
-            title="New board (⌘N)"
-            aria-label="Create new board"
-            onClick={() => void triggerCreateBoard()}
-          >
-            <PlusIcon size={16} />
-          </button>
+          {!currentPageHasNewSlot ? (
+            <div class="gb-create-wrap" onMouseDown={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                class="pi-icon-btn"
+                title="New board (⌘N)"
+                aria-label="Create new board"
+                aria-haspopup="menu"
+                aria-expanded={createMenuOpen}
+                onClick={() => {
+                  if (convs.some((c) => !c.boundBoardId)) {
+                    setCreateMenuOpen((v) => !v);
+                  } else {
+                    void triggerCreateBoard();
+                  }
+                }}
+              >
+                <PlusIcon size={16} />
+              </button>
+              {createMenuOpen ? (
+                <div class="gb-create-menu" role="menu" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    class="gb-create-menu-item"
+                    onClick={() => void triggerCreateBoard()}
+                  >
+                    <DirectHubIcon size={13} />
+                    <span>Standalone Pi board</span>
+                  </button>
+                  {convs.filter((c) => !c.boundBoardId).slice(0, 6).length > 0 ? (
+                    <>
+                      <div class="gb-create-menu-sep">Bind to AGY conversation</div>
+                      {convs
+                        .filter((c) => !c.boundBoardId)
+                        .slice(0, 6)
+                        .map((conv) => (
+                          <button
+                            key={conv.conversationId}
+                            type="button"
+                            class="gb-create-menu-item"
+                            onClick={() => void triggerCreateBoard(conv)}
+                          >
+                            <AntigravityHubIcon size={13} />
+                            <span class="gb-create-menu-title">{conv.title}</span>
+                            {conv.activeNativeCount > 0 ? (
+                              <span class="gb-create-menu-badge">{conv.activeNativeCount} live</span>
+                            ) : null}
+                          </button>
+                        ))}
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           <button
             type="button"
             class="pi-icon-btn"
@@ -1362,20 +1606,40 @@ export function GlobalBoardsView({
           ref={viewportRef}
           onScroll={handleViewportScroll}
         >
-          {pages.map((slots, pageIdx) => {
-            const gridCountClass =
-              slots.length === 1 && slots[0].kind === "board"
-                ? " is-count-1"
-                : slots.length === 2
-                  ? " is-count-2"
-                  : " is-count-many";
+          {isFilterEmpty ? (
+            <section class="gb-page" aria-label="Filtered boards empty state">
+              <div class="gb-filter-empty">
+                <span class="gb-filter-empty-title">
+                  {boardFilter === "active"
+                    ? "No active boards right now"
+                    : boardFilter === "linked"
+                      ? "No linked boards yet"
+                      : "No standalone boards"}
+                </span>
+                <span class="gb-filter-empty-sub">
+                  {boardFilter === "active"
+                    ? "Boards with running subagents will appear here automatically."
+                    : boardFilter === "linked"
+                      ? "Bind a board to a live Antigravity conversation to see it here."
+                      : "Unbind a board or create a new standalone board."}
+                </span>
+                <button
+                  type="button"
+                  class="gb-filter-empty-btn"
+                  onClick={() => setBoardFilter("all")}
+                >
+                  Show all ({boards.length})
+                </button>
+              </div>
+            </section>
+          ) : pages.map((slots, pageIdx) => {
             return (
             <section
               key={`page-${pageIdx}`}
               class="gb-page"
               aria-label={`Boards page ${pageIdx + 1}`}
             >
-              <div class={`gb-grid${gridCountClass}`}>
+              <div class="gb-grid">
                 {slots.map((slot) => {
                   if (slot.kind === "board") {
                     return renderBoardCard(slot.board);
@@ -1428,7 +1692,9 @@ export function GlobalBoardsView({
                                       <BrandIcon key={n.nodeId} brand={n.brand} size={13} />
                                     ),
                                   )}
-                                  <span class="gb-deck-thumb-count">{b.nodeCount}</span>
+                                  <span class="gb-deck-thumb-count">
+                                    {b.nodeCount === 0 ? "Empty" : b.nodeCount}
+                                  </span>
                                 </div>
                               </div>
                             );
@@ -1449,32 +1715,77 @@ export function GlobalBoardsView({
                       </button>
                     );
                   }
+                  const unboundConvs = convs.filter((c) => !c.boundBoardId).slice(0, 6);
                   return (
-                    <button
+                    <div
                       key="new-board"
-                      type="button"
-                      class={`gb-new-card${dropTarget?.boardId === "__new__" ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
-                      onClick={() => void triggerCreateBoard()}
-                      onDragOver={(e) => {
-                        if (!drag) return;
-                        e.preventDefault();
-                        if (e.altKey !== altPressed) setAltPressed(e.altKey);
-                        setDropTarget({ boardId: "__new__", parent: null });
-                      }}
-                      onDragLeave={() => {
-                        if (dropTarget?.boardId === "__new__") setDropTarget(null);
-                      }}
-                      onDrop={(e) => executeNodeDrop("__new__", null, e)}
+                      class="gb-new-card-wrap"
+                      onMouseDown={(e) => e.stopPropagation()}
                     >
-                      <PlusIcon size={20} />
-                      <span>
-                        {dropTarget?.boardId === "__new__" && drag
-                          ? altPressed
-                            ? `Fork @${drag.handle} to new board`
-                            : `Move @${drag.handle} to new board`
-                          : "New board"}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        class={`gb-new-card${dropTarget?.boardId === "__new__" ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
+                        onClick={() => {
+                          if (unboundConvs.length > 0) {
+                            setInlineCreateMenuOpen((v) => !v);
+                          } else {
+                            void triggerCreateBoard();
+                          }
+                        }}
+                        onDragOver={(e) => {
+                          if (!drag) return;
+                          e.preventDefault();
+                          if (e.altKey !== altPressed) setAltPressed(e.altKey);
+                          setDropTarget({ boardId: "__new__", parent: null });
+                        }}
+                        onDragLeave={() => {
+                          if (dropTarget?.boardId === "__new__") setDropTarget(null);
+                        }}
+                        onDrop={(e) => executeNodeDrop("__new__", null, e)}
+                      >
+                        <PlusIcon size={20} />
+                        <span>
+                          {dropTarget?.boardId === "__new__" && drag
+                            ? altPressed
+                              ? `Fork @${drag.handle} to new board`
+                              : `Move @${drag.handle} to new board`
+                            : "New board"}
+                        </span>
+                      </button>
+                      {inlineCreateMenuOpen && unboundConvs.length > 0 ? (
+                        <div
+                          class="gb-create-menu is-inline-card"
+                          role="menu"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            class="gb-create-menu-item"
+                            onClick={() => void triggerCreateBoard()}
+                          >
+                            <DirectHubIcon size={13} />
+                            <span>Standalone Pi board</span>
+                          </button>
+                          <div class="gb-create-menu-sep">Bind to AGY conversation</div>
+                          {unboundConvs.map((conv) => (
+                            <button
+                              key={conv.conversationId}
+                              type="button"
+                              class="gb-create-menu-item"
+                              onClick={() => void triggerCreateBoard(conv)}
+                            >
+                              <AntigravityHubIcon size={13} />
+                              <span class="gb-create-menu-title">{conv.title}</span>
+                              {conv.activeNativeCount > 0 ? (
+                                <span class="gb-create-menu-badge">
+                                  {conv.activeNativeCount} live
+                                </span>
+                              ) : null}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
                   );
                 })}
               </div>
@@ -1518,6 +1829,83 @@ export function GlobalBoardsView({
           </button>
         </nav>
       ) : null}
+
+      {dragBoardId ? (() => {
+        const dragged = boards.find((b) => b.boardId === dragBoardId);
+        const draggedBound = Boolean(dragged?.boundConversationId);
+        if (!dragged) return null;
+        return (
+          <div class="gb-bind-dock" onClick={(e) => e.stopPropagation()}>
+            {dockBindOpen ? (
+              <div class="gb-bind-dock-pop-wrap">
+                <AgyBindPopover
+                  conversations={convs}
+                  currentBoundConversationId={dragged.boundConversationId}
+                  currentBoundStale={Boolean(dragged.boundConversationStale)}
+                  currentBoardId={dragged.boardId}
+                  title={draggedBound ? "Drop to rebind AGY conversation" : "Drop to bind AGY conversation"}
+                  dropMode={true}
+                  align="center"
+                  direction="up"
+                  onSelectConversation={(conv) => {
+                    const bid = dragged.boardId;
+                    handleBoardDragEnd();
+                    onBindBoard(bid, conv);
+                    pulseBoardBind(bid);
+                  }}
+                  onRefresh={onRefreshConversations}
+                  onClose={() => setDockBindOpen(false)}
+                />
+              </div>
+            ) : null}
+            <div class="gb-bind-dock-zones">
+              {draggedBound ? (
+                <div
+                  class={`gb-bind-dock-zone is-unlink${dockHoverZone === "unlink" ? " is-over" : ""}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDockHoverZone("unlink");
+                    setDockBindOpen(false);
+                  }}
+                  onDragLeave={() => {
+                    if (dockHoverZone === "unlink") setDockHoverZone(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const bid = dragged.boardId;
+                    handleBoardDragEnd();
+                    onUnbindBoard(bid);
+                    pulseBoardBind(bid);
+                  }}
+                >
+                  <DynamicLinkIcon linked={true} size={13} />
+                  <span>Unlink "{dragged.title}"</span>
+                </div>
+              ) : null}
+              <div
+                class={`gb-bind-dock-zone is-link${dockHoverZone === "link" ? " is-over" : ""}`}
+                onDragEnter={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDockHoverZone("link");
+                  setDockBindOpen(true);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (dockHoverZone !== "link") setDockHoverZone("link");
+                  if (!dockBindOpen) setDockBindOpen(true);
+                }}
+              >
+                <DynamicLinkIcon linked={false} size={13} />
+                <span>{draggedBound ? "Rebind to AGY…" : "Link to AGY conversation…"}</span>
+              </div>
+            </div>
+          </div>
+        );
+      })() : null}
 
       {drag && !showInlineNewCard ? (
         <div

@@ -7,7 +7,7 @@ use crate::board::{archive, normalize_workspace_cwd, worktree};
 use crate::catalog;
 use crate::domain::{
     BeamPulse, BoardEvent, HistoryPreview, HistorySessionMeta, NodeStatus, ParentKind,
-    SessionStatsInfo, TimelineBlock, TimelineItem, TimelineRole, UiBootstrapRequest,
+    SessionStatsInfo, TimelineBlock, TimelineItem, TimelineRole, TurnTelemetry, UiBootstrapRequest,
     UiBootstrapResponse, UiDispatchRequest, UiDispatchResponse, UiEventsRequest, UiEventsResponse,
 };
 use crate::mcp::{AppRuntime, SpawnNodeSpec, ToolCallContext, ToolResult};
@@ -93,11 +93,8 @@ async fn handle_ui_bootstrap(runtime: &Arc<AppRuntime>, args: Value) -> ToolResu
         runtime.set_active_board_hint(&board.board_id);
     }
 
-    let bid_for_sync = board.board_id.clone();
-    let cwd_for_sync = board.workspace_cwd.clone();
-    let native_mgr = Arc::clone(&runtime.native);
-    let _ = tokio::task::spawn_blocking(move || native_mgr.sync_board(&bid_for_sync, Some(&cwd_for_sync))).await;
-
+    // Sync ALL bound boards on bootstrap so Global and Overview never show stale native state.
+    let _ = runtime.sync_all_bound_boards().await;
     let _ = runtime.prune_empty_boards_preserving_native(Some(&board.board_id));
 
     let include_models = req.include_models.unwrap_or(true);
@@ -126,10 +123,18 @@ async fn handle_ui_bootstrap(runtime: &Arc<AppRuntime>, args: Value) -> ToolResu
     let merged_board = runtime
         .get_ui_board_snapshot(&board.board_id)
         .unwrap_or(board);
+    let mut boards = runtime.list_ui_boards();
+    let agy_conversations = runtime.native.discover_agy_conversations(&boards).await;
+    if runtime.backfill_bound_conversation_titles(&agy_conversations) {
+        boards = runtime.list_ui_boards();
+    }
+    let merged_board = runtime
+        .get_ui_board_snapshot(&merged_board.board_id)
+        .unwrap_or(merged_board);
 
     let response = UiBootstrapResponse {
         board: merged_board,
-        boards: runtime.list_ui_boards(),
+        boards,
         models,
         scoped_models,
         pi_commands,
@@ -138,6 +143,7 @@ async fn handle_ui_bootstrap(runtime: &Arc<AppRuntime>, args: Value) -> ToolResu
         event_cursor: runtime.event_hub.current_cursor(),
         focus_node_id: None,
         server_version: env!("CARGO_PKG_VERSION").to_string(),
+        agy_conversations,
     };
 
     match ToolResult::ok_json(&response) {
@@ -197,7 +203,7 @@ fn native_readonly_err() -> UiDispatchResponse {
     UiDispatchResponse::err("Native AGY subagents are read-only")
 }
 
-fn handle_hide_native(
+async fn handle_archive_native(
     runtime: &Arc<AppRuntime>,
     board_id: Option<&str>,
     node_id: &str,
@@ -210,7 +216,14 @@ fn handle_hide_native(
     let Some(bid) = resolved_bid else {
         return UiDispatchResponse::err("No active board found");
     };
-    if let Err(e) = runtime.native.hide_node(&bid, node_id) {
+    let conv_id = runtime
+        .board
+        .get_snapshot(&bid)
+        .and_then(|b| b.bound_conversation_id);
+    let Some(cid) = conv_id else {
+        return UiDispatchResponse::err("Board is not bound to an AGY conversation");
+    };
+    if let Err(e) = runtime.native.archive_node(&cid, node_id) {
         return UiDispatchResponse::err(e);
     }
     let latest_board = runtime.get_ui_board_snapshot(&bid);
@@ -220,11 +233,13 @@ fn handle_hide_native(
         });
     }
     runtime.publish_boards_updated(None, None);
+    let agy_conversations = runtime.publish_agy_conversations_updated().await;
     UiDispatchResponse {
         ok: true,
-        message: Some("Hidden native subagent (local only)".to_string()),
+        message: Some("Archived native subagent to History".to_string()),
         board: latest_board,
         boards: Some(runtime.list_ui_boards()),
+        agy_conversations: Some(agy_conversations),
         ..Default::default()
     }
 }
@@ -330,9 +345,12 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 return UiDispatchResponse::err(format!("Node `{node_id}` not found"));
             };
             runtime.snapshot_git_before_turn(&node).await;
+            let effective_msg = runtime
+                .consume_handoff_context(&resolved_board_id, &node, &message)
+                .await;
             if let Err(e) = runtime
                 .pool
-                .send_prompt(&node.node_id, &message, images)
+                .send_prompt(&node.node_id, &effective_msg, images)
                 .await
             {
                 return UiDispatchResponse::err(e);
@@ -683,7 +701,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
 
         UiDispatchRequest::DeleteNode { board_id, node_id } => {
             if native::is_native_node_id(&node_id) {
-                return handle_hide_native(runtime, board_id.as_deref(), &node_id);
+                return handle_archive_native(runtime, board_id.as_deref(), &node_id).await;
             }
             let Some((resolved_board_id, node)) =
                 resolve_ui_node(runtime, board_id.as_deref(), &node_id)
@@ -708,27 +726,58 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             }
         }
 
-        UiDispatchRequest::HideNative { board_id, node_id } => {
-            handle_hide_native(runtime, board_id.as_deref(), &node_id)
+        UiDispatchRequest::HideNative { board_id, node_id }
+        | UiDispatchRequest::ArchiveNative { board_id, node_id } => {
+            handle_archive_native(runtime, board_id.as_deref(), &node_id).await
         }
 
-        UiDispatchRequest::RestoreNative { board_id } => {
-            let board = match runtime.resolve_or_create_ui_board(board_id.as_deref(), None) {
-                Ok(b) => b,
-                Err(e) => return UiDispatchResponse::err(e),
+        UiDispatchRequest::RestoreNative {
+            board_id,
+            node_id,
+            conversation_id,
+        } => {
+            let resolved_conv = conversation_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| {
+                    board_id
+                        .as_deref()
+                        .and_then(|bid| runtime.board.get_snapshot(bid))
+                        .and_then(|b| b.bound_conversation_id)
+                })
+                .or_else(|| {
+                    runtime
+                        .get_active_board_hint()
+                        .and_then(|bid| runtime.board.get_snapshot(&bid))
+                        .and_then(|b| b.bound_conversation_id)
+                });
+            let Some(cid) = resolved_conv else {
+                return UiDispatchResponse::err("No bound AGY conversation found to restore from");
             };
-            let restored = runtime.native.restore_hidden(&board.board_id);
-            let latest_board = runtime.get_ui_board_snapshot(&board.board_id);
+            let target_bid = board_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| runtime.board.find_board_by_conversation(&cid).map(|b| b.board_id));
+
+            let restored = runtime.native.restore_native(&cid, node_id.as_deref());
+            let latest_board = target_bid
+                .as_deref()
+                .and_then(|bid| runtime.get_ui_board_snapshot(bid));
             if let Some(ref snap) = latest_board {
                 runtime.event_hub.publish(BoardEvent::BoardSnapshot {
                     snapshot: snap.clone(),
                 });
             }
             runtime.publish_boards_updated(None, None);
+            let agy_conversations = runtime.publish_agy_conversations_updated().await;
             UiDispatchResponse {
                 ok: true,
                 message: Some(if restored == 0 {
-                    "No hidden native subagents".to_string()
+                    "No archived native subagents".to_string()
                 } else {
                     format!(
                         "Restored {restored} native {}",
@@ -737,7 +786,491 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 }),
                 board: latest_board,
                 boards: Some(runtime.list_ui_boards()),
+                agy_conversations: Some(agy_conversations),
                 ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::ListAgyConversations => {
+            let mut boards = runtime.list_ui_boards();
+            let conversations = runtime.native.discover_agy_conversations(&boards).await;
+            if runtime.backfill_bound_conversation_titles(&conversations) {
+                boards = runtime.list_ui_boards();
+            }
+            let active_board = runtime
+                .get_active_board_hint()
+                .and_then(|id| runtime.get_ui_board_snapshot(&id));
+            UiDispatchResponse {
+                ok: true,
+                board: active_board,
+                boards: Some(boards),
+                agy_conversations: Some(conversations),
+                ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::BindBoard {
+            board_id,
+            conversation_id,
+            title,
+            workspace_cwd,
+        } => {
+            let cid = conversation_id.trim().to_string();
+            let bid = board_id.trim().to_string();
+            // Lookup discovered conversation metadata if caller omitted title/workspace.
+            let boards_before = runtime.list_ui_boards();
+            let discovered = runtime
+                .native
+                .discover_agy_conversations(&boards_before)
+                .await
+                .into_iter()
+                .find(|c| c.conversation_id == cid);
+            let final_title = title
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| discovered.as_ref().map(|c| c.title.clone()));
+            let final_ws = workspace_cwd
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    discovered
+                        .as_ref()
+                        .map(|c| c.workspace_cwd.clone())
+                        .filter(|s| !s.trim().is_empty())
+                });
+
+            let (bound, previous_owner) = match runtime.board.bind_board(
+                &bid,
+                &cid,
+                final_title.as_deref(),
+                final_ws.as_deref(),
+            ) {
+                Ok(pair) => pair,
+                Err(e) => return UiDispatchResponse::err(e),
+            };
+
+            runtime.native.clear_board_summary_cache(&cid);
+            let sync_cid = cid.clone();
+            let sync_bid = bound.board_id.clone();
+            let sync_ws = bound.workspace_cwd.clone();
+            let native_mgr = Arc::clone(&runtime.native);
+            let _ = tokio::task::spawn_blocking(move || {
+                native_mgr.sync_conversation(&sync_cid, &sync_bid, Some(&sync_ws))
+            })
+            .await;
+
+            if let Some(ref prev) = previous_owner {
+                if let Some(prev_snap) = runtime.get_ui_board_snapshot(&prev.board_id) {
+                    runtime.event_hub.publish(BoardEvent::BoardSnapshot {
+                        snapshot: prev_snap,
+                    });
+                }
+            }
+            let merged = runtime
+                .get_ui_board_snapshot(&bound.board_id)
+                .unwrap_or(bound);
+            runtime.event_hub.publish(BoardEvent::BoardSnapshot {
+                snapshot: merged.clone(),
+            });
+            runtime.publish_boards_updated(None, None);
+            let agy_conversations = runtime.publish_agy_conversations_updated().await;
+
+            let label = final_title.unwrap_or_else(|| cid.chars().take(8).collect());
+            let message = match previous_owner {
+                Some(prev) => format!("Moved `{label}` from \"{}\"", prev.title),
+                None => format!("Bound to `{label}`"),
+            };
+            UiDispatchResponse {
+                ok: true,
+                message: Some(message),
+                board: Some(merged),
+                boards: Some(runtime.list_ui_boards()),
+                agy_conversations: Some(agy_conversations),
+                ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::UnbindBoard { board_id } => {
+            let bid = board_id.trim().to_string();
+            let old_conv = runtime
+                .board
+                .get_snapshot(&bid)
+                .and_then(|b| b.bound_conversation_id);
+            let unbound = match runtime.board.unbind_board(&bid) {
+                Ok(b) => b,
+                Err(e) => return UiDispatchResponse::err(e),
+            };
+            if let Some(ref cid) = old_conv {
+                runtime.native.clear_board_summary_cache(cid);
+            }
+            let merged = runtime
+                .get_ui_board_snapshot(&unbound.board_id)
+                .unwrap_or(unbound);
+            runtime.event_hub.publish(BoardEvent::BoardSnapshot {
+                snapshot: merged.clone(),
+            });
+            runtime.publish_boards_updated(None, None);
+            let agy_conversations = runtime.publish_agy_conversations_updated().await;
+            UiDispatchResponse {
+                ok: true,
+                message: Some("Unbound from AGY conversation".to_string()),
+                board: Some(merged),
+                boards: Some(runtime.list_ui_boards()),
+                agy_conversations: Some(agy_conversations),
+                ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::SyncBoards => {
+            let deltas = runtime.sync_all_bound_boards().await;
+            for d in deltas {
+                for (bid, node) in d.upserts {
+                    runtime.event_hub.publish(BoardEvent::NodeUpsert { board_id: bid, node });
+                }
+                for (bid, node_id, item, revision) in d.detail_changed {
+                    runtime.event_hub.publish(BoardEvent::ItemUpsert {
+                        board_id: bid,
+                        node_id,
+                        item,
+                        revision,
+                    });
+                }
+            }
+            let mut boards = runtime.list_ui_boards();
+            let agy_conversations = runtime.native.discover_agy_conversations(&boards).await;
+            if runtime.backfill_bound_conversation_titles(&agy_conversations) {
+                boards = runtime.list_ui_boards();
+            }
+            let active_board = runtime
+                .get_active_board_hint()
+                .and_then(|id| runtime.get_ui_board_snapshot(&id));
+            runtime.event_hub.publish(BoardEvent::BoardsUpdated {
+                boards: boards.clone(),
+                active_board_id: None,
+                active_board_title: None,
+            });
+            runtime.event_hub.publish(BoardEvent::AgyConversationsUpdated {
+                conversations: agy_conversations.clone(),
+            });
+            UiDispatchResponse {
+                ok: true,
+                board: active_board,
+                boards: Some(boards),
+                agy_conversations: Some(agy_conversations),
+                ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::ForkNativeToPi {
+            board_id,
+            conversation_id,
+            node_id,
+            target_board_id,
+            model,
+            name,
+        } => {
+            let resolved_conv = conversation_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| {
+                    board_id
+                        .as_deref()
+                        .and_then(|bid| runtime.board.get_snapshot(bid))
+                        .and_then(|b| b.bound_conversation_id)
+                })
+                .or_else(|| {
+                    runtime
+                        .get_active_board_hint()
+                        .and_then(|bid| runtime.board.get_snapshot(&bid))
+                        .and_then(|b| b.bound_conversation_id)
+                });
+            let Some(cid) = resolved_conv else {
+                return UiDispatchResponse::err("No AGY conversation associated with this native subagent");
+            };
+            let dest_bid = target_board_id.or(board_id);
+            match runtime
+                .fork_native_to_pi(&cid, &node_id, dest_bid.as_deref(), model.as_deref(), name.as_deref())
+                .await
+            {
+                Ok((node, detail, final_bid)) => UiDispatchResponse {
+                    ok: true,
+                    message: Some(format!("Forked to @{} (ready for follow-up)", node.handle)),
+                    node: Some(node),
+                    detail: Some(detail),
+                    board: runtime.get_ui_board_snapshot(&final_bid),
+                    boards: Some(runtime.list_ui_boards()),
+                    ..Default::default()
+                },
+                Err(e) => UiDispatchResponse::err(e),
+            }
+        }
+
+        UiDispatchRequest::Fanout {
+            board_id,
+            workspace_cwd,
+            prompt,
+            models,
+            role,
+            mode,
+            thinking,
+            isolated,
+        } => {
+            let trimmed_prompt = prompt.trim().to_string();
+            if trimmed_prompt.is_empty() {
+                return UiDispatchResponse::err("Fanout requires a non-empty prompt");
+            }
+            let clean_models: Vec<String> = models
+                .into_iter()
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty())
+                .take(6)
+                .collect();
+            if clean_models.is_empty() {
+                return UiDispatchResponse::err("Select at least 1 model for /fanout");
+            }
+            let board = match runtime.resolve_or_create_ui_board(
+                board_id.as_deref(),
+                workspace_cwd.as_deref(),
+            ) {
+                Ok(b) => b,
+                Err(e) => return UiDispatchResponse::err(e),
+            };
+            let cwd = workspace_cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| board.workspace_cwd.clone());
+            let mut prepared_list = Vec::with_capacity(clean_models.len());
+            for m in clean_models {
+                let prepared = match runtime
+                    .prepare_node(SpawnNodeSpec {
+                        board_id: board.board_id.clone(),
+                        workspace_cwd: cwd.clone(),
+                        parent: ParentKind::Direct,
+                        depth: 0,
+                        role: Some(role.unwrap_or(crate::domain::AgentRole::Reviewer)),
+                        mode,
+                        model: Some(m),
+                        thinking,
+                        isolated: isolated.unwrap_or(false),
+                        name: None,
+                        task_brief: trimmed_prompt.clone(),
+                        initial_prompt: Some(trimmed_prompt.clone()),
+                        images: Vec::new(),
+                        context_from: Vec::new(),
+                    })
+                    .await
+                {
+                    Ok(p) => p,
+                    Err(e) => return UiDispatchResponse::err(e),
+                };
+                prepared_list.push(prepared);
+            }
+            let mut join_set = tokio::task::JoinSet::new();
+            for prepared in prepared_list {
+                let rt = Arc::clone(runtime);
+                join_set.spawn(async move { rt.launch_prepared_node(prepared).await });
+            }
+            let mut spawned = Vec::new();
+            let mut errs = Vec::new();
+            while let Some(res) = join_set.join_next().await {
+                match res {
+                    Ok(Ok(node)) => spawned.push(node),
+                    Ok(Err(e)) => errs.push(e),
+                    Err(e) => errs.push(format!("{e}")),
+                }
+            }
+            if spawned.is_empty() {
+                return UiDispatchResponse::err(format!("Fanout failed: {}", errs.join("; ")));
+            }
+            runtime.publish_boards_updated(None, None);
+            let msg = format!(
+                "Fanned out to {} {}",
+                spawned.len(),
+                if spawned.len() == 1 { "model" } else { "models" }
+            );
+            UiDispatchResponse {
+                ok: true,
+                message: Some(msg),
+                node: spawned.first().cloned(),
+                nodes: Some(spawned),
+                board: runtime.get_ui_board_snapshot(&board.board_id),
+                boards: Some(runtime.list_ui_boards()),
+                ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::RetryWithModel {
+            board_id,
+            node_id,
+            model,
+            thinking,
+        } => {
+            let Some((resolved_board_id, node)) =
+                resolve_ui_node(runtime, board_id.as_deref(), &node_id)
+            else {
+                return UiDispatchResponse::err(format!("Node `{node_id}` not found"));
+            };
+            let resolved = runtime.catalog.resolve_model(Some(&model)).await;
+            let canonical = resolved.model.unwrap_or(model);
+            let last_prompt = runtime
+                .pool
+                .get_detail_stream(&node.node_id)
+                .await
+                .ok()
+                .and_then(|s| {
+                    s.items
+                        .iter()
+                        .rev()
+                        .find(|it| it.role == TimelineRole::User)
+                        .and_then(|it| {
+                            it.blocks.iter().find_map(|b| match b {
+                                TimelineBlock::Text { text } if !text.trim().is_empty() => {
+                                    Some(text.clone())
+                                }
+                                _ => None,
+                            })
+                        })
+                })
+                .unwrap_or_else(|| node.task_brief.clone());
+            if last_prompt.trim().is_empty() {
+                return UiDispatchResponse::err("No previous prompt found to retry");
+            }
+            if let Err(e) = runtime
+                .pool
+                .set_model(&node.node_id, &canonical, thinking)
+                .await
+            {
+                return UiDispatchResponse::err(e);
+            }
+            runtime.snapshot_git_before_turn(&node).await;
+            if let Err(e) = runtime
+                .pool
+                .send_prompt(&node.node_id, &last_prompt, Vec::new())
+                .await
+            {
+                return UiDispatchResponse::err(e);
+            }
+            let updated = runtime
+                .board
+                .resolve_node(&resolved_board_id, &node.node_id)
+                .unwrap_or(node);
+            UiDispatchResponse {
+                ok: true,
+                message: Some(format!("Retrying with {}", util::short_model_label(&canonical))),
+                node: Some(updated),
+                ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::ApplyWorktree {
+            board_id,
+            node_id,
+            mode,
+            cleanup,
+        } => {
+            let Some((resolved_board_id, node)) =
+                resolve_ui_node(runtime, board_id.as_deref(), &node_id)
+            else {
+                return UiDispatchResponse::err(format!("Node `{node_id}` not found"));
+            };
+            let Some(wt) = node.worktree.clone() else {
+                return UiDispatchResponse::err("Node does not use an isolated git worktree");
+            };
+            let repo_cwd = runtime
+                .board
+                .get_snapshot(&resolved_board_id)
+                .map(|b| PathBuf::from(b.workspace_cwd))
+                .unwrap_or_else(|| PathBuf::from(&node.cwd));
+            let mode_norm = mode.trim().to_ascii_lowercase();
+            let commit_msg = format!("pi-slice(@{}): {}", node.handle, util::truncate_chars(&node.title, 60));
+            let wt_for_op = wt.clone();
+            let repo_for_op = repo_cwd.clone();
+            let outcome = tokio::task::spawn_blocking(move || match mode_norm.as_str() {
+                "commit_merge" | "merge" => {
+                    worktree::commit_and_merge_worktree(&repo_for_op, &wt_for_op, &commit_msg)
+                }
+                _ => worktree::apply_worktree_to_repo(&repo_for_op, &wt_for_op),
+            })
+            .await
+            .map_err(|e| format!("Worktree op failed: {e}"));
+
+            let msg = match outcome {
+                Ok(Ok(m)) => m,
+                Ok(Err(e)) | Err(e) => return UiDispatchResponse::err(e),
+            };
+
+            let mut updated_node = node.clone();
+            if cleanup.unwrap_or(false) {
+                let wt_rm = wt.clone();
+                let repo_rm = repo_cwd.clone();
+                let _ = tokio::task::spawn_blocking(move || worktree::remove_worktree(&repo_rm, &wt_rm)).await;
+                if let Ok(u) = runtime
+                    .board
+                    .update_node(&resolved_board_id, &node.node_id, |slot| {
+                        if let Some(ref mut w) = slot.worktree {
+                            w.merged_or_cleaned = true;
+                        }
+                    })
+                {
+                    updated_node = u;
+                    runtime.event_hub.publish(BoardEvent::NodeUpsert {
+                        board_id: resolved_board_id.clone(),
+                        node: updated_node.clone(),
+                    });
+                }
+            }
+            UiDispatchResponse {
+                ok: true,
+                message: Some(msg),
+                node: Some(updated_node),
+                board: runtime.get_ui_board_snapshot(&resolved_board_id),
+                ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::ListOrphanWorktrees => {
+            let data_dir = runtime.board.data_dir().to_path_buf();
+            let active = runtime.active_worktree_paths();
+            let orphans = tokio::task::spawn_blocking(move || {
+                worktree::list_orphan_worktrees(&data_dir, &active)
+            })
+            .await
+            .unwrap_or_default();
+            UiDispatchResponse {
+                ok: true,
+                orphan_worktrees: Some(orphans),
+                ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::PruneOrphanWorktrees { paths } => {
+            let data_dir = runtime.board.data_dir().to_path_buf();
+            let active = runtime.active_worktree_paths();
+            match tokio::task::spawn_blocking(move || {
+                worktree::prune_orphan_worktrees(&data_dir, &active, &paths)
+            })
+            .await
+            {
+                Ok(Ok(count)) => {
+                    let msg = if count == 0 {
+                        "No orphan worktrees to clean".to_string()
+                    } else {
+                        format!(
+                            "Cleaned {count} orphan {}",
+                            if count == 1 { "worktree" } else { "worktrees" }
+                        )
+                    };
+                    UiDispatchResponse {
+                        ok: true,
+                        message: Some(msg),
+                        orphan_worktrees: Some(Vec::new()),
+                        ..Default::default()
+                    }
+                }
+                Ok(Err(e)) => UiDispatchResponse::err(e),
+                Err(e) => UiDispatchResponse::err(format!("Prune task failed: {e}")),
             }
         }
 
@@ -755,7 +1288,11 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             for id in &settled_ids {
                 let _ = runtime.pool.kill_node(id).await;
             }
-            let hidden_native = runtime.native.hide_settled(&board.board_id);
+            let hidden_native = board
+                .bound_conversation_id
+                .as_deref()
+                .map(|cid| runtime.native.archive_settled(cid))
+                .unwrap_or(0);
             match runtime.board.clear_settled(&board.board_id) {
                 Ok(removed) => {
                     let count = removed.len();
@@ -824,6 +1361,60 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             file_path,
             max_items,
         } => {
+            if let Some((cid, nid)) = parse_native_history_uri(&file_path) {
+                let c_sync = cid.clone();
+                let n_mgr = Arc::clone(&runtime.native);
+                let _ = tokio::task::spawn_blocking(move || {
+                    n_mgr.sync_conversation(&c_sync, &c_sync, None)
+                })
+                .await;
+                let boards = runtime.list_ui_boards();
+                let meta_opt = runtime
+                    .native
+                    .list_native_history(&boards, None)
+                    .into_iter()
+                    .find(|m| m.conversation_id.as_deref() == Some(cid.as_str()) && m.node_id.as_deref() == Some(nid.as_str()));
+                return match runtime.native.load_detail_by_conv(Some(&cid), &cid, &nid) {
+                    Ok((_, detail)) => {
+                        let meta = meta_opt.unwrap_or_else(|| HistorySessionMeta {
+                            session_id: nid.clone(),
+                            file_path: file_path.clone(),
+                            title: nid.clone(),
+                            cwd: String::new(),
+                            model: None,
+                            brand: crate::domain::ProviderBrand::Other,
+                            message_count: detail.items.len(),
+                            preview: String::new(),
+                            created_at: 0,
+                            updated_at: 0,
+                            file_size: 0,
+                            live_status: None,
+                            live_activity_kind: None,
+                            terminal_status: None,
+                            last_error: None,
+                            board_only: Some(true),
+                            board_id: None,
+                            board_title: None,
+                            node_id: Some(nid),
+                            engine: Some(crate::domain::NodeEngine::AgyNative),
+                            archived: None,
+                            subagent_type: None,
+                            conversation_id: Some(cid),
+                            conversation_title: None,
+                        });
+                        UiDispatchResponse {
+                            ok: true,
+                            preview: Some(HistoryPreview {
+                                meta,
+                                items: detail.items,
+                                truncated: false,
+                            }),
+                            ..Default::default()
+                        }
+                    }
+                    Err(e) => UiDispatchResponse::err(e),
+                };
+            }
             if let Some((bid, nid)) = parse_board_history_uri(&file_path) {
                 match preview_board_history_node(runtime, &bid, &nid).await {
                     Ok(preview) => {
@@ -871,6 +1462,23 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&board.workspace_cwd);
 
+            if let Some((cid, nid)) = parse_native_history_uri(&file_path) {
+                return match runtime
+                    .fork_native_to_pi(&cid, &nid, Some(&board.board_id), None, name.as_deref())
+                    .await
+                {
+                    Ok((node, detail, final_bid)) => UiDispatchResponse {
+                        ok: true,
+                        message: Some(format!("Forked native subagent to @{}", node.handle)),
+                        node: Some(node),
+                        detail: Some(detail),
+                        board: runtime.get_ui_board_snapshot(&final_bid),
+                        boards: Some(runtime.list_ui_boards()),
+                        ..Default::default()
+                    },
+                    Err(e) => UiDispatchResponse::err(e),
+                };
+            }
             if let Some((src_bid, src_nid)) = parse_board_history_uri(&file_path) {
                 let Some(src_node) = runtime.board.resolve_node(&src_bid, &src_nid) else {
                     return UiDispatchResponse::err(format!("Board session `{src_nid}` not found"));
@@ -957,10 +1565,16 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             let Some(board_raw) = runtime.board.get_snapshot(bid) else {
                 return UiDispatchResponse::err(format!("Board `{board_id}` not found"));
             };
-            let b_sync = board_raw.board_id.clone();
-            let cwd_sync = board_raw.workspace_cwd.clone();
-            let native_mgr = Arc::clone(&runtime.native);
-            let _ = tokio::task::spawn_blocking(move || native_mgr.sync_board(&b_sync, Some(&cwd_sync))).await;
+            if let Some(ref conv_id) = board_raw.bound_conversation_id {
+                let cid = conv_id.clone();
+                let b_sync = board_raw.board_id.clone();
+                let cwd_sync = board_raw.workspace_cwd.clone();
+                let native_mgr = Arc::clone(&runtime.native);
+                let _ = tokio::task::spawn_blocking(move || {
+                    native_mgr.sync_conversation(&cid, &b_sync, Some(&cwd_sync))
+                })
+                .await;
+            }
             let board = runtime
                 .get_ui_board_snapshot(&board_raw.board_id)
                 .unwrap_or(board_raw);
@@ -1010,6 +1624,9 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
         UiDispatchRequest::RenameBoard { board_id, title } => {
             match runtime.board.rename_board(board_id.trim(), &title) {
                 Ok(board) => {
+                    if let Some(ref cid) = board.bound_conversation_id {
+                        runtime.native.update_hint_alias(cid, &board.title);
+                    }
                     let merged = runtime
                         .get_ui_board_snapshot(&board.board_id)
                         .unwrap_or(board);
@@ -1017,11 +1634,13 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                         snapshot: merged.clone(),
                     });
                     runtime.publish_boards_updated(None, None);
+                    let agy_conversations = runtime.publish_agy_conversations_updated().await;
                     UiDispatchResponse {
                         ok: true,
                         message: Some(format!("Renamed board to \"{}\"", merged.title)),
                         board: Some(merged),
                         boards: Some(runtime.list_ui_boards()),
+                        agy_conversations: Some(agy_conversations),
                         ..Default::default()
                     }
                 }
@@ -1069,10 +1688,14 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             for node in &existing.nodes {
                 let _ = runtime.pool.kill_node(&node.node_id).await;
             }
+            if let Some(ref cid) = existing.bound_conversation_id {
+                runtime.native.clear_board_summary_cache(cid);
+            }
             if let Err(e) = runtime.board.delete_board(&target_id) {
                 return UiDispatchResponse::err(e);
             }
             runtime.publish_boards_updated(None, None);
+            let agy_conversations = runtime.publish_agy_conversations_updated().await;
             let remaining = runtime.list_ui_boards();
             let current_active = if !was_active {
                 runtime
@@ -1099,6 +1722,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 board: next_board,
                 boards: Some(remaining),
                 event_cursor: Some(runtime.event_hub.current_cursor()),
+                agy_conversations: Some(agy_conversations),
                 ..Default::default()
             }
         }
@@ -1111,12 +1735,24 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
                     .or_else(|| runtime.get_active_board_hint());
-                if let Some(ref bid) = resolved_bid {
-                    let b_sync = bid.clone();
+                let resolved_conv = resolved_bid
+                    .as_deref()
+                    .and_then(|bid| runtime.board.get_snapshot(bid))
+                    .and_then(|b| b.bound_conversation_id);
+                if let Some(ref cid) = resolved_conv {
+                    let c_sync = cid.clone();
+                    let b_sync = resolved_bid.clone().unwrap_or_else(|| cid.clone());
                     let native_mgr = Arc::clone(&runtime.native);
-                    let _ = tokio::task::spawn_blocking(move || native_mgr.sync_board(&b_sync, None)).await;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        native_mgr.sync_conversation(&c_sync, &b_sync, None)
+                    })
+                    .await;
                 }
-                return match runtime.native.load_detail(resolved_bid.as_deref(), &node_id) {
+                let target_bid = resolved_bid.as_deref().unwrap_or("");
+                return match runtime
+                    .native
+                    .load_detail_by_conv(resolved_conv.as_deref(), target_bid, &node_id)
+                {
                     Ok((node, detail)) => UiDispatchResponse {
                         ok: true,
                         node: Some(node),
@@ -1296,17 +1932,36 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             let mut cache_read = 0u64;
             let mut cache_write = 0u64;
             let mut msg_count = 0usize;
+            let mut turns = Vec::new();
             if let Some(ref d) = detail {
                 msg_count = d.items.len();
+                let mut turn_idx = 0usize;
                 for it in &d.items {
                     if let Some(u) = it.usage {
+                        turn_idx += 1;
                         input_tokens = input_tokens.saturating_add(u.input);
                         output_tokens = output_tokens.saturating_add(u.output);
                         cache_read = cache_read.saturating_add(u.cache_read);
                         cache_write = cache_write.saturating_add(u.cache_write);
+                        turns.push(TurnTelemetry {
+                            turn_index: turn_idx,
+                            model: it.model.clone().or_else(|| node.model.clone()),
+                            input_tokens: u.input,
+                            output_tokens: u.output,
+                            cache_read: u.cache_read,
+                            cache_write: u.cache_write,
+                            total_tokens: u.total,
+                            timestamp: it.created_at,
+                        });
                     }
                 }
             }
+            let prompt_tokens = input_tokens.saturating_add(cache_read).saturating_add(cache_write);
+            let cache_hit_rate = if prompt_tokens > 0 {
+                Some(((cache_read as f64 / prompt_tokens as f64) * 100.0) as f32)
+            } else {
+                None
+            };
             let mut token_total = node
                 .token_total
                 .max(input_tokens + output_tokens + cache_read + cache_write);
@@ -1348,6 +2003,8 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 worktree_path: node.worktree.as_ref().map(|w| w.path.clone()),
                 diff_stat: node.diff_stat.clone(),
                 touched_files: node.touched_files.clone(),
+                cache_hit_rate,
+                turns,
             };
             UiDispatchResponse {
                 ok: true,
@@ -1680,6 +2337,7 @@ async fn record_agy_intervention_if_needed(
 }
 
 const BOARD_HISTORY_PREFIX: &str = "board://";
+const NATIVE_HISTORY_PREFIX: &str = "native://";
 
 fn parse_board_history_uri(raw: &str) -> Option<(String, String)> {
     let rest = raw.trim().strip_prefix(BOARD_HISTORY_PREFIX)?;
@@ -1688,6 +2346,15 @@ fn parse_board_history_uri(raw: &str) -> Option<(String, String)> {
         return None;
     }
     Some((board_id.to_string(), node_id.to_string()))
+}
+
+fn parse_native_history_uri(raw: &str) -> Option<(String, String)> {
+    let rest = raw.trim().strip_prefix(NATIVE_HISTORY_PREFIX)?;
+    let (conv_id, node_id) = rest.split_once('/')?;
+    if conv_id.is_empty() || node_id.is_empty() {
+        return None;
+    }
+    Some((conv_id.to_string(), node_id.to_string()))
 }
 
 fn node_status_keyword(status: NodeStatus) -> &'static str {
@@ -1758,6 +2425,11 @@ fn synthesize_board_history_meta(
         board_id: Some(board_id),
         board_title: Some(board_title),
         node_id: Some(node.node_id.clone()),
+        engine: Some(crate::domain::NodeEngine::Pi),
+        archived: Some(false),
+        subagent_type: None,
+        conversation_id: None,
+        conversation_title: None,
     }
 }
 
@@ -1777,6 +2449,14 @@ async fn build_merged_history(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
     let board_nodes = runtime.board.list_all_board_nodes_for_history();
+    let ui_boards = runtime.list_ui_boards();
+    let native_mgr = Arc::clone(&runtime.native);
+    let q_native = query.map(ToString::to_string);
+    let native_items = tokio::task::spawn_blocking(move || {
+        native_mgr.list_native_history(&ui_boards, q_native.as_deref())
+    })
+    .await
+    .unwrap_or_default();
 
     let scan_query = q_owned.clone();
     let scan_cwd = cwd_owned.clone();
@@ -1907,6 +2587,8 @@ async fn build_merged_history(
             }
             merged.push(synthesize_board_history_meta(bid, btitle, &node));
         }
+
+        merged.extend(native_items);
 
         merged.sort_by(|a, b| {
             b.updated_at
@@ -2072,6 +2754,7 @@ mod tests {
             last_error: Some("429 quota exceeded".into()),
             engine: crate::domain::NodeEngine::Pi,
             native_meta: None,
+            handoff_context: None,
         };
         runtime
             .board
@@ -2139,6 +2822,92 @@ mod tests {
             Some(active.board_id.as_str())
         );
         assert_eq!(resp.boards.unwrap_or_default().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn bind_unbind_fork_native_to_pi_and_handoff_consume_work() {
+        let tmp = std::env::temp_dir().join(format!("pi-slice-bind-fork-{}", util::uuid_v7()));
+        let data_dir = tmp.join("data");
+        let sessions_dir = tmp.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let runtime = AppRuntime::start_with_dirs(data_dir.clone(), sessions_dir)
+            .await
+            .unwrap();
+
+        let conv_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+        let pre = serde_json::json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": conv_id,
+            "cwd": "/tmp/paper1",
+            "stepIdx": 1,
+            "toolCall": {
+                "id": "ncall-1",
+                "name": "invoke_subagent",
+                "args": { "TypeName": "research", "Role": "Stage Verifier", "Prompt": "Audit stage 4" }
+            }
+        })
+        .to_string();
+        crate::hook::process_hook_payload_with_data_dir(&pre, Some(&data_dir));
+
+        let board = runtime.board.create_board("/tmp/other", Some("Paper Board")).unwrap();
+        let bind_resp = execute_dispatch(
+            &runtime,
+            UiDispatchRequest::BindBoard {
+                board_id: board.board_id.clone(),
+                conversation_id: conv_id.to_string(),
+                title: Some("paper1 v0.4".to_string()),
+                workspace_cwd: Some("/tmp/paper1".to_string()),
+            },
+        )
+        .await;
+        assert!(bind_resp.ok);
+        let bound_board = bind_resp.board.unwrap();
+        assert_eq!(bound_board.bound_conversation_id.as_deref(), Some(conv_id));
+        assert_eq!(bound_board.workspace_cwd, "/tmp/paper1");
+        assert_eq!(bound_board.nodes.len(), 1);
+        assert_eq!(bound_board.nodes[0].node_id, "agy-native:ncall-1");
+
+        // Fork native to idle Pi node with staged handoff context.
+        let fork_resp = execute_dispatch(
+            &runtime,
+            UiDispatchRequest::ForkNativeToPi {
+                board_id: Some(board.board_id.clone()),
+                conversation_id: Some(conv_id.to_string()),
+                node_id: "agy-native:ncall-1".to_string(),
+                target_board_id: None,
+                model: None,
+                name: None,
+            },
+        )
+        .await;
+        assert!(fork_resp.ok);
+        let pi_node = fork_resp.node.unwrap();
+        assert_eq!(pi_node.status, NodeStatus::Idle);
+        assert!(pi_node.handoff_context.is_some());
+
+        // Consuming handoff prepends context once and clears it from storage.
+        let first_prompt = runtime
+            .consume_handoff_context(&board.board_id, &pi_node, "Follow up question")
+            .await;
+        assert!(first_prompt.contains("Stage Verifier"));
+        assert!(first_prompt.contains("Follow up question"));
+        let cleared = runtime.board.resolve_node(&board.board_id, &pi_node.node_id).unwrap();
+        assert!(cleared.handoff_context.is_none());
+
+        // Unbind removes native projection from the board immediately.
+        let unbind_resp = execute_dispatch(
+            &runtime,
+            UiDispatchRequest::UnbindBoard {
+                board_id: board.board_id.clone(),
+            },
+        )
+        .await;
+        assert!(unbind_resp.ok);
+        let after = unbind_resp.board.unwrap();
+        assert!(after.bound_conversation_id.is_none());
+        assert!(after.nodes.iter().all(|n| !crate::native::is_native_node_id(&n.node_id)));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

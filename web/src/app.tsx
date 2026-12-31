@@ -24,6 +24,7 @@ import { CliComposer } from "./composer/CliComposer";
 import { BeamToAgyIcon, BrandIcon, GridOverviewIcon, HistoryIcon } from "./icons";
 import {
   activeView,
+  agyConversations,
   applyBoardSnapshot,
   backToOverview,
   boardMeta,
@@ -69,6 +70,7 @@ import {
   setNodeDetailStream,
 } from "./store/streams";
 import type {
+  AgyConversationSummary,
   HistoryPreview,
   HistorySessionMeta,
   PiOpenHint,
@@ -81,7 +83,7 @@ import { BoardSwitcher } from "./views/BoardSwitcher";
 import { DetailView } from "./views/DetailView";
 import { GlobalBoardsView } from "./views/GlobalBoardsView";
 import { HistorySheet } from "./views/HistorySheet";
-import { ActiveSummaryPill, HiddenNativeBar, OverviewView } from "./views/OverviewView";
+import { ActiveSummaryPill, OverviewView } from "./views/OverviewView";
 import { RelationshipGraph } from "./views/RelationshipGraph";
 
 const EMPTY_NODE_SIGNAL = getNodeSignal("__empty__");
@@ -110,6 +112,12 @@ function attachBoardId(
     case "rename_board":
     case "prune_empty_boards":
     case "focus_panel":
+    case "list_agy_conversations":
+    case "sync_boards":
+    case "bind_board":
+    case "unbind_board":
+    case "list_orphan_worktrees":
+    case "prune_orphan_worktrees":
     case "reload_catalog":
     case "set_scoped_models":
     case "auth_list_providers":
@@ -128,7 +136,6 @@ function attachBoardId(
 function App() {
   const [canDock, setCanDock] = useState<boolean>(true);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
-  const [restoringNative, setRestoringNative] = useState<boolean>(false);
   const [historySessions, setHistorySessions] = useState<HistorySessionMeta[]>(
     [],
   );
@@ -358,6 +365,9 @@ function App() {
           if (res.boards) {
             boardsList.value = res.boards;
           }
+          if (res.agyConversations) {
+            agyConversations.value = res.agyConversations;
+          }
           if (res.models) {
             modelsCatalog.value = res.models;
           }
@@ -520,7 +530,7 @@ function App() {
       if (selectedNodeId.peek() === nodeId) {
         backToOverview();
       }
-      void handleDispatch({ action: "hide_native", nodeId }).then((res) => {
+      void handleDispatch({ action: "archive_native", nodeId }).then((res) => {
         if (!res.ok && res.error) {
           showToast("error", res.error);
         } else if (res.board) {
@@ -537,26 +547,75 @@ function App() {
     [handleDispatch],
   );
 
-  const handleRestoreNative = useCallback(() => {
-    setRestoringNative(true);
-    void handleDispatch({ action: "restore_native" })
-      .then((res) => {
+  const handleBindBoard = useCallback(
+    (boardId: string, conv: AgyConversationSummary) => {
+      void handleDispatch({
+        action: "bind_board",
+        boardId,
+        conversationId: conv.conversationId,
+        title: conv.title,
+        ...(conv.workspaceCwd ? { workspaceCwd: conv.workspaceCwd } : {}),
+      }).then((res) => {
         if (!res.ok && res.error) {
           showToast("error", res.error);
-        } else if (res.board) {
-          applyBoardSnapshot(res.board, true);
-        }
-        if (res.boards) {
-          boardsList.value = res.boards;
-        }
-        if (res.ok && res.message) {
+        } else if (res.message) {
           showToast("info", res.message);
         }
-      })
-      .finally(() => {
-        setRestoringNative(false);
       });
+    },
+    [handleDispatch],
+  );
+
+  const handleUnbindBoard = useCallback(
+    (boardId: string) => {
+      void handleDispatch({ action: "unbind_board", boardId }).then((res) => {
+        if (!res.ok && res.error) {
+          showToast("error", res.error);
+        } else if (res.message) {
+          showToast("info", res.message);
+        }
+      });
+    },
+    [handleDispatch],
+  );
+
+  const handleRefreshAgyConversations = useCallback(async () => {
+    await handleDispatch({ action: "list_agy_conversations" });
   }, [handleDispatch]);
+
+  const handleOpenGlobalSynced = useCallback(() => {
+    openGlobalView();
+    void handleDispatch({ action: "sync_boards" });
+  }, [handleDispatch]);
+
+  const handleForkNativeToPi = useCallback(
+    (nodeId: string) => {
+      void handleDispatch({ action: "fork_native_to_pi", nodeId }).then((res) => {
+        if (!res.ok) {
+          if (res.error) showToast("error", res.error);
+          return;
+        }
+        if (res.message) showToast("info", res.message);
+        if (res.node) {
+          openNodeDetail(res.node.nodeId);
+        }
+      });
+    },
+    [handleDispatch],
+  );
+
+  const handleRetryWithModel = useCallback(
+    (nodeId: string, model: string) => {
+      void handleDispatch({ action: "retry_with_model", nodeId, model }).then((res) => {
+        if (!res.ok && res.error) {
+          showToast("error", res.error);
+        } else if (res.message) {
+          showToast("info", res.message);
+        }
+      });
+    },
+    [handleDispatch],
+  );
 
   const handleDeleteNode = useCallback(
     (nodeId: string) => {
@@ -675,22 +734,43 @@ function App() {
     });
   }, [handleDispatch]);
 
-  const handleCreateBoardFromGlobal = useCallback(async (): Promise<
-    string | null
-  > => {
-    const ws = boardMeta.peek()?.workspaceCwd || lastWorkspaceCwdRef.current;
-    loadedDetailIdsRef.current.clear();
-    const res = await handleDispatch({
-      action: "create_board",
-      ...(ws ? { workspaceCwd: ws } : {}),
-    });
-    if (!res.ok) {
-      if (res.error) showToast("error", res.error);
-      return null;
-    }
-    if (res.message) showToast("info", res.message);
-    return res.board?.boardId ?? null;
-  }, [handleDispatch]);
+  const handleCreateBoardFromGlobal = useCallback(
+    async (bindConv?: AgyConversationSummary): Promise<string | null> => {
+      const ws =
+        bindConv?.workspaceCwd ||
+        boardMeta.peek()?.workspaceCwd ||
+        lastWorkspaceCwdRef.current;
+      loadedDetailIdsRef.current.clear();
+      const res = await handleDispatch({
+        action: "create_board",
+        ...(ws ? { workspaceCwd: ws } : {}),
+        ...(bindConv ? { title: bindConv.title } : {}),
+      });
+      if (!res.ok) {
+        if (res.error) showToast("error", res.error);
+        return null;
+      }
+      const newId = res.board?.boardId ?? null;
+      if (newId && bindConv) {
+        const bindRes = await handleDispatch({
+          action: "bind_board",
+          boardId: newId,
+          conversationId: bindConv.conversationId,
+          title: bindConv.title,
+          ...(bindConv.workspaceCwd ? { workspaceCwd: bindConv.workspaceCwd } : {}),
+        });
+        if (bindRes.ok && bindRes.message) {
+          showToast("info", bindRes.message);
+        } else if (!bindRes.ok && bindRes.error) {
+          showToast("error", bindRes.error);
+        }
+      } else if (res.message) {
+        showToast("info", res.message);
+      }
+      return newId;
+    },
+    [handleDispatch],
+  );
 
   const handleRenameBoard = useCallback(
     (boardId: string, title: string) => {
@@ -951,6 +1031,24 @@ function App() {
     void fetchHistory("");
   }, [fetchHistory]);
 
+  const handleRestoreNativeItem = useCallback(
+    (conversationId: string, nodeId: string) => {
+      void handleDispatch({
+        action: "restore_native",
+        conversationId,
+        nodeId,
+      }).then((res) => {
+        if (!res.ok && res.error) {
+          showToast("error", res.error);
+        } else if (res.message) {
+          showToast("info", res.message);
+          void fetchHistory("");
+        }
+      });
+    },
+    [handleDispatch, fetchHistory],
+  );
+
   const handleCloseHistory = useCallback(() => {
     historyOpen.value = false;
   }, []);
@@ -1056,7 +1154,7 @@ function App() {
       onBeamToAgy={handleBeamNodesToAgy}
       onSendToAgy={handleSendToAgy}
       onOpenHistory={handleOpenHistory}
-      onOpenGlobal={openGlobalView}
+      onOpenGlobal={handleOpenGlobalSynced}
       onOpenExternal={handleOpenExternal}
       onSelectNode={focusNodeAndLoad}
       onBackToOverview={backToOverview}
@@ -1085,6 +1183,9 @@ function App() {
               onRenameBoard={handleRenameBoard}
               onDeleteBoard={handleDeleteBoard}
               onPruneEmptyBoards={handlePruneEmptyBoards}
+              onBindBoard={handleBindBoard}
+              onUnbindBoard={handleUnbindBoard}
+              onRefreshConversations={handleRefreshAgyConversations}
               onOpenHistory={handleOpenHistory}
               onCloseGlobal={backToOverview}
               onMoveNode={handleMoveNodeFromGlobal}
@@ -1101,7 +1202,7 @@ function App() {
                     class="pi-icon-btn pi-global-crumb-btn"
                     title="Global"
                     aria-label="Global boards overview"
-                    onClick={openGlobalView}
+                    onClick={handleOpenGlobalSynced}
                   >
                     <GridOverviewIcon size={15} />
                   </button>
@@ -1136,10 +1237,6 @@ function App() {
                   selectedNodeId={curNodeId}
                   compact={true}
                 />
-                <HiddenNativeBar
-                  onRestoreNative={handleRestoreNative}
-                  disabled={restoringNative}
-                />
               </div>
             </aside>
             <section class="pi-detail-pane">
@@ -1156,7 +1253,10 @@ function App() {
                 onDelete={handleDeleteNode}
                 onRename={handleRenameNode}
                 onRetry={handleRetryNode}
+                onRetryWithModel={handleRetryWithModel}
                 onForkNode={handleForkNode}
+                onForkNativeToPi={handleForkNativeToPi}
+                models={catalog}
                 boards={boardsList.value}
                 currentBoardId={meta?.boardId ?? ""}
                 onOpenFile={(fileRef) =>
@@ -1185,7 +1285,10 @@ function App() {
               onDelete={handleDeleteNode}
               onRename={handleRenameNode}
               onRetry={handleRetryNode}
+              onRetryWithModel={handleRetryWithModel}
               onForkNode={handleForkNode}
+              onForkNativeToPi={handleForkNativeToPi}
+              models={catalog}
               boards={boardsList.value}
               currentBoardId={meta?.boardId ?? ""}
               onOpenFile={(fileRef) =>
@@ -1202,21 +1305,25 @@ function App() {
             <OverviewView
               isWide={isWideOverview}
               canDockToAgy={canDock}
+              models={catalog}
               onSelectNode={focusNodeAndLoad}
               onBeamToAgy={handleBeamSingleNode}
               onAbortNode={handleAbortNode}
               onDeleteNode={handleDeleteNode}
               onClearSettled={handleClearSettled}
-              onRestoreNative={handleRestoreNative}
-              restoringNative={restoringNative}
               onOpenHistory={handleOpenHistory}
               onSwitchBoard={handleSwitchBoard}
               onDeleteBoard={handleDeleteBoard}
               onCreateBoard={handleCreateBoard}
               onRenameBoard={handleRenameBoard}
               onPruneEmptyBoards={handlePruneEmptyBoards}
+              onBindBoard={handleBindBoard}
+              onUnbindBoard={handleUnbindBoard}
+              onRefreshConversations={handleRefreshAgyConversations}
               onForkNode={handleForkNode}
-              onOpenGlobal={openGlobalView}
+              onForkNativeToPi={handleForkNativeToPi}
+              onRetryWithModel={handleRetryWithModel}
+              onOpenGlobal={handleOpenGlobalSynced}
               onQuickCommand={handleQuickCommand}
               onOpenFile={handleOpenFile}
             />
@@ -1238,6 +1345,7 @@ function App() {
         onSearch={(q) => void fetchHistory(q)}
         onSelectPreview={handleSelectHistoryPreview}
         onPull={handlePullHistory}
+        onRestoreNative={handleRestoreNativeItem}
         onJumpToNode={handleJumpToNodeFromHistory}
         onDeleteSession={handleDeleteHistory}
         renderBrandIcon={renderBrandGlyph}
