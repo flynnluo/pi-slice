@@ -32,6 +32,7 @@ export interface HistorySheetProps {
   preview: HistoryPreview | null;
   previewLoading: boolean;
   workspaceCwd: string;
+  currentBoundConversationId?: string | null;
   onClose: () => void;
   onSearch: (query: string) => void;
   onSelectPreview: (filePath: string) => void;
@@ -93,14 +94,46 @@ function compactCwd(cwd: string): string {
   return `…/${parts.slice(-2).join("/")}`;
 }
 
-/** Strips raw markdown tokens and leaked XML `<tool_call>` tags for crisp card snippets. */
+/** Unwraps escaped JSON strings/newlines, strips markdown chrome, preserves snake_case identifiers. */
 function cleanMarkdownSnippet(raw: string): string {
   if (!raw) return "";
-  return sanitizeXmlToolCalls(raw)
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/^\s*[-*+>]+\s+/gm, "")
-    .replace(/[*_`~]/g, "")
+  let text = raw.trim();
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (typeof parsed === "string") text = parsed;
+    } catch {
+      text = text.slice(1, -1);
+    }
+  }
+  if (text.includes("\\n") || text.includes("\\r\\n")) {
+    text = text
+      .replace(/\\r\\n/g, "\n")
+      .replace(/\\n/g, "\n")
+      .replace(/\\t/g, " ")
+      .replace(/\\"/g, '"');
+  }
+  text = sanitizeXmlToolCalls(text).replace(/```[\s\S]*?```/g, " ");
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (
+    lines.length > 1 &&
+    /^(yaml|yml|json|toml|markdown|md|sh|bash|text)$/i.test(lines[0])
+  ) {
+    lines.shift();
+  }
+  return lines
+    .join(" ")
+    .replace(/(^|\s)#{1,6}\s+/g, "$1")
+    .replace(/(^|\s)[-*+>]+\s+/g, "$1")
+    .replace(/\*\*/g, "")
+    .replace(/__/g, "")
+    .replace(/~~/g, "")
+    .replace(/`/g, "")
+    .replace(/(^|\s)\*(\S)/g, "$1$2")
+    .replace(/(\S)\*(\s|$)/g, "$1$2")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -285,6 +318,7 @@ export function HistorySheet({
   preview,
   previewLoading,
   workspaceCwd,
+  currentBoundConversationId = null,
   onClose,
   onSearch,
   onSelectPreview,
@@ -295,38 +329,56 @@ export function HistorySheet({
   renderBrandIcon,
 }: HistorySheetProps) {
   const [query, setQuery] = useState("");
-  const [engineTab, setEngineTab] = useState<"all" | "pi" | "native">("all");
+  const [engineTab, setEngineTab] = useState<"pi" | "native">("pi");
   const [workspaceOnly, setWorkspaceOnly] = useState(Boolean(workspaceCwd));
   const [issuesOnly, setIssuesOnly] = useState(false);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
   const [deletingPath, setDeletingPath] = useState<string | null>(null);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<number | null>(null);
+  const prevOpenRef = useRef<boolean>(false);
 
   useEffect(() => {
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
     if (!open) {
       setSelectedPath(null);
       setConfirmDeletePath(null);
       return;
     }
+    if (justOpened && workspaceCwd) {
+      setWorkspaceOnly(true);
+    }
     const raf = requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
     return () => cancelAnimationFrame(raf);
-  }, [open]);
+  }, [open, workspaceCwd]);
 
-  const scopeSessions = useMemo(() => {
-    const byEngine =
-      engineTab === "all"
-        ? sessions
-        : engineTab === "native"
-          ? sessions.filter((s) => s.engine === "agy_native")
-          : sessions.filter((s) => s.engine !== "agy_native");
-    if (!workspaceOnly || !workspaceCwd) return byEngine;
-    return byEngine.filter((s) => matchesWorkspace(s.cwd, workspaceCwd));
-  }, [sessions, engineTab, workspaceOnly, workspaceCwd]);
+  const wsSessions = useMemo(() => {
+    if (!workspaceOnly || !workspaceCwd) return sessions;
+    return sessions.filter((s) => matchesWorkspace(s.cwd, workspaceCwd));
+  }, [sessions, workspaceOnly, workspaceCwd]);
+
+  const piScopeSessions = useMemo(
+    () => wsSessions.filter((s) => s.engine !== "agy_native"),
+    [wsSessions],
+  );
+  const nativeScopeSessions = useMemo(
+    () => wsSessions.filter((s) => s.engine === "agy_native"),
+    [wsSessions],
+  );
+
+  const scopeSessions = engineTab === "pi" ? piScopeSessions : nativeScopeSessions;
+  const otherTabMatches =
+    query.trim().length > 0
+      ? engineTab === "pi"
+        ? nativeScopeSessions.length
+        : piScopeSessions.length
+      : 0;
 
   const issueStats = useMemo(() => {
     let count = 0;
@@ -355,6 +407,68 @@ export function HistorySheet({
     if (!issuesOnly) return scopeSessions;
     return scopeSessions.filter(isIssueSession);
   }, [scopeSessions, issuesOnly]);
+
+  const pastPiSessions = useMemo(
+    () =>
+      engineTab === "pi"
+        ? filteredSessions.filter((s) => !(s.boardId && s.nodeId))
+        : [],
+    [engineTab, filteredSessions],
+  );
+  const mountedPiSessions = useMemo(
+    () =>
+      engineTab === "pi"
+        ? filteredSessions.filter((s) => Boolean(s.boardId && s.nodeId))
+        : [],
+    [engineTab, filteredSessions],
+  );
+
+  const nativeGroups = useMemo(() => {
+    if (engineTab !== "native") return [];
+    const map = new Map<
+      string,
+      {
+        key: string;
+        conversationId: string | null;
+        title: string;
+        isCurrentBoard: boolean;
+        latestUpdatedAt: number;
+        items: HistorySessionMeta[];
+      }
+    >();
+    for (const s of filteredSessions) {
+      const key = s.conversationId || s.conversationTitle || "other";
+      const isCurrentBoard = Boolean(
+        currentBoundConversationId && s.conversationId === currentBoundConversationId,
+      );
+      const existing = map.get(key);
+      if (existing) {
+        existing.items.push(s);
+        if (s.updatedAt > existing.latestUpdatedAt) {
+          existing.latestUpdatedAt = s.updatedAt;
+        }
+        if (isCurrentBoard) existing.isCurrentBoard = true;
+      } else {
+        map.set(key, {
+          key,
+          conversationId: s.conversationId ?? null,
+          title:
+            s.conversationTitle?.trim() ||
+            s.boardTitle?.trim() ||
+            (s.conversationId ? `AGY ${s.conversationId.slice(0, 8)}` : "AGY Conversation"),
+          isCurrentBoard,
+          latestUpdatedAt: s.updatedAt,
+          items: [s],
+        });
+      }
+    }
+    const groups = Array.from(map.values());
+    groups.sort((a, b) => {
+      if (a.isCurrentBoard !== b.isCurrentBoard) return a.isCurrentBoard ? -1 : 1;
+      return b.latestUpdatedAt - a.latestUpdatedAt;
+    });
+    return groups;
+  }, [engineTab, filteredSessions, currentBoundConversationId]);
 
   useEffect(() => {
     if (!open) return;
@@ -495,15 +609,234 @@ export function HistorySheet({
   const showList = isWide || !inPreview;
   const showPreview = isWide || inPreview;
 
+  const renderSessionCard = (session: HistorySessionMeta) => {
+    const isConfirming = confirmDeletePath === session.filePath;
+    const isDeleting = deletingPath === session.filePath;
+    const isSelected = selectedPath === session.filePath;
+    const snippet = cleanMarkdownSnippet(session.preview);
+    const isMounted = Boolean(session.boardId && session.nodeId);
+    const isNativeRow = session.engine === "agy_native";
+    const isArchivedNative = isNativeRow && Boolean(session.archived);
+    const effectiveStatus = resolveEffectiveStatus(session);
+    const isLiveRunning =
+      !isArchivedNative &&
+      session.liveStatus != null &&
+      isActiveStatus(session.liveStatus);
+    const showStatusLed =
+      !isArchivedNative &&
+      (isLiveRunning || effectiveStatus === "error" || effectiveStatus === "aborted");
+    const metaParts: string[] = [
+      isNativeRow ? session.subagentType || "native" : shortModel(session.model),
+    ];
+    metaParts.push(
+      `${session.messageCount} ${session.messageCount === 1 ? "msg" : "msgs"}`,
+    );
+    if (!isNativeRow && session.cwd) {
+      metaParts.push(compactCwd(session.cwd));
+    }
+
+    return (
+      <div
+        key={session.filePath}
+        data-session-path={session.filePath}
+        class={`hs-session-card${isNativeRow ? " is-native-row" : ""}${isSelected ? " is-selected" : ""}${effectiveStatus === "error" && !isArchivedNative ? " is-err-card" : effectiveStatus === "aborted" && !isArchivedNative ? " is-abort-card" : ""}${isConfirming ? " is-confirming" : ""}${isConfirming && isLiveRunning ? " is-confirm-running" : ""}`}
+      >
+        <button
+          type="button"
+          role="option"
+          aria-selected={isSelected}
+          class="hs-session-row"
+          onClick={() => handleOpenPreview(session.filePath)}
+        >
+          <div class="hs-session-top">
+            <div class="hs-session-brand">
+              {isNativeRow ? (
+                <span class="hs-brand-icon">
+                  <AntigravityHubIcon size={14} />
+                </span>
+              ) : renderBrandIcon ? (
+                <span class="hs-brand-icon">
+                  {renderBrandIcon(session.brand, 15)}
+                </span>
+              ) : null}
+              <span class="hs-session-title">
+                {session.title || session.sessionId.slice(0, 8)}
+              </span>
+              {isNativeRow && session.subagentType ? (
+                <span class="hs-native-tag">{session.subagentType}</span>
+              ) : null}
+              {isArchivedNative ? (
+                <span class="hs-archived-tag">Archived</span>
+              ) : null}
+              {showStatusLed && effectiveStatus ? (
+                <StatusLed
+                  status={effectiveStatus}
+                  activityKind={session.liveActivityKind}
+                  size="sm"
+                />
+              ) : null}
+              {!isNativeRow && isMounted && session.boardTitle ? (
+                <span class="hs-board-tag" title={`Mounted on ${session.boardTitle}`}>
+                  {session.boardTitle}
+                </span>
+              ) : null}
+            </div>
+            <div class="hs-card-right-slot" aria-hidden={isConfirming || undefined}>
+              <span class="hs-session-time">
+                {formatRelativeTime(session.updatedAt)}
+              </span>
+            </div>
+          </div>
+
+          {isConfirming && isLiveRunning ? (
+            <div class="hs-live-warn-strip" role="alert">
+              Running on {session.boardTitle || "a board"} — stop &amp; delete?
+            </div>
+          ) : null}
+
+          <div class="hs-session-meta" title={!isNativeRow ? session.cwd || undefined : undefined}>
+            {metaParts.join(" · ")}
+          </div>
+
+          {effectiveStatus === "error" && session.lastError ? (
+            <div class="hs-session-error-line">{session.lastError}</div>
+          ) : snippet ? (
+            <div class="hs-session-snippet">{snippet}</div>
+          ) : effectiveStatus === "aborted" ? (
+            <div class="hs-session-abort-line">Aborted before completion.</div>
+          ) : null}
+        </button>
+
+        <div
+          class={`hs-row-action-overlay${isConfirming ? " is-confirming" : ""}`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {isConfirming && onDeleteSession ? (
+            <div class="pi-del-confirm-icons">
+              <button
+                type="button"
+                class="pi-del-cancel-btn"
+                disabled={isDeleting}
+                title="Cancel"
+                aria-label="Cancel delete"
+                onClick={() => setConfirmDeletePath(null)}
+              >
+                <CloseIcon size={13} />
+              </button>
+              <button
+                type="button"
+                class="pi-del-confirm-pill"
+                disabled={isDeleting}
+                title={
+                  isLiveRunning
+                    ? "Stop running agent and delete session"
+                    : "Confirm delete session file"
+                }
+                aria-label={`Confirm delete ${session.title}`}
+                onClick={() => void handleConfirmDelete(session.filePath)}
+              >
+                {isDeleting ? "…" : "Confirm"}
+              </button>
+            </div>
+          ) : isNativeRow ? (
+            <div class="hs-row-quick-btns">
+              {isArchivedNative && onRestoreNative && session.conversationId && session.nodeId ? (
+                <button
+                  type="button"
+                  class="hs-row-act-btn"
+                  title="Restore to board"
+                  aria-label={`Restore ${session.title}`}
+                  onClick={() => onRestoreNative(session.conversationId!, session.nodeId!)}
+                >
+                  <ResumeIcon size={13} />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                class="hs-row-act-btn"
+                title="Fork conclusion to a Pi node"
+                aria-label={`Fork ${session.title} to Pi`}
+                onClick={() => onPull(session.filePath, "fork")}
+              >
+                <ForkIcon size={13} />
+              </button>
+            </div>
+          ) : (
+            <div class="hs-row-quick-btns">
+              <button
+                type="button"
+                class="hs-row-act-btn"
+                title={
+                  isMounted
+                    ? `Jump to ${session.boardTitle || "board"}`
+                    : "Resume session"
+                }
+                aria-label={`Resume ${session.title}`}
+                onClick={() => {
+                  if (isMounted && onJumpToNode) {
+                    onJumpToNode(session.boardId!, session.nodeId!);
+                  } else {
+                    onPull(session.filePath, "adopt");
+                  }
+                }}
+              >
+                <ResumeIcon size={13} />
+              </button>
+              <button
+                type="button"
+                class="hs-row-act-btn"
+                title="Fork into a new session"
+                aria-label={`Fork ${session.title}`}
+                onClick={() => onPull(session.filePath, "fork")}
+              >
+                <ForkIcon size={13} />
+              </button>
+              {onDeleteSession ? (
+                <button
+                  type="button"
+                  class="hs-row-del-btn"
+                  title={
+                    isLiveRunning
+                      ? "Running — click to confirm stop & delete"
+                      : "Delete session file"
+                  }
+                  aria-label={`Delete session ${session.title}`}
+                  onClick={() => setConfirmDeletePath(session.filePath)}
+                >
+                  <TrashIcon size={13} />
+                </button>
+              ) : null}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const crossTabHint =
+    otherTabMatches > 0 ? (
+      <button
+        type="button"
+        class="hs-cross-tab-hint"
+        onClick={() => setEngineTab(engineTab === "pi" ? "native" : "pi")}
+      >
+        <span>
+          Also {otherTabMatches} {otherTabMatches === 1 ? "match" : "matches"} in{" "}
+          {engineTab === "pi" ? "Native" : "Pi"}
+        </span>
+        <span aria-hidden="true">→</span>
+      </button>
+    ) : null;
+
   const listPane = (
     <div
       ref={listRef}
       class={`hs-list${isWide ? " is-wide" : ""}`}
       role="listbox"
-      aria-label="Pi sessions"
+      aria-label={engineTab === "pi" ? "Pi sessions" : "Native subagents"}
     >
       {loading && filteredSessions.length === 0 ? (
-        <div class="hs-empty">Loading local pi sessions…</div>
+        <div class="hs-empty">Loading local sessions…</div>
       ) : filteredSessions.length === 0 ? (
         <div class="hs-empty">
           {issuesOnly ? (
@@ -519,170 +852,97 @@ export function HistorySheet({
             </>
           ) : workspaceOnly && sessions.length > 0 ? (
             <>
-              No sessions matched this workspace.{" "}
+              No {engineTab === "pi" ? "Pi" : "Native"} sessions matched this workspace.{" "}
               <button
                 type="button"
                 class="hs-link-btn"
                 onClick={() => setWorkspaceOnly(false)}
               >
-                Show all ({sessions.length})
+                All workspaces
               </button>
             </>
           ) : (
-            "No pi sessions found."
+            `No ${engineTab === "pi" ? "Pi sessions" : "Native subagents"} found.`
           )}
+          {crossTabHint}
         </div>
-      ) : (
-        filteredSessions.map((session) => {
-          const isConfirming = confirmDeletePath === session.filePath;
-          const isDeleting = deletingPath === session.filePath;
-          const isSelected = selectedPath === session.filePath;
-          const snippet = cleanMarkdownSnippet(session.preview);
-          const isMounted = Boolean(session.boardId && session.nodeId);
-          const isNativeRow = session.engine === "agy_native";
-          const isArchivedNative = isNativeRow && Boolean(session.archived);
-          const effectiveStatus = resolveEffectiveStatus(session);
-          const isLiveRunning =
-            session.liveStatus != null && isActiveStatus(session.liveStatus);
-          const metaParts: string[] = [isNativeRow ? (session.subagentType || "native") : shortModel(session.model)];
-          metaParts.push(
-            `${session.messageCount} ${session.messageCount === 1 ? "msg" : "msgs"}`,
-          );
-          if (isNativeRow && session.conversationTitle) {
-            metaParts.push(session.conversationTitle);
-          } else if (session.cwd) {
-            metaParts.push(compactCwd(session.cwd));
-          }
-
-          return (
-            <div
-              key={session.filePath}
-              data-session-path={session.filePath}
-              class={`hs-session-card${isSelected ? " is-selected" : ""}${effectiveStatus === "error" ? " is-err-card" : effectiveStatus === "aborted" ? " is-abort-card" : ""}${isConfirming ? " is-confirming" : ""}${isConfirming && isLiveRunning ? " is-confirm-running" : ""}`}
-            >
-              <button
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                class="hs-session-row"
-                onClick={() => handleOpenPreview(session.filePath)}
-              >
-                <div class="hs-session-top">
-                  <div class="hs-session-brand">
-                    {isNativeRow ? (
-                      <span class="hs-brand-icon">
-                        <AntigravityHubIcon size={15} />
-                      </span>
-                    ) : renderBrandIcon ? (
-                      <span class="hs-brand-icon">
-                        {renderBrandIcon(session.brand, 15)}
-                      </span>
-                    ) : null}
-                    <span class="hs-session-title">
-                      {session.title || session.sessionId.slice(0, 8)}
-                    </span>
-                    {isNativeRow ? (
-                      <span class="hs-native-tag">
-                        {isArchivedNative ? "Archived" : "Native"}
-                      </span>
-                    ) : null}
-                    {effectiveStatus ? (
-                      <StatusLed
-                        status={effectiveStatus}
-                        activityKind={session.liveActivityKind}
-                        size="sm"
-                      />
-                    ) : (
-                      <span
-                        class="hs-archived-dot"
-                        title="Archived (not mounted on any board)"
-                        aria-label="Archived"
-                      />
-                    )}
-                    {isMounted && session.boardTitle ? (
-                      <span class="hs-board-tag" title={`Mounted on ${session.boardTitle}`}>
-                        {session.boardTitle}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div class="hs-card-right-slot" aria-hidden={isConfirming || undefined}>
-                    <span class="hs-session-time">
-                      {formatRelativeTime(session.updatedAt)}
-                    </span>
-                  </div>
-                </div>
-
-                {isConfirming && isLiveRunning ? (
-                  <div class="hs-live-warn-strip" role="alert">
-                    Running on {session.boardTitle || "a board"} — stop &amp; delete?
-                  </div>
-                ) : null}
-
-                <div class="hs-session-meta" title={session.cwd || undefined}>
-                  {metaParts.join(" · ")}
-                </div>
-
-                {effectiveStatus === "error" && session.lastError ? (
-                  <div class="hs-session-error-line">{session.lastError}</div>
-                ) : snippet ? (
-                  <div class="hs-session-snippet">{snippet}</div>
-                ) : effectiveStatus === "aborted" ? (
-                  <div class="hs-session-abort-line">Aborted before completion.</div>
-                ) : null}
-              </button>
-
-              {onDeleteSession && !isNativeRow ? (
-                <div
-                  class={`hs-row-action-overlay${isConfirming ? " is-confirming" : ""}`}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {isConfirming ? (
-                    <div class="pi-del-confirm-icons">
-                      <button
-                        type="button"
-                        class="pi-del-cancel-btn"
-                        disabled={isDeleting}
-                        title="Cancel"
-                        aria-label="Cancel delete"
-                        onClick={() => setConfirmDeletePath(null)}
-                      >
-                        <CloseIcon size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        class="pi-del-confirm-pill"
-                        disabled={isDeleting}
-                        title={
-                          isLiveRunning
-                            ? "Stop running agent and delete session"
-                            : "Confirm delete session file"
-                        }
-                        aria-label={`Confirm delete ${session.title}`}
-                        onClick={() => void handleConfirmDelete(session.filePath)}
-                      >
-                        {isDeleting ? "…" : "Confirm"}
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      class="hs-row-del-btn"
-                      title={
-                        isLiveRunning
-                          ? "Running — click to confirm stop & delete"
-                          : "Delete session file"
-                      }
-                      aria-label={`Delete session ${session.title}`}
-                      onClick={() => setConfirmDeletePath(session.filePath)}
-                    >
-                      <TrashIcon size={14} />
-                    </button>
-                  )}
+      ) : engineTab === "pi" ? (
+        <>
+          {pastPiSessions.length > 0 ? (
+            <div class="hs-section">
+              {mountedPiSessions.length > 0 ? (
+                <div class="hs-section-head">
+                  <span>Past Sessions</span>
+                  <span class="hs-section-count">{pastPiSessions.length}</span>
                 </div>
               ) : null}
+              {pastPiSessions.map(renderSessionCard)}
             </div>
-          );
-        })
+          ) : null}
+          {mountedPiSessions.length > 0 ? (
+            <div class="hs-section">
+              <div class="hs-section-head is-subtle">
+                <span>On Board</span>
+                <span class="hs-section-count">{mountedPiSessions.length}</span>
+              </div>
+              {mountedPiSessions.map(renderSessionCard)}
+            </div>
+          ) : null}
+          {crossTabHint}
+        </>
+      ) : (
+        <>
+          {nativeGroups.map((group, idx) => {
+            const isSearching = query.trim().length > 0;
+            const defaultOpen =
+              isSearching ||
+              group.isCurrentBoard ||
+              (nativeGroups.length === 1) ||
+              (idx === 0 && !nativeGroups.some((g) => g.isCurrentBoard));
+            const isOpen =
+              isSearching
+                ? true
+                : expandedGroups[group.key] !== undefined
+                  ? expandedGroups[group.key]
+                  : defaultOpen;
+            return (
+              <div key={group.key} class="hs-native-group">
+                <button
+                  type="button"
+                  class="hs-native-group-head"
+                  aria-expanded={isOpen}
+                  onClick={() =>
+                    setExpandedGroups((prev) => ({
+                      ...prev,
+                      [group.key]: !isOpen,
+                    }))
+                  }
+                >
+                  <ChevronIcon
+                    size={11}
+                    direction={isOpen ? "down" : "right"}
+                    className="hs-native-group-chev"
+                  />
+                  <AntigravityHubIcon size={12} />
+                  <span class="hs-native-group-title">{group.title}</span>
+                  {group.isCurrentBoard ? (
+                    <span class="hs-native-group-cur">Current</span>
+                  ) : null}
+                  <span class="hs-section-count">{group.items.length}</span>
+                  <span class="hs-native-group-time">
+                    {formatRelativeTime(group.latestUpdatedAt)}
+                  </span>
+                </button>
+                {isOpen ? (
+                  <div class="hs-native-group-body">
+                    {group.items.map(renderSessionCard)}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+          {crossTabHint}
+        </>
       )}
     </div>
   );
@@ -947,41 +1207,44 @@ export function HistorySheet({
             <div class="hs-toolbar-row2">
               <div class="hs-toolbar-filters">
                 <div class="hs-filter-tabs" role="tablist" aria-label="Session engine filter">
-                  {(["all", "pi", "native"] as const).map((tab) => (
-                    <button
-                      key={tab}
-                      type="button"
-                      role="tab"
-                      aria-selected={engineTab === tab}
-                      class={`hs-filter-tab${engineTab === tab ? " is-active" : ""}`}
-                      onClick={() => setEngineTab(tab)}
-                    >
-                      {tab === "all" ? "All" : tab === "pi" ? "Pi" : "Native"}
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={engineTab === "pi"}
+                    class={`hs-filter-tab${engineTab === "pi" ? " is-active" : ""}`}
+                    onClick={() => setEngineTab("pi")}
+                  >
+                    <span>Pi</span>
+                    <span class="hs-tab-count">{piScopeSessions.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={engineTab === "native"}
+                    class={`hs-filter-tab is-secondary${engineTab === "native" ? " is-active" : ""}`}
+                    onClick={() => setEngineTab("native")}
+                  >
+                    <span>Native</span>
+                    <span class="hs-tab-count">{nativeScopeSessions.length}</span>
+                  </button>
                 </div>
 
-                <div class="hs-filter-tabs" role="tablist" aria-label="Workspace filter">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={workspaceOnly}
-                    class={`hs-filter-tab${workspaceOnly ? " is-active" : ""}`}
-                    onClick={() => setWorkspaceOnly(true)}
-                    disabled={!workspaceCwd}
-                  >
-                    Workspace
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={!workspaceOnly}
-                    class={`hs-filter-tab${!workspaceOnly ? " is-active" : ""}`}
-                    onClick={() => setWorkspaceOnly(false)}
-                  >
-                    All
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  class={`hs-ws-pill${workspaceOnly ? " is-active" : ""}`}
+                  aria-pressed={workspaceOnly}
+                  disabled={!workspaceCwd}
+                  title={
+                    workspaceCwd
+                      ? workspaceOnly
+                        ? `Scoped to ${workspaceCwd} (click for all workspaces)`
+                        : `Showing all workspaces (click to scope to ${workspaceCwd})`
+                      : "No workspace path"
+                  }
+                  onClick={() => setWorkspaceOnly((v) => !v)}
+                >
+                  {workspaceOnly ? "Workspace" : "All workspaces"}
+                </button>
 
                 {issueStats.count > 0 ? (
                   <button

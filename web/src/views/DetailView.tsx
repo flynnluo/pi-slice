@@ -249,9 +249,15 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 const READONLY_SEARCH_TOOLS = new Set([
   "read",
   "read_file",
+  "view_file",
+  "view_file_outline",
+  "view_code_item",
   "grep",
+  "grep_search",
   "find",
+  "find_by_name",
   "ls",
+  "list_dir",
   "glob",
   "list",
   "search",
@@ -266,12 +272,17 @@ function isReadonlySearchTool(toolName: string): boolean {
   return READONLY_SEARCH_TOOLS.has(toolName.trim().toLowerCase());
 }
 
-function isReadonlyExplorationTool(block: ToolCallBlock): boolean {
-  return (
-    isReadonlySearchTool(block.toolName) &&
-    !block.isError &&
-    !hasToolDiff(block)
-  );
+function isReadonlyExplorationTool(
+  block: ToolCallBlock,
+  isNativeReadonly = false,
+): boolean {
+  if (block.isError || hasToolDiff(block)) return false;
+  if (isReadonlySearchTool(block.toolName)) return true;
+  if (isNativeReadonly) {
+    const k = block.toolName.trim().toLowerCase();
+    if (k === "run_command") return true;
+  }
+  return false;
 }
 
 function SmoothCollapse({
@@ -498,27 +509,38 @@ function hasToolDiff(block: ToolCallBlock): boolean {
   );
 }
 
-function isExplorationBlock(block: TimelineBlock): boolean {
+function isExplorationBlock(
+  block: TimelineBlock,
+  isNativeReadonly = false,
+): boolean {
   if (block.type === "thinking") return true;
-  if (block.type === "tool_call") return isReadonlyExplorationTool(block);
+  if (block.type === "tool_call") {
+    return isReadonlyExplorationTool(block, isNativeReadonly);
+  }
   return false;
 }
 
-function isExplorationItem(item: TimelineItem): boolean {
+function isExplorationItem(
+  item: TimelineItem,
+  isNativeReadonly = false,
+): boolean {
   if (item.role !== "assistant" || item.errorMessage) return false;
   if (item.blocks.length === 0) return false;
-  return item.blocks.every(isExplorationBlock);
+  return item.blocks.every((b) => isExplorationBlock(b, isNativeReadonly));
 }
 
 type TimelineEntry =
   | { kind: "item"; item: TimelineItem; index: number }
   | { kind: "exploration_group"; id: string; items: TimelineItem[] };
 
-function groupTimelineEntries(items: TimelineItem[]): TimelineEntry[] {
+function groupTimelineEntries(
+  items: TimelineItem[],
+  isNativeReadonly = false,
+): TimelineEntry[] {
   const entries: TimelineEntry[] = [];
   let i = 0;
   while (i < items.length) {
-    if (!isExplorationItem(items[i])) {
+    if (!isExplorationItem(items[i], isNativeReadonly)) {
       entries.push({ kind: "item", item: items[i], index: i });
       i += 1;
       continue;
@@ -526,7 +548,7 @@ function groupTimelineEntries(items: TimelineItem[]): TimelineEntry[] {
     const run: TimelineItem[] = [];
     while (i < items.length) {
       const cand = items[i];
-      if (isExplorationItem(cand)) {
+      if (isExplorationItem(cand, isNativeReadonly)) {
         run.push(cand);
         i += 1;
         continue;
@@ -582,6 +604,7 @@ function summarizeExplorationEntries(
   let reads = 0;
   let searches = 0;
   let finds = 0;
+  let commands = 0;
   let otherTools = 0;
   let totalMs = 0;
   let latestRunningTool: ToolCallBlock | null = null;
@@ -601,12 +624,31 @@ function summarizeExplorationEntries(
       }
     } else if (block.type === "tool_call") {
       const k = block.toolName.trim().toLowerCase();
-      if (k === "read" || k === "cat" || k === "head" || k === "tail" || k === "read_file") {
+      if (
+        k === "read" ||
+        k === "cat" ||
+        k === "head" ||
+        k === "tail" ||
+        k === "read_file" ||
+        k === "view_file" ||
+        k === "view_file_outline" ||
+        k === "view_code_item"
+      ) {
         reads += 1;
-      } else if (k === "grep" || k === "rg" || k === "search") {
+      } else if (k === "grep" || k === "grep_search" || k === "rg" || k === "search") {
         searches += 1;
-      } else if (k === "find" || k === "glob" || k === "fd" || k === "ls" || k === "list") {
+      } else if (
+        k === "find" ||
+        k === "find_by_name" ||
+        k === "glob" ||
+        k === "fd" ||
+        k === "ls" ||
+        k === "list" ||
+        k === "list_dir"
+      ) {
         finds += 1;
+      } else if (k === "run_command") {
+        commands += 1;
       } else {
         otherTools += 1;
       }
@@ -619,7 +661,7 @@ function summarizeExplorationEntries(
     }
   }
 
-  const totalTools = reads + searches + finds + otherTools;
+  const totalTools = reads + searches + finds + commands + otherTools;
   const totalSteps = thoughts + totalTools;
 
   if (totalTools === 0 && thoughts === 1) {
@@ -691,6 +733,7 @@ function summarizeExplorationEntries(
   if (reads > 0) parts.push(`${reads} ${reads === 1 ? "read" : "reads"}`);
   if (searches > 0) parts.push(`${searches} ${searches === 1 ? "search" : "searches"}`);
   if (finds > 0) parts.push(`${finds} ${finds === 1 ? "find" : "finds"}`);
+  if (commands > 0) parts.push(`${commands} ${commands === 1 ? "command" : "commands"}`);
   if (otherTools > 0) parts.push(`${otherTools} ${otherTools === 1 ? "step" : "steps"}`);
   const detail = parts.length > 0 ? ` · ${parts.join(", ")}` : "";
   return {
@@ -852,7 +895,15 @@ function extractSendMessageText(toolName: string, args: unknown): { message: str
 
 function isMetaSendAckText(text: string): boolean {
   const trimmed = text.trim();
-  if (!trimmed || trimmed.length > 90) return false;
+  if (!trimmed || trimmed.length > 280) return false;
+  if (
+    trimmed.includes("\n- ") ||
+    trimmed.includes("\n* ") ||
+    trimmed.includes("\n1. ") ||
+    trimmed.includes("\n\n")
+  ) {
+    return false;
+  }
   const lower = trimmed.toLowerCase();
   const zhMarkers = [
     "已发送",
@@ -876,12 +927,25 @@ function isMetaSendAckText(text: string): boolean {
     "results sent",
     "report sent",
     "delivered ",
+    "reported ",
+    "forwarded ",
+    "returned ",
   ];
-  return (
+  const hasDeliveryVerb =
     zhMarkers.some((m) => trimmed.includes(m)) ||
     enMarkers.some((m) => lower.includes(m)) ||
-    lower.includes("send_message")
-  );
+    lower.includes("sent the ") ||
+    lower.includes("sent back");
+  const referencesCaller =
+    lower.includes("parent") ||
+    lower.includes("caller") ||
+    lower.includes("调用方") ||
+    lower.includes("主代理") ||
+    lower.includes("send_message") ||
+    lower.includes("back to the ") ||
+    lower.includes("concise bullet");
+  if (trimmed.length <= 120 && hasDeliveryVerb) return true;
+  return referencesCaller && (hasDeliveryVerb || lower.includes("send_message"));
 }
 
 function ToolCallCard({
@@ -1775,7 +1839,8 @@ function DetailTimeline({
   const items = stream?.items ?? [];
   const queuedSteer = stream?.queuedSteer ?? [];
   const queuedFollowUp = stream?.queuedFollowUp ?? [];
-  const groupedEntries = groupTimelineEntries(items);
+  const isNativeReadonly = isNativeNode(node) && node.mode === "readonly";
+  const groupedEntries = groupTimelineEntries(items, isNativeReadonly);
   const nodeIsLive = isActiveStatus(node.status);
   const lastEntry = groupedEntries[groupedEntries.length - 1];
   const lastEntryIsVisiblyLive = Boolean(

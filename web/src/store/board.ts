@@ -200,6 +200,70 @@ export function isNativeNode(
   return node?.engine === "agy_native";
 }
 
+/** Canonical sort within a hub group: Pi before Native → active → updatedAt desc → handle asc. */
+export function compareNodesCanonical(
+  a: AgentNodeSummary,
+  b: AgentNodeSummary,
+): number {
+  const aEng = isNativeNode(a) ? 1 : 0;
+  const bEng = isNativeNode(b) ? 1 : 0;
+  if (aEng !== bEng) return aEng - bEng;
+  const aAct = isActiveStatus(a.status) ? 1 : 0;
+  const bAct = isActiveStatus(b.status) ? 1 : 0;
+  if (aAct !== bAct) return bAct - aAct;
+  if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+  return a.handle.localeCompare(b.handle);
+}
+
+/**
+ * Top-to-bottom visual tree order matching RelationshipGraph:
+ * AGY roots (canonical) with DFS children (createdAt asc), then Direct roots (canonical) with DFS children.
+ */
+export function orderNodesVisually(nodes: AgentNodeSummary[]): AgentNodeSummary[] {
+  if (nodes.length <= 1) return nodes;
+  const byId = new Map<string, AgentNodeSummary>();
+  for (const n of nodes) byId.set(n.nodeId, n);
+
+  const agyRoots: AgentNodeSummary[] = [];
+  const directRoots: AgentNodeSummary[] = [];
+  const childrenByParent = new Map<string, AgentNodeSummary[]>();
+
+  for (const n of nodes) {
+    if (n.parent.kind === "node" && byId.has(n.parent.id)) {
+      const list = childrenByParent.get(n.parent.id) ?? [];
+      list.push(n);
+      childrenByParent.set(n.parent.id, list);
+    } else if (n.parent.kind === "direct") {
+      directRoots.push(n);
+    } else {
+      agyRoots.push(n);
+    }
+  }
+
+  agyRoots.sort(compareNodesCanonical);
+  directRoots.sort(compareNodesCanonical);
+
+  const out: AgentNodeSummary[] = [];
+  const visited = new Set<string>();
+  const visit = (node: AgentNodeSummary) => {
+    if (visited.has(node.nodeId)) return;
+    visited.add(node.nodeId);
+    out.push(node);
+    const kids = childrenByParent.get(node.nodeId);
+    if (kids && kids.length > 0) {
+      const sortedKids = [...kids].sort((a, b) => a.createdAt - b.createdAt);
+      for (const kid of sortedKids) {
+        visit(kid);
+      }
+    }
+  };
+
+  for (const r of agyRoots) visit(r);
+  for (const r of directRoots) visit(r);
+  for (const n of nodes) visit(n);
+  return out;
+}
+
 // ============================================================================
 // Per-Node Isolated Signal Accessors
 // ============================================================================
@@ -405,9 +469,9 @@ export function openNodeDetail(nodeId: string): void {
   const curView = activeView.peek();
   const prevId = selectedNodeId.peek();
   if (curView === "detail" && prevId && prevId !== nodeId) {
-    const order = nodeOrder.peek();
-    const prevIdx = order.indexOf(prevId);
-    const nextIdx = order.indexOf(nodeId);
+    const ordered = orderNodesVisually(peekAllNodes());
+    const prevIdx = ordered.findIndex((n) => n.nodeId === prevId);
+    const nextIdx = ordered.findIndex((n) => n.nodeId === nodeId);
     navDirection.value =
       prevIdx >= 0 && nextIdx >= 0 && nextIdx < prevIdx ? "sib-prev" : "sib-next";
   } else if (curView === "global") {

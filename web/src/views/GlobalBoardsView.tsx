@@ -4,6 +4,7 @@ import { formatContextPct, shortModelName } from "../bridge";
 import {
   AntigravityHubIcon,
   BrandIcon,
+  CheckIcon,
   ChevronIcon,
   CloseIcon,
   DirectHubIcon,
@@ -11,7 +12,9 @@ import {
   GridOverviewIcon,
   HistoryIcon,
   PencilIcon,
+  PinIcon,
   PlusIcon,
+  RefreshIcon,
   StatusLed,
   TrashIcon,
   statusOpticColor,
@@ -58,6 +61,64 @@ interface DragPayload {
 interface DropTargetState {
   boardId: string;
   parent: "agy" | "direct" | null;
+}
+
+interface BoardDragState {
+  boardId: string;
+  cardWidth: number;
+  cardHeight: number;
+  cursorX: number;
+  cursorY: number;
+  grabOffsetX: number;
+  grabOffsetY: number;
+  tiltDeg: number;
+  proximity: number;
+  topBindOpen: boolean;
+  topBindHover: string | null;
+  reorderTargetId: string | null;
+}
+
+interface PendingBoardDrag {
+  boardId: string;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  cardWidth: number;
+  cardHeight: number;
+  grabOffsetX: number;
+  grabOffsetY: number;
+  lastX: number;
+  lastTime: number;
+  engaged: boolean;
+  didRefresh: boolean;
+  state: BoardDragState | null;
+}
+
+function clampNum(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function smoothstep01(t: number): number {
+  const c = clampNum(t, 0, 1);
+  return c * c * (3 - 2 * c);
+}
+
+function folderBasenameCompact(cwd: string): string {
+  const cleaned = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!cleaned) return "";
+  const idx = cleaned.lastIndexOf("/");
+  return idx >= 0 ? cleaned.slice(idx + 1) : cleaned;
+}
+
+function formatAgeShort(ts: number): string {
+  if (!ts) return "";
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 60) return "now";
+  const m = Math.floor(sec / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  return `${Math.floor(h / 24)}d`;
 }
 
 type PageSlot =
@@ -571,8 +632,7 @@ export function GlobalBoardsView({
   const [hoverBoardId, setHoverBoardId] = useState<string | null>(null);
 
   const [drag, setDrag] = useState<DragPayload | null>(null);
-  const [dragBoardId, setDragBoardId] = useState<string | null>(null);
-  const [reorderTargetId, setReorderTargetId] = useState<string | null>(null);
+  const [boardDrag, setBoardDrag] = useState<BoardDragState | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTargetState | null>(null);
   const [altPressed, setAltPressed] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -581,8 +641,8 @@ export function GlobalBoardsView({
   const [confirmPrune, setConfirmPrune] = useState(false);
   const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
   const [bindPopoverBoardId, setBindPopoverBoardId] = useState<string | null>(null);
-  const [dockBindOpen, setDockBindOpen] = useState(false);
-  const [dockHoverZone, setDockHoverZone] = useState<"link" | "unlink" | null>(null);
+  const [headerBindOpen, setHeaderBindOpen] = useState(false);
+  const [headerBindRefreshing, setHeaderBindRefreshing] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [inlineCreateMenuOpen, setInlineCreateMenuOpen] = useState(false);
   const [justBoundId, setJustBoundId] = useState<string | null>(null);
@@ -590,6 +650,12 @@ export function GlobalBoardsView({
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const headerBindBtnRef = useRef<HTMLButtonElement>(null);
+  const topBindPanelRef = useRef<HTMLDivElement>(null);
+  const pendingBoardDragRef = useRef<PendingBoardDrag | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const suppressCardClickUntilRef = useRef<number>(0);
+  const boardDragCleanupRef = useRef<(() => void) | null>(null);
   const creatingBoardRef = useRef(false);
   const createdTimerRef = useRef<number | null>(null);
   const boundPulseTimerRef = useRef<number | null>(null);
@@ -779,7 +845,15 @@ export function GlobalBoardsView({
         }
       }
       if (e.key === "Escape") {
-        if (bindPopoverBoardId) {
+        if (pendingBoardDragRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelBoardDrag();
+        } else if (headerBindOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          setHeaderBindOpen(false);
+        } else if (bindPopoverBoardId) {
           e.preventDefault();
           e.stopPropagation();
           setBindPopoverBoardId(null);
@@ -822,6 +896,7 @@ export function GlobalBoardsView({
     confirmDeleteId,
     confirmPrune,
     bindPopoverBoardId,
+    headerBindOpen,
     createMenuOpen,
     inlineCreateMenuOpen,
     orderedBoards,
@@ -862,6 +937,8 @@ export function GlobalBoardsView({
 
   useEffect(() => {
     return () => {
+      boardDragCleanupRef.current?.();
+      if (dragRafRef.current !== null) window.cancelAnimationFrame(dragRafRef.current);
       if (edgeFlipTimerRef.current !== null) window.clearTimeout(edgeFlipTimerRef.current);
       if (deckFlipTimerRef.current !== null) window.clearTimeout(deckFlipTimerRef.current);
       if (createdTimerRef.current !== null) window.clearTimeout(createdTimerRef.current);
@@ -892,10 +969,9 @@ export function GlobalBoardsView({
   };
 
   const handleStartDrag = (payload: DragPayload, e: DragEvent) => {
+    cancelBoardDrag();
     setConfirmDeleteId(null);
     setRenamingId(null);
-    setDragBoardId(null);
-    setReorderTargetId(null);
     setAltPressed(e.altKey);
     setDrag(payload);
     if (e.dataTransfer) {
@@ -919,22 +995,262 @@ export function GlobalBoardsView({
     }
   };
 
-  const handleBoardDragStart = (boardId: string, e: DragEvent) => {
-    if (drag) return;
-    setConfirmDeleteId(null);
-    setRenamingId(null);
-    setDragBoardId(boardId);
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("application/x-pi-board", boardId);
+  const sortedConvsForBind = useMemo(() => {
+    const draggedBoard = boardDrag
+      ? boards.find((b) => b.boardId === boardDrag.boardId)
+      : boards.find((b) => b.boardId === currentBoardId);
+    const curBound = draggedBoard?.boundConversationId ?? null;
+    return [...convs].sort((a, b) => {
+      const aCur = a.conversationId === curBound ? 0 : 1;
+      const bCur = b.conversationId === curBound ? 0 : 1;
+      if (aCur !== bCur) return aCur - bCur;
+      const aPin = a.pinned ? 0 : 1;
+      const bPin = b.pinned ? 0 : 1;
+      if (aPin !== bPin) return aPin - bPin;
+      const aAct = a.activeNativeCount > 0 || a.runState === "RUN_STATE_RUNNING" ? 0 : 1;
+      const bAct = b.activeNativeCount > 0 || b.runState === "RUN_STATE_RUNNING" ? 0 : 1;
+      if (aAct !== bAct) return aAct - bAct;
+      return b.updatedAt - a.updatedAt;
+    });
+  }, [convs, boardDrag?.boardId, boards, currentBoardId]);
+
+  const cancelBoardDrag = () => {
+    boardDragCleanupRef.current?.();
+    boardDragCleanupRef.current = null;
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
     }
+    pendingBoardDragRef.current = null;
+    setBoardDrag(null);
   };
 
-  const handleBoardDragEnd = () => {
-    setDragBoardId(null);
-    setReorderTargetId(null);
-    setDockBindOpen(false);
-    setDockHoverZone(null);
+  const handleCardPointerDown = (boardId: string, e: PointerEvent) => {
+    if (drag || e.button !== 0 || renamingId === boardId || confirmDeleteId === boardId) {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        "button, input, textarea, select, a, .gb-node-card, .gb-card-bind-wrap, .gb-card-actions, .gb-overflow-pill, .agy-bind-pop",
+      )
+    ) {
+      return;
+    }
+    const cardEl = e.currentTarget as HTMLElement;
+    const rect = cardEl.getBoundingClientRect();
+
+    // Clean up any stale listener first
+    boardDragCleanupRef.current?.();
+
+    const pending: PendingBoardDrag = {
+      boardId,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      cardWidth: rect.width,
+      cardHeight: rect.height,
+      grabOffsetX: e.clientX - rect.left,
+      grabOffsetY: e.clientY - rect.top,
+      lastX: e.clientX,
+      lastTime: performance.now(),
+      engaged: false,
+      didRefresh: false,
+      state: null,
+    };
+    pendingBoardDragRef.current = pending;
+
+    const flushFrame = () => {
+      dragRafRef.current = null;
+      if (pending.engaged && pending.state) {
+        setBoardDrag({ ...pending.state });
+      }
+    };
+
+    const scheduleFlush = () => {
+      if (dragRafRef.current === null) {
+        dragRafRef.current = window.requestAnimationFrame(flushFrame);
+      }
+    };
+
+    const computeAndStoreState = (clientX: number, clientY: number) => {
+      const nowMs = performance.now();
+      const dt = Math.max(8, nowMs - pending.lastTime);
+      const vx = (clientX - pending.lastX) / dt; // px / ms
+      pending.lastX = clientX;
+      pending.lastTime = nowMs;
+
+      const btnRect = headerBindBtnRef.current?.getBoundingClientRect() ?? null;
+      let proximity = 0;
+      let topBindOpen = pending.state?.topBindOpen ?? false;
+
+      if (btnRect) {
+        const cx = btnRect.left + btnRect.width / 2;
+        const cy = btnRect.top + btnRect.height / 2;
+        const dist = Math.hypot(clientX - cx, clientY - cy);
+        const raw = clampNum(1 - dist / 290, 0, 1);
+        proximity = smoothstep01(raw);
+
+        const padBtn = 16;
+        const inBtnZone =
+          clientX >= btnRect.left - padBtn &&
+          clientX <= btnRect.right + padBtn &&
+          clientY >= btnRect.top - padBtn &&
+          clientY <= btnRect.bottom + padBtn;
+
+        if (inBtnZone) {
+          topBindOpen = true;
+        } else if (topBindOpen) {
+          const panelRect = topBindPanelRef.current?.getBoundingClientRect() ?? null;
+          if (panelRect) {
+            const pad = 30;
+            const uLeft = Math.min(btnRect.left, panelRect.left) - pad;
+            const uRight = Math.max(btnRect.right, panelRect.right) + pad;
+            const uTop = Math.min(btnRect.top, panelRect.top) - pad;
+            const uBottom = Math.max(btnRect.bottom, panelRect.bottom) + pad;
+            topBindOpen =
+              clientX >= uLeft &&
+              clientX <= uRight &&
+              clientY >= uTop &&
+              clientY <= uBottom;
+          } else {
+            topBindOpen = dist <= 88;
+          }
+        }
+      }
+
+      if (topBindOpen && !pending.didRefresh && onRefreshConversations) {
+        pending.didRefresh = true;
+        setHeaderBindRefreshing(true);
+        Promise.resolve(onRefreshConversations()).finally(() => {
+          setHeaderBindRefreshing(false);
+        });
+      }
+
+      let topBindHover: string | null = null;
+      let reorderTargetId: string | null = null;
+
+      if (topBindOpen && topBindPanelRef.current) {
+        const targets = topBindPanelRef.current.querySelectorAll<HTMLElement>(
+          "[data-top-bind-target]",
+        );
+        for (const el of targets) {
+          const r = el.getBoundingClientRect();
+          if (
+            clientX >= r.left &&
+            clientX <= r.right &&
+            clientY >= r.top &&
+            clientY <= r.bottom
+          ) {
+            topBindHover = el.getAttribute("data-top-bind-target");
+            break;
+          }
+        }
+      } else if (!topBindOpen && proximity < 0.52) {
+        const cards = document.querySelectorAll<HTMLElement>(".gb-card[data-board-id]");
+        for (const el of cards) {
+          const id = el.getAttribute("data-board-id");
+          if (!id || id === pending.boardId) continue;
+          const r = el.getBoundingClientRect();
+          if (
+            clientX >= r.left &&
+            clientX <= r.right &&
+            clientY >= r.top &&
+            clientY <= r.bottom
+          ) {
+            reorderTargetId = id;
+            break;
+          }
+        }
+      }
+
+      pending.state = {
+        boardId: pending.boardId,
+        cardWidth: pending.cardWidth,
+        cardHeight: pending.cardHeight,
+        cursorX: clientX,
+        cursorY: clientY,
+        grabOffsetX: pending.grabOffsetX,
+        grabOffsetY: pending.grabOffsetY,
+        tiltDeg: clampNum(vx * 3.8, -2.6, 2.6) * (1 - proximity),
+        proximity,
+        topBindOpen,
+        topBindHover,
+        reorderTargetId,
+      };
+      scheduleFlush();
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pending.pointerId) return;
+      if (!pending.engaged) {
+        const moved = Math.hypot(ev.clientX - pending.startX, ev.clientY - pending.startY);
+        if (moved < 7) return;
+        pending.engaged = true;
+        setConfirmDeleteId(null);
+        setRenamingId(null);
+        setBindPopoverBoardId(null);
+        setHeaderBindOpen(false);
+        setCreateMenuOpen(false);
+        setInlineCreateMenuOpen(false);
+        try {
+          window.getSelection()?.removeAllRanges();
+        } catch {
+          // ignore
+        }
+        document.body.classList.add("is-gb-board-dragging");
+      }
+      ev.preventDefault();
+      computeAndStoreState(ev.clientX, ev.clientY);
+    };
+
+    const finishDrag = (ev: PointerEvent, cancelled: boolean) => {
+      if (ev.pointerId !== pending.pointerId) return;
+      const wasEngaged = pending.engaged;
+      const finalState = pending.state;
+      cleanup();
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      pendingBoardDragRef.current = null;
+      setBoardDrag(null);
+
+      if (!wasEngaged) return;
+      suppressCardClickUntilRef.current = Date.now() + 260;
+      if (cancelled || !finalState) return;
+
+      if (finalState.topBindOpen && finalState.topBindHover) {
+        if (finalState.topBindHover === "unlink") {
+          onUnbindBoard(finalState.boardId);
+          pulseBoardBind(finalState.boardId);
+        } else if (finalState.topBindHover.startsWith("conv:")) {
+          const cid = finalState.topBindHover.slice("conv:".length);
+          const conv = convs.find((c) => c.conversationId === cid);
+          if (conv) {
+            onBindBoard(finalState.boardId, conv);
+            pulseBoardBind(finalState.boardId);
+          }
+        }
+      } else if (finalState.reorderTargetId) {
+        commitBoardReorder(finalState.boardId, finalState.reorderTargetId);
+      }
+    };
+
+    const onUp = (ev: PointerEvent) => finishDrag(ev, false);
+    const onCancel = (ev: PointerEvent) => finishDrag(ev, true);
+
+    const cleanup = () => {
+      document.body.classList.remove("is-gb-board-dragging");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+    };
+
+    boardDragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
   };
 
   const commitBoardReorder = (srcBoardId: string, destBoardId: string) => {
@@ -1011,8 +1327,9 @@ export function GlobalBoardsView({
     const isJustCreated = board.boardId === justCreatedId;
     const isRenaming = renamingId === board.boardId;
     const isConfirming = confirmDeleteId === board.boardId;
-    const isBoardDragging = dragBoardId === board.boardId;
-    const isReorderOver = reorderTargetId === board.boardId && dragBoardId !== null;
+    const isBoardDragging = boardDrag?.boardId === board.boardId;
+    const isReorderOver =
+      boardDrag !== null && boardDrag.reorderTargetId === board.boardId;
     const isCardHoveredByDrag = Boolean(drag && hoverBoardId === board.boardId);
     const isNeutralDrop =
       dropTarget?.boardId === board.boardId &&
@@ -1048,15 +1365,15 @@ export function GlobalBoardsView({
     return (
       <div
         key={board.boardId}
-        draggable={!isRenaming && !isConfirming}
+        data-board-id={board.boardId}
         class={`gb-card${isCurrent ? " is-current" : ""}${isJustCreated ? " is-just-created" : ""}${isJustBound ? " is-just-bound" : ""}${isRenaming ? " is-renaming" : ""}${isBindPopOpen ? " has-bind-open" : ""}${isBoardDragging ? " is-board-dragging" : ""}${isReorderOver ? " is-reorder-target" : ""}${isNeutralDrop ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
+        onPointerDown={(e) => handleCardPointerDown(board.boardId, e)}
         onClick={() => {
+          if (Date.now() < suppressCardClickUntilRef.current) return;
           if (!isRenaming && !isConfirming) {
             onSelectBoard(board.boardId);
           }
         }}
-        onDragStart={(e) => handleBoardDragStart(board.boardId, e)}
-        onDragEnd={handleBoardDragEnd}
         onDragOver={(e) => {
           if (drag) {
             if (e.altKey !== altPressed) setAltPressed(e.altKey);
@@ -1065,12 +1382,6 @@ export function GlobalBoardsView({
             if (!dropTarget || dropTarget.boardId !== board.boardId) {
               setDropTarget({ boardId: board.boardId, parent: null });
             }
-            return;
-          }
-          if (dragBoardId && board.boardId !== dragBoardId) {
-            e.preventDefault();
-            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-            if (reorderTargetId !== board.boardId) setReorderTargetId(board.boardId);
           }
         }}
         onDragLeave={(e) => {
@@ -1078,18 +1389,10 @@ export function GlobalBoardsView({
           if (related && (e.currentTarget as HTMLElement).contains(related)) return;
           if (dropTarget?.boardId === board.boardId) setDropTarget(null);
           if (hoverBoardId === board.boardId) setHoverBoardId(null);
-          if (reorderTargetId === board.boardId) setReorderTargetId(null);
         }}
         onDrop={(e) => {
           if (drag) {
             executeNodeDrop(board.boardId, null, e);
-            return;
-          }
-          if (dragBoardId) {
-            e.preventDefault();
-            const src = dragBoardId;
-            handleBoardDragEnd();
-            commitBoardReorder(src, board.boardId);
           }
         }}
       >
@@ -1423,8 +1726,21 @@ export function GlobalBoardsView({
     );
   };
 
+  const activeBoardObj = boards.find((b) => b.boardId === currentBoardId) ?? null;
+  const activeBoardBoundId = activeBoardObj?.boundConversationId ?? null;
+  const activeBoardBoundStale = Boolean(
+    activeBoardObj?.boundConversationStale && activeBoardBoundId,
+  );
+  const hasUnboundActiveNative = convs.some(
+    (c) => !c.boundBoardId && c.activeNativeCount > 0,
+  );
+  const draggedBoardObj = boardDrag
+    ? boards.find((b) => b.boardId === boardDrag.boardId) ?? null
+    : null;
+  const draggedBoundId = draggedBoardObj?.boundConversationId ?? null;
+
   return (
-    <div class="gb-view">
+    <div class={`gb-view${boardDrag ? " is-dragging-board" : ""}`}>
       <header class="gb-header">
         <div class="gb-header-left">
           <button
@@ -1470,6 +1786,173 @@ export function GlobalBoardsView({
               {altPressed ? `Fork @${drag.handle}` : `Move @${drag.handle} · ⌥ Fork`}
             </span>
           ) : null}
+        </div>
+
+        <div class="gb-header-center">
+          <div class="gb-header-bind-wrap" onMouseDown={(e) => e.stopPropagation()}>
+            <button
+              ref={headerBindBtnRef}
+              type="button"
+              class={`gb-header-bind-btn${
+                draggedBoardObj
+                  ? boardDrag?.topBindOpen
+                    ? " is-drag-engaged"
+                    : " is-drag-ready"
+                  : activeBoardBoundId
+                    ? activeBoardBoundStale
+                      ? " is-stale"
+                      : " is-linked"
+                    : " is-unlinked"
+              }${justBoundId && justBoundId === currentBoardId ? " is-just-bound" : ""}`}
+              title={
+                activeBoardObj
+                  ? activeBoardBoundId
+                    ? activeBoardBoundStale
+                      ? `Current board binding archived — click or drag any card here to rebind/unlink`
+                      : `Bound to AGY: ${activeBoardObj.boundConversationTitle || activeBoardBoundId.slice(0, 8)} — click or drag any card here`
+                    : "Click to bind current board, or drag any board card up here"
+                  : "Bind a board to an AGY conversation"
+              }
+              aria-label="Bind board to AGY conversation"
+              aria-haspopup="dialog"
+              aria-expanded={headerBindOpen || Boolean(boardDrag?.topBindOpen)}
+              onClick={() => {
+                if (boardDrag || !activeBoardObj) return;
+                setHeaderBindOpen((v) => !v);
+              }}
+            >
+              <DynamicLinkIcon
+                linked={
+                  draggedBoardObj
+                    ? Boolean(draggedBoundId)
+                    : Boolean(activeBoardBoundId)
+                }
+                size={12}
+              />
+              <span class="gb-header-bind-label">
+                {boardDrag?.topBindOpen && draggedBoardObj
+                  ? draggedBoundId
+                    ? `Rebind / Unlink · ${draggedBoardObj.title}`
+                    : `Bind · ${draggedBoardObj.title}`
+                  : "Bind"}
+              </span>
+              {!boardDrag && !activeBoardBoundId && hasUnboundActiveNative ? (
+                <span class="gb-header-bind-dot" aria-label="Unbound active native subagents" />
+              ) : null}
+            </button>
+
+            {headerBindOpen && activeBoardObj && !boardDrag ? (
+              <AgyBindPopover
+                conversations={convs}
+                currentBoundConversationId={activeBoardBoundId}
+                currentBoundStale={activeBoardBoundStale}
+                currentBoardId={activeBoardObj.boardId}
+                align="center"
+                direction="down"
+                onSelectConversation={(conv) => {
+                  onBindBoard(activeBoardObj.boardId, conv);
+                  pulseBoardBind(activeBoardObj.boardId);
+                }}
+                onUnbind={
+                  activeBoardBoundId
+                    ? () => {
+                        onUnbindBoard(activeBoardObj.boardId);
+                        pulseBoardBind(activeBoardObj.boardId);
+                      }
+                    : undefined
+                }
+                onRefresh={onRefreshConversations}
+                onClose={() => setHeaderBindOpen(false)}
+              />
+            ) : null}
+
+            {boardDrag?.topBindOpen && draggedBoardObj ? (
+              <div
+                ref={topBindPanelRef}
+                class="gb-top-bind-drop-panel"
+                role="dialog"
+                aria-label={`Bind ${draggedBoardObj.title} to AGY conversation`}
+              >
+                <div class="agy-bind-pop-header">
+                  <AntigravityHubIcon size={13} />
+                  <span class="agy-bind-pop-title">
+                    {draggedBoundId
+                      ? `Rebind "${draggedBoardObj.title}"`
+                      : `Bind "${draggedBoardObj.title}"`}
+                  </span>
+                  {headerBindRefreshing ? (
+                    <span class="agy-bind-refresh-btn is-spinning" aria-hidden="true">
+                      <RefreshIcon size={11} />
+                    </span>
+                  ) : null}
+                </div>
+
+                {draggedBoundId ? (
+                  <div
+                    data-top-bind-target="unlink"
+                    class={`gb-top-bind-unlink-row${boardDrag.topBindHover === "unlink" ? " is-drop-hover" : ""}`}
+                  >
+                    <DynamicLinkIcon linked={true} size={12} />
+                    <span>Unlink from current AGY conversation</span>
+                  </div>
+                ) : null}
+
+                <div class="agy-bind-list">
+                  {sortedConvsForBind.length === 0 ? (
+                    <div class="agy-bind-empty">
+                      No active unarchived AGY conversations.
+                    </div>
+                  ) : (
+                    sortedConvsForBind.map((conv) => {
+                      const isCurrent = conv.conversationId === draggedBoundId;
+                      const boundOther =
+                        Boolean(conv.boundBoardId) &&
+                        conv.boundBoardId !== draggedBoardObj.boardId;
+                      const isActive =
+                        conv.activeNativeCount > 0 ||
+                        conv.runState === "RUN_STATE_RUNNING";
+                      const wsName = folderBasenameCompact(conv.workspaceCwd);
+                      const isHover =
+                        boardDrag.topBindHover === `conv:${conv.conversationId}`;
+                      return (
+                        <div
+                          key={conv.conversationId}
+                          data-top-bind-target={`conv:${conv.conversationId}`}
+                          class={`agy-bind-row${isCurrent ? " is-current" : ""}${boundOther ? " is-other" : ""}${isHover ? " is-drop-hover" : ""}`}
+                        >
+                          <span class={`agy-bind-dot${isActive ? " is-active" : ""}`} />
+                          <div class="agy-bind-row-body">
+                            <div class="agy-bind-row-top">
+                              {conv.pinned ? (
+                                <PinIcon size={10} className="agy-bind-pin" />
+                              ) : null}
+                              <span class="agy-bind-row-title">{conv.title}</span>
+                              {isCurrent ? (
+                                <CheckIcon size={12} className="agy-bind-check" />
+                              ) : boundOther ? (
+                                <span class="agy-bind-bound-pill">
+                                  {conv.boundBoardTitle || "bound"}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div class="agy-bind-row-meta">
+                              {wsName ? <span>{wsName}</span> : null}
+                              {conv.nativeSubagentCount > 0 ? (
+                                <span>{conv.nativeSubagentCount} native</span>
+                              ) : null}
+                              {conv.updatedAt > 0 ? (
+                                <span>{formatAgeShort(conv.updatedAt)}</span>
+                              ) : null}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
         </div>
 
         <div class="gb-header-actions">
@@ -1830,79 +2313,103 @@ export function GlobalBoardsView({
         </nav>
       ) : null}
 
-      {dragBoardId ? (() => {
-        const dragged = boards.find((b) => b.boardId === dragBoardId);
-        const draggedBound = Boolean(dragged?.boundConversationId);
-        if (!dragged) return null;
+      {boardDrag && draggedBoardObj ? (() => {
+        const p = boardDrag.proximity;
+        const dockedChip = boardDrag.topBindOpen;
+        const cardScale = 0.96 - p * 0.62;
+        const cardOpacity = dockedChip ? 0 : clampNum(1 - Math.max(0, p - 0.14) / 0.44, 0, 1);
+        const chipOpacity = dockedChip ? 0 : clampNum((p - 0.36) / 0.30, 0, 1);
+
+        const rawCardX = boardDrag.cursorX - boardDrag.grabOffsetX;
+        const rawCardY = boardDrag.cursorY - boardDrag.grabOffsetY;
+        const cardTargetX = boardDrag.cursorX - (boardDrag.cardWidth * cardScale) / 2;
+        const cardTargetY = boardDrag.cursorY - (boardDrag.cardHeight * cardScale) / 2;
+        const proxyX = clampNum(
+          rawCardX + (cardTargetX - rawCardX) * p,
+          8,
+          Math.max(8, window.innerWidth - boardDrag.cardWidth * cardScale - 8),
+        );
+        const proxyY = clampNum(
+          rawCardY + (cardTargetY - rawCardY) * p,
+          8,
+          Math.max(8, window.innerHeight - 40),
+        );
+
+        const chipX = clampNum(
+          boardDrag.cursorX - 74,
+          8,
+          Math.max(8, window.innerWidth - 180),
+        );
+        const chipY = clampNum(
+          boardDrag.cursorY - 14,
+          8,
+          Math.max(8, window.innerHeight - 38),
+        );
+
+        const nodeCount = draggedBoardObj.nodeCount;
+        const previewNodes = (draggedBoardObj.nodes ?? []).slice(0, 3);
+        const boundOk = Boolean(draggedBoardObj.boundConversationId);
         return (
-          <div class="gb-bind-dock" onClick={(e) => e.stopPropagation()}>
-            {dockBindOpen ? (
-              <div class="gb-bind-dock-pop-wrap">
-                <AgyBindPopover
-                  conversations={convs}
-                  currentBoundConversationId={dragged.boundConversationId}
-                  currentBoundStale={Boolean(dragged.boundConversationStale)}
-                  currentBoardId={dragged.boardId}
-                  title={draggedBound ? "Drop to rebind AGY conversation" : "Drop to bind AGY conversation"}
-                  dropMode={true}
-                  align="center"
-                  direction="up"
-                  onSelectConversation={(conv) => {
-                    const bid = dragged.boardId;
-                    handleBoardDragEnd();
-                    onBindBoard(bid, conv);
-                    pulseBoardBind(bid);
-                  }}
-                  onRefresh={onRefreshConversations}
-                  onClose={() => setDockBindOpen(false)}
-                />
-              </div>
-            ) : null}
-            <div class="gb-bind-dock-zones">
-              {draggedBound ? (
-                <div
-                  class={`gb-bind-dock-zone is-unlink${dockHoverZone === "unlink" ? " is-over" : ""}`}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setDockHoverZone("unlink");
-                    setDockBindOpen(false);
-                  }}
-                  onDragLeave={() => {
-                    if (dockHoverZone === "unlink") setDockHoverZone(null);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const bid = dragged.boardId;
-                    handleBoardDragEnd();
-                    onUnbindBoard(bid);
-                    pulseBoardBind(bid);
-                  }}
-                >
-                  <DynamicLinkIcon linked={true} size={13} />
-                  <span>Unlink "{dragged.title}"</span>
-                </div>
-              ) : null}
+          <div class="gb-board-drag-layer" aria-hidden="true">
+            {cardOpacity > 0.02 ? (
               <div
-                class={`gb-bind-dock-zone is-link${dockHoverZone === "link" ? " is-over" : ""}`}
-                onDragEnter={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setDockHoverZone("link");
-                  setDockBindOpen(true);
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (dockHoverZone !== "link") setDockHoverZone("link");
-                  if (!dockBindOpen) setDockBindOpen(true);
+                class="gb-board-drag-card-proxy"
+                style={{
+                  width: `${Math.round(boardDrag.cardWidth)}px`,
+                  height: `${Math.round(Math.min(boardDrag.cardHeight, 240))}px`,
+                  transform: `translate3d(${proxyX.toFixed(1)}px, ${proxyY.toFixed(1)}px, 0) scale(${cardScale.toFixed(3)}) rotate(${boardDrag.tiltDeg.toFixed(2)}deg)`,
+                  opacity: cardOpacity.toFixed(3),
+                  borderRadius: `${Math.round(12 + p * 18)}px`,
                 }}
               >
-                <DynamicLinkIcon linked={false} size={13} />
-                <span>{draggedBound ? "Rebind to AGY…" : "Link to AGY conversation…"}</span>
+                <div class="gb-proxy-head">
+                  <span class="gb-proxy-title">{draggedBoardObj.title}</span>
+                  <span class="gb-proxy-count">
+                    {nodeCount === 0 ? "Empty" : `${nodeCount} ${nodeCount === 1 ? "agent" : "agents"}`}
+                  </span>
+                </div>
+                <div class="gb-proxy-body">
+                  {previewNodes.length === 0 ? (
+                    <span class="gb-proxy-empty">No agents yet</span>
+                  ) : (
+                    previewNodes.map((n) => (
+                      <div key={n.nodeId} class="gb-proxy-row">
+                        {n.engine === "agy_native" ? (
+                          <AntigravityHubIcon size={12} />
+                        ) : (
+                          <BrandIcon brand={n.brand} size={12} />
+                        )}
+                        <span class="gb-proxy-row-name">
+                          {n.engine === "agy_native"
+                            ? n.displayName?.trim() || n.subagentType || n.handle
+                            : `@${n.handle}`}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <div class="gb-proxy-foot">
+                  <span>{draggedBoardObj.workspaceCwd ? shortenWorkspacePath(draggedBoardObj.workspaceCwd) : ""}</span>
+                  <DynamicLinkIcon linked={boundOk} size={11} />
+                </div>
               </div>
-            </div>
+            ) : null}
+
+            {chipOpacity > 0.02 ? (
+              <div
+                class="gb-board-drag-chip"
+                style={{
+                  transform: `translate3d(${chipX.toFixed(1)}px, ${chipY.toFixed(1)}px, 0) scale(${(0.86 + chipOpacity * 0.14).toFixed(3)})`,
+                  opacity: chipOpacity.toFixed(3),
+                }}
+              >
+                <DynamicLinkIcon linked={boundOk} size={12} />
+                <span class="gb-drag-chip-title">{draggedBoardObj.title}</span>
+                <span class="gb-drag-chip-meta">
+                  {nodeCount === 0 ? "empty" : nodeCount}
+                </span>
+              </div>
+            ) : null}
           </div>
         );
       })() : null}

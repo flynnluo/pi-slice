@@ -533,13 +533,28 @@ fn summarize_xml_tool_call(inner: &str) -> String {
 
 /// Strips Markdown formatting (`###`, `**`, `__`, `` ` ``, horizontal rules, fences,
 /// list/quote prefixes, leaked `<tool_call>` XML, and `[label](url)` links) into a clean single-line snippet.
+/// Also unwraps JSON-quoted strings, decodes literal `\n` / `\r\n` / `\t` escapes, skips bare
+/// fenced-code language tags, and preserves snake_case identifiers (`is_plugin_install_dir`).
 pub fn clean_markdown_snippet(raw: &str, max_chars: usize) -> String {
-    let sanitized = sanitize_xml_tool_calls(raw);
+    let unwrapped = unwrap_escaped_snippet_text(raw);
+    let sanitized = sanitize_xml_tool_calls(&unwrapped);
     let mut cleaned = String::with_capacity(sanitized.len().min(max_chars.saturating_mul(2)));
+    let mut skipped_lang_header = false;
     for line in sanitized.lines() {
         let mut s = line.trim();
         if s.is_empty() || s.starts_with("```") {
             continue;
+        }
+        // Skip bare code-fence language markers (e.g. `yaml`, `json`) at the very start.
+        if cleaned.is_empty() && !skipped_lang_header {
+            let lower = s.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "yaml" | "yml" | "json" | "toml" | "markdown" | "md" | "sh" | "bash" | "text"
+            ) {
+                skipped_lang_header = true;
+                continue;
+            }
         }
         // Skip horizontal rules like `---`, `***`, `___`.
         if s.len() >= 3
@@ -553,7 +568,7 @@ pub fn clean_markdown_snippet(raw: &str, max_chars: usize) -> String {
         if s.is_empty() {
             continue;
         }
-        // Strip standalone inline divider tokens like `---`
+        // Strip standalone inline divider tokens like `---`; keep single `_` inside identifiers.
         let plain = strip_markdown_links(s)
             .replace("**", "")
             .replace("__", "")
@@ -589,6 +604,25 @@ pub fn clean_markdown_snippet(raw: &str, max_chars: usize) -> String {
         }
     }
     truncate_chars(&cleaned, max_chars)
+}
+
+fn unwrap_escaped_snippet_text(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        if let Ok(decoded) = serde_json::from_str::<String>(&s) {
+            s = decoded;
+        } else {
+            s = s[1..s.len() - 1].to_string();
+        }
+    }
+    if s.contains("\\n") || s.contains("\\r\\n") {
+        s = s
+            .replace("\\r\\n", "\n")
+            .replace("\\n", "\n")
+            .replace("\\t", " ")
+            .replace("\\\"", "\"");
+    }
+    s
 }
 
 fn strip_markdown_links(input: &str) -> String {
@@ -874,6 +908,27 @@ mod tests {
                 80
             ),
             "Attempted bash: echo hi"
+        );
+        assert_eq!(
+            clean_markdown_snippet(
+                "\"### Pre-Lock Certification Audit — foo\\n\\nAudit conducted\"",
+                80
+            ),
+            "Pre-Lock Certification Audit — foo — Audit conducted"
+        );
+        assert_eq!(
+            clean_markdown_snippet(
+                "\"yaml\\ngroup: stage6\\nsource: critic\\n\\n## Verdict: OK\"",
+                80
+            ),
+            "group: stage6 — source: critic — Verdict: OK"
+        );
+        assert_eq!(
+            clean_markdown_snippet(
+                "Guard predicate — is_plugin_install_dir (src/mcp/mod.rs)",
+                80
+            ),
+            "Guard predicate — is_plugin_install_dir (src/mcp/mod.rs)"
         );
     }
 

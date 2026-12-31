@@ -1634,13 +1634,34 @@ impl NativeManager {
                 Some((id, t, bt)) => (Some(id.clone()), Some(t.clone()), bt.clone()),
                 None => (None, None, None),
             };
-            let hint_title = bound_title.or_else(|| {
-                self.read_hint(cid).and_then(|h| {
-                    h.title
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| h.fallback_title.filter(|s| !s.trim().is_empty()))
+            let hint_title = btitle
+                .as_deref()
+                .filter(|t| !t.trim().is_empty() && !transcript::is_low_signal_title(t))
+                .map(ToString::to_string)
+                .or_else(|| {
+                    bound_title
+                        .filter(|t| !t.trim().is_empty() && !transcript::is_low_signal_title(t))
                 })
-            });
+                .or_else(|| {
+                    self.read_hint(cid).and_then(|h| {
+                        h.title
+                            .filter(|s| !s.trim().is_empty() && !transcript::is_low_signal_title(s))
+                            .or_else(|| {
+                                h.fallback_title.filter(|s| {
+                                    !s.trim().is_empty() && !transcript::is_low_signal_title(s)
+                                })
+                            })
+                    })
+                })
+                .or_else(|| {
+                    (!state.workspace_cwd.is_empty()).then(|| {
+                        Path::new(&state.workspace_cwd)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(ToString::to_string)
+                    }).flatten()
+                })
+                .map(|t| util::truncate_chars(t.trim(), 48));
             let handles = state.ensure_unique_handles();
             for entry in &state.entries {
                 let archived = entry.is_dismissed(&state.dismissed_keys);
@@ -1671,6 +1692,11 @@ impl NativeManager {
                     }
                 }
 
+                let display_updated_at = if archived || entry.status.is_settled() {
+                    entry.finished_at.unwrap_or(entry.updated_at)
+                } else {
+                    entry.updated_at
+                };
                 out.push(HistorySessionMeta {
                     session_id: entry
                         .child_conv_id
@@ -1684,7 +1710,7 @@ impl NativeManager {
                     message_count: entry.child_state.items.len().max(1),
                     preview,
                     created_at: entry.created_at,
-                    updated_at: entry.updated_at,
+                    updated_at: display_updated_at,
                     file_size: 0,
                     live_status: Some(entry.status),
                     live_activity_kind: Some(summary.activity.kind),

@@ -21,7 +21,7 @@ import {
   sendToAgyWithPill,
 } from "./bridge";
 import { CliComposer } from "./composer/CliComposer";
-import { BeamToAgyIcon, BrandIcon, GridOverviewIcon, HistoryIcon } from "./icons";
+import { BeamToAgyIcon, BrandIcon, DynamicLinkIcon, GridOverviewIcon, HistoryIcon } from "./icons";
 import {
   activeView,
   agyConversations,
@@ -48,6 +48,7 @@ import {
   navDirection,
   openGlobalView,
   openNodeDetail,
+  orderNodesVisually,
   pauseToastTimer,
   pendingAutoFollowBoard,
   pendingFocusEvent,
@@ -79,6 +80,7 @@ import type {
   UiDispatchRequest,
   UiDispatchResponse,
 } from "./types";
+import { AgyBindPopover } from "./views/AgyBindPopover";
 import { BoardSwitcher } from "./views/BoardSwitcher";
 import { DetailView } from "./views/DetailView";
 import { GlobalBoardsView } from "./views/GlobalBoardsView";
@@ -148,6 +150,9 @@ function App() {
     text: string;
     seq: number;
   } | null>(null);
+  const [railBindOpen, setRailBindOpen] = useState<boolean>(false);
+  const [railJustBound, setRailJustBound] = useState<boolean>(false);
+  const prevRailBoundRef = useRef<string | null>(null);
 
   const shellRef = useRef<HTMLDivElement>(null);
   const [shellWidth, setShellWidth] = useState<number>(() =>
@@ -1111,6 +1116,26 @@ function App() {
   }
   const workspaceCwd = meta?.workspaceCwd || lastWorkspaceCwdRef.current;
   const allNodes = getAllNodes();
+  const orderedNodes = orderNodesVisually(allNodes);
+  const railBoundId = meta?.boundConversationId ?? null;
+  const railBoundStale = Boolean(meta?.boundConversationStale && railBoundId);
+  const railBoundTitle =
+    meta?.boundConversationTitle || (railBoundId ? railBoundId.slice(0, 8) : null);
+  const hasUnboundActiveNative = agyConversations.value.some(
+    (c) => !c.boundBoardId && c.activeNativeCount > 0,
+  );
+  useEffect(() => {
+    if (prevRailBoundRef.current === null && railBoundId === null) {
+      prevRailBoundRef.current = null;
+      return;
+    }
+    if (prevRailBoundRef.current !== railBoundId) {
+      prevRailBoundRef.current = railBoundId;
+      setRailJustBound(true);
+      const t = window.setTimeout(() => setRailJustBound(false), 480);
+      return () => window.clearTimeout(t);
+    }
+  }, [railBoundId]);
   const activeNodeSignal = curNodeId
     ? getNodeSignal(curNodeId)
     : EMPTY_NODE_SIGNAL;
@@ -1217,6 +1242,49 @@ function App() {
                     onRenameBoard={handleRenameBoard}
                     onPruneEmptyBoards={handlePruneEmptyBoards}
                   />
+                  {meta ? (
+                    <div class="ov-bind-wrap">
+                      <button
+                        type="button"
+                        class={`ov-bind-btn${railBoundId ? " is-linked" : " is-unlinked"}${railBoundStale ? " is-stale" : ""}${railJustBound ? " is-just-bound" : ""}`}
+                        title={
+                          railBoundId
+                            ? railBoundStale
+                              ? `Bound AGY conversation "${railBoundTitle}" was archived or deleted — click to rebind or unbind`
+                              : `Bound to AGY: ${railBoundTitle} (${railBoundId.slice(0, 8)}) — click to manage`
+                            : "Standalone Pi board — click to bind an AGY conversation"
+                        }
+                        aria-label={
+                          railBoundId
+                            ? railBoundStale
+                              ? `Archived AGY binding ${railBoundTitle}`
+                              : `Bound to AGY ${railBoundTitle}`
+                            : "Bind to AGY conversation"
+                        }
+                        aria-haspopup="dialog"
+                        aria-expanded={railBindOpen}
+                        onClick={() => setRailBindOpen((v) => !v)}
+                      >
+                        <DynamicLinkIcon linked={Boolean(railBoundId)} size={13} />
+                        {!railBoundId && hasUnboundActiveNative ? (
+                          <span class="ov-bind-dot" aria-label="Unbound active native subagents" />
+                        ) : null}
+                      </button>
+                      {railBindOpen ? (
+                        <AgyBindPopover
+                          conversations={agyConversations.value}
+                          currentBoundConversationId={railBoundId}
+                          currentBoundStale={railBoundStale}
+                          currentBoardId={meta.boardId}
+                          align="left"
+                          onSelectConversation={(conv) => handleBindBoard(meta.boardId, conv)}
+                          onUnbind={() => handleUnbindBoard(meta.boardId)}
+                          onRefresh={handleRefreshAgyConversations}
+                          onClose={() => setRailBindOpen(false)}
+                        />
+                      ) : null}
+                    </div>
+                  ) : null}
                   <ActiveSummaryPill />
                 </div>
                 <div class="pi-rail-header-actions">
@@ -1244,7 +1312,7 @@ function App() {
                 hideSiblings={true}
                 nodeSignal={activeNodeSignal}
                 streamSignal={activeStreamSignal}
-                siblings={allNodes}
+                siblings={orderedNodes}
                 loading={detailLoading}
                 onBack={backToOverview}
                 onSelectNode={focusNodeAndLoad}
@@ -1276,7 +1344,7 @@ function App() {
               hideSiblings={false}
               nodeSignal={activeNodeSignal}
               streamSignal={activeStreamSignal}
-              siblings={allNodes}
+              siblings={orderedNodes}
               loading={detailLoading}
               onBack={backToOverview}
               onSelectNode={focusNodeAndLoad}
@@ -1341,6 +1409,7 @@ function App() {
         preview={historyPreview}
         previewLoading={previewLoading}
         workspaceCwd={workspaceCwd}
+        currentBoundConversationId={meta?.boundConversationId ?? null}
         onClose={handleCloseHistory}
         onSearch={(q) => void fetchHistory(q)}
         onSelectPreview={handleSelectHistoryPreview}

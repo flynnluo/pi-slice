@@ -499,7 +499,12 @@ fn is_meta_send_ack(text: &str) -> bool {
         return true;
     }
     let chars = trimmed.chars().count();
-    if chars > 90 {
+    if chars > 280
+        || trimmed.contains("\n- ")
+        || trimmed.contains("\n* ")
+        || trimmed.contains("\n1. ")
+        || trimmed.contains("\n\n")
+    {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -529,14 +534,21 @@ fn is_meta_send_ack(text: &str) -> bool {
         "forwarded ",
         "returned ",
     ];
+    let has_delivery_verb = zh_markers.iter().any(|m| trimmed.contains(m))
+        || en_markers.iter().any(|m| lower.contains(m))
+        || lower.contains("sent the ")
+        || lower.contains("sent back");
     let references_caller = lower.contains("parent")
         || lower.contains("caller")
         || lower.contains("调用方")
         || lower.contains("主代理")
-        || lower.contains("send_message");
-    zh_markers.iter().any(|m| trimmed.contains(m))
-        || en_markers.iter().any(|m| lower.contains(m))
-        || (references_caller && chars <= 280)
+        || lower.contains("send_message")
+        || lower.contains("back to the ")
+        || lower.contains("concise bullet");
+    if chars <= 120 && has_delivery_verb {
+        return true;
+    }
+    references_caller && (has_delivery_verb || lower.contains("send_message"))
 }
 
 fn summarize_tool_activity(tool_name: &str, args: &Value) -> String {
