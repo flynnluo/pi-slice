@@ -42,6 +42,7 @@ import {
 } from "../store/board";
 import { DiffView } from "./DiffView";
 import { MarkdownBlock } from "./MarkdownBlock";
+import { SmoothCollapse } from "./SmoothCollapse";
 import { splitXmlToolCalls } from "./xmlToolSanitizer";
 
 export interface DetailViewProps {
@@ -283,38 +284,6 @@ function isReadonlyExplorationTool(
     if (k === "run_command") return true;
   }
   return false;
-}
-
-function SmoothCollapse({
-  open,
-  children,
-  className,
-}: {
-  open: boolean;
-  children: ComponentChildren;
-  className?: string;
-}) {
-  const [mounted, setMounted] = useState(open);
-
-  useEffect(() => {
-    if (open) {
-      setMounted(true);
-      return;
-    }
-    const timer = window.setTimeout(() => setMounted(false), 190);
-    return () => window.clearTimeout(timer);
-  }, [open]);
-
-  return (
-    <div
-      class={`dv-collapse${open ? " is-open" : ""}${className ? ` ${className}` : ""}`}
-      aria-hidden={!open}
-    >
-      <div class="dv-collapse-inner">
-        {mounted || open ? children : null}
-      </div>
-    </div>
-  );
 }
 
 function MalformedToolCallChip({

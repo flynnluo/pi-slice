@@ -36,6 +36,7 @@ const STAGGER_MS = [0, 32, 56, 74, 88];
 export interface SubagentCardProps {
   nodeSignal: ReadonlySignal<AgentNodeSummary | null>;
   arrivalIndex?: number;
+  unfoldIndex?: number | null;
   canDockToAgy?: boolean;
   boards?: BoardListEntry[];
   models?: ModelCatalogEntry[];
@@ -142,6 +143,7 @@ async function copyBranchMergeCmd(branch: string): Promise<void> {
 export function SubagentCard({
   nodeSignal,
   arrivalIndex = 0,
+  unfoldIndex = null,
   canDockToAgy = true,
   boards = [],
   models = [],
@@ -299,11 +301,12 @@ export function SubagentCard({
 
   return (
     <article
-      class={`subagent-card${isNative ? " is-native" : ""}${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isTooling ? " is-tooling" : ""}${justSettled ? " is-just-settled" : ""}${arrivalOrigin === "agy" ? " is-arrive-agy" : arrivalOrigin === "direct" ? " is-arrive-direct" : ""}${isBeamSweeping ? " is-beam-sweeping" : ""}${isHighlighted ? " is-highlighted" : ""}${forkOpen || retryOpen || confirmDelete ? " has-menu-open" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
+      class={`subagent-card${isNative ? " is-native" : ""}${active ? " is-running" : ""}${isStreaming ? " is-streaming" : ""}${isTooling ? " is-tooling" : ""}${justSettled ? " is-just-settled" : ""}${unfoldIndex !== null ? " is-unfold-item" : arrivalOrigin === "agy" ? " is-arrive-agy" : arrivalOrigin === "direct" ? " is-arrive-direct" : ""}${isBeamSweeping ? " is-beam-sweeping" : ""}${isHighlighted ? " is-highlighted" : ""}${forkOpen || retryOpen || confirmDelete ? " has-menu-open" : ""}${node.status === "error" ? " is-error" : ""}${node.status === "aborted" ? " is-aborted" : ""}`}
       style={
         {
           "--card-brand": brandColor,
           "--arrive-delay": `${staggerMs}ms`,
+          ...(unfoldIndex !== null ? { "--unfold-idx": String(unfoldIndex) } : {}),
         } as JSX.CSSProperties
       }
       role="button"

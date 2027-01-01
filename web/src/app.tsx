@@ -1285,7 +1285,7 @@ function App() {
                       ) : null}
                     </div>
                   ) : null}
-                  <ActiveSummaryPill />
+                  <ActiveSummaryPill interactiveNative={true} />
                 </div>
                 <div class="pi-rail-header-actions">
                   <button

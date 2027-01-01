@@ -106,13 +106,21 @@ pub fn prefer_compact_transcript_path(raw: &Path) -> PathBuf {
     raw.to_path_buf()
 }
 
-/// Returns `true` for trivial one-word acknowledgements or bare slash commands that make
-/// poor conversation fallback titles (e.g. "开始", "继续", "ok", "/compact").
+/// Returns `true` for trivial one-word acknowledgements, bare slash commands, or imperative
+/// trigger sentences ("开始，完成后…") that make poor conversation fallback titles.
 pub fn is_low_signal_title(s: &str) -> bool {
     let trimmed = s
         .trim()
         .trim_end_matches(['。', '.', '!', '！', '?', '？', '，', ',', ' ']);
     if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.starts_with("开始，")
+        || trimmed.starts_with("开始,")
+        || trimmed.starts_with("开始 ")
+        || trimmed.starts_with("继续，")
+        || trimmed.starts_with("继续,")
+    {
         return true;
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -141,7 +149,6 @@ pub fn is_low_signal_title(s: &str) -> bool {
             | "done"
             | "hi"
             | "hello"
-            | "test"
             | "/compact"
             | "/pi"
             | "@pi"
@@ -1650,5 +1657,14 @@ mod tests {
         assert!(preview.contains("IPv4-first resolution avoids"), "got: {preview}");
         assert!(!preview.contains("I have analyzed"), "got: {preview}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn low_signal_title_rejects_imperative_triggers_and_allows_test() {
+        assert!(!is_low_signal_title("test"));
+        assert!(!is_low_signal_title("Build v0.4.0-rc3"));
+        assert!(is_low_signal_title("开始"));
+        assert!(is_low_signal_title("开始，完成后不急着交付，自我进行 3 轮迭代优化。"));
+        assert!(is_low_signal_title("继续, 检查前端"));
     }
 }

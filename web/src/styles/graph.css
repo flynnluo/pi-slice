@@ -1060,92 +1060,33 @@
   color: var(--led-orange);
 }
 
-/* ---- 4th-Slot Physical Stacked Deck Card (~38px) ---- */
-
-.rel-deck-card {
-  position: absolute;
-  z-index: 2;
-  padding: 0 10px;
-  border-radius: 10px;
-  border: 1px solid var(--border-primary);
-  background: var(--bg-secondary);
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, opacity 160ms ease;
-}
-
-.rel-deck-card::before,
-.rel-deck-card::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 10px;
-  border: 1px solid var(--border-secondary);
-  background: var(--bg-secondary);
-  pointer-events: none;
-}
-
-.rel-deck-card::before {
-  z-index: -1;
-  transform: translate(0, 3px) scaleX(0.98);
-  opacity: 0.85;
-}
-
-.rel-deck-card::after {
-  z-index: -2;
-  transform: translate(0, 6px) scaleX(0.96);
-  opacity: 0.5;
-}
-
-.rel-deck-card:hover,
-.rel-deck-card.is-hovered {
-  border-color: var(--accent-solid);
-  background: var(--bg-tertiary);
-}
-
-.rel-deck-card.is-active {
-  border-color: color-mix(in srgb, var(--led-yellow) 48%, var(--border-primary));
-}
-
-.rel-deck-icons {
+.rel-deck-collapse-stack-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-}
-
-.rel-deck-icon-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
+  gap: 5px;
   height: 22px;
-  border-radius: 6px;
+  padding: 0 9px;
+  border-radius: 999px;
   border: 1px solid var(--border-secondary);
-  background: var(--bg-primary);
-}
-
-.rel-deck-count {
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  background: var(--bg-secondary);
   color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease, background-color var(--dur-fast) ease;
 }
 
-.rel-deck-spacer {
-  flex: 1 1 auto;
-}
-
-.rel-deck-chevron {
-  color: var(--text-tertiary);
+.rel-deck-collapse-stack-btn:hover {
+  border-color: var(--border-primary);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
 }
 
 .rel-deck-collapse-row {
   display: flex;
   justify-content: center;
-  padding-top: 2px;
+  padding-top: 4px;
 }
 
 .rel-deck-collapse-icon-btn {

@@ -291,76 +291,95 @@ button:focus-visible,
 .ov-count-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 0;
   height: 24px;
-  padding: 0 10px;
+  padding: 0 3px;
   border-radius: var(--radius-pill);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: var(--fs-sm);
+  border: 1px solid var(--border-secondary);
+  background: color-mix(in srgb, var(--bg-secondary) 86%, transparent);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  overflow: visible;
+  flex-shrink: 0;
 }
 
-.ov-count-pill.is-streaming {
-  background: color-mix(in srgb, var(--led-cyan) 14%, transparent);
-  border-color: color-mix(in srgb, var(--led-cyan) 38%, transparent);
-  color: var(--led-cyan);
+.ov-count-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: inherit;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
-.ov-count-pill.is-tooling {
-  background: color-mix(in srgb, var(--led-violet) 14%, transparent);
-  border-color: color-mix(in srgb, var(--led-violet) 38%, transparent);
-  color: var(--led-violet);
+.ov-count-seg-btn {
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) ease,
+    color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-fluid);
 }
 
-.ov-count-pill.is-active,
-.ov-count-pill.is-live {
-  background: color-mix(in srgb, var(--led-yellow) 13%, transparent);
-  border-color: color-mix(in srgb, var(--led-yellow) 36%, transparent);
-  color: var(--led-yellow);
-}
-
-.ov-count-pill.is-mixed-issue {
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--led-red) 12%, transparent) 0%,
-    color-mix(in srgb, var(--led-orange) 12%, transparent) 100%
-  );
-  border-color: color-mix(in srgb, var(--led-red) 34%, var(--led-orange));
+.ov-count-seg-btn:hover {
+  background: var(--bg-tertiary);
   color: var(--text-primary);
 }
 
-.ov-count-pill.is-error {
-  background: color-mix(in srgb, var(--led-red) 13%, transparent);
-  border-color: color-mix(in srgb, var(--led-red) 36%, transparent);
-  color: var(--led-red);
+.ov-count-seg-btn:active {
+  transform: scale(0.95);
 }
 
-.ov-count-pill.is-aborted {
-  background: color-mix(in srgb, var(--led-orange) 13%, transparent);
-  border-color: color-mix(in srgb, var(--led-orange) 36%, transparent);
-  color: var(--led-orange);
+.ov-count-seg-btn.is-expanded {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--accent-solid) 13%, transparent);
 }
 
-.ov-clear-wrap {
-  display: inline-flex;
-  align-items: center;
+.ov-count-sep {
+  width: 1px;
+  height: 11px;
+  background: var(--border-primary);
+  opacity: 0.72;
+  flex-shrink: 0;
 }
 
-.ov-count-pill.is-ready {
-  background: color-mix(in srgb, var(--led-green) 9%, transparent);
-  border-color: color-mix(in srgb, var(--led-green) 24%, transparent);
-  color: color-mix(in srgb, var(--led-green) 78%, var(--text-primary));
+.pi-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition:
+    grid-template-rows var(--dur-disclosure) var(--ease-collapse),
+    opacity 180ms ease,
+    transform var(--dur-disclosure) var(--ease-fluid);
 }
 
-.ov-count-pill.is-sleeping {
-  background: color-mix(in srgb, var(--led-slate) 12%, transparent);
-  border-color: color-mix(in srgb, var(--led-slate) 26%, transparent);
-  color: var(--text-secondary);
+.pi-collapse.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.pi-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.pi-chevron-rot {
+  transform: rotate(-90deg);
+  transition: transform var(--dur-disclosure) var(--ease-fluid), opacity 120ms ease, color 120ms ease;
+}
+
+.pi-chevron-rot.is-open {
+  transform: rotate(0deg);
 }
 
 .overview-header-actions {
@@ -668,18 +687,23 @@ button:focus-visible,
   -webkit-backdrop-filter: blur(12px);
   box-shadow: var(--shadow-popover);
   overflow: hidden;
-  animation: pi-popover-in var(--dur-fast) var(--ease-spring) both;
+  animation: pi-popover-in 180ms var(--ease-fluid) both;
 }
 
 @keyframes pi-popover-in {
   from {
     opacity: 0;
-    transform: translateY(-3px) scale(0.985);
+    transform: translateY(-4px) scale(0.975);
   }
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
+}
+
+.ov-clear-wrap {
+  display: inline-flex;
+  align-items: center;
 }
 
 .board-switcher-menu-header {

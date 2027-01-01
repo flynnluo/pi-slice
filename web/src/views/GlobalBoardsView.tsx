@@ -19,9 +19,16 @@ import {
   TrashIcon,
   statusOpticColor,
 } from "../icons";
-import { agyConversations, clockNow, historyOpen, isActiveStatus } from "../store/board";
+import {
+  agyConversations,
+  clockNow,
+  historyOpen,
+  isActiveStatus,
+  partitionNativeStackNodes,
+} from "../store/board";
 import type { AgyConversationSummary, BoardListEntry, BoardNodePreview } from "../types";
 import { AgyBindPopover } from "./AgyBindPopover";
+import { CardStackDeck } from "./CardStackDeck";
 import { BoardStatusCapsule } from "./OverviewView";
 
 export interface GlobalBoardsViewProps {
@@ -63,19 +70,14 @@ interface DropTargetState {
   parent: "agy" | "direct" | null;
 }
 
-interface BoardDragState {
+interface ActiveBoardDrag {
   boardId: string;
   cardWidth: number;
   cardHeight: number;
-  cursorX: number;
-  cursorY: number;
-  grabOffsetX: number;
-  grabOffsetY: number;
-  tiltDeg: number;
-  proximity: number;
   topBindOpen: boolean;
   topBindHover: string | null;
   reorderTargetId: string | null;
+  dropTopPx: number;
 }
 
 interface PendingBoardDrag {
@@ -83,15 +85,20 @@ interface PendingBoardDrag {
   pointerId: number;
   startX: number;
   startY: number;
+  cursorX: number;
+  cursorY: number;
   cardWidth: number;
   cardHeight: number;
   grabOffsetX: number;
   grabOffsetY: number;
-  lastX: number;
-  lastTime: number;
+  curX: number;
+  curY: number;
+  curScale: number;
+  curProximity: number;
+  firstFrame: boolean;
   engaged: boolean;
   didRefresh: boolean;
-  state: BoardDragState | null;
+  discrete: ActiveBoardDrag;
 }
 
 function clampNum(v: number, min: number, max: number): number {
@@ -366,11 +373,15 @@ function MiniGroup({
   kind,
   boardId,
   nodes,
+  nativeStack = null,
   now,
   draggingNodeId,
   isDropHighlight,
   altPressed,
   onOpenNode,
+  onExpandNative,
+  onHoverNativeStart,
+  onHoverNativeEnd,
   onStartDrag,
   onEndDrag,
   onBranchDragOver,
@@ -379,25 +390,38 @@ function MiniGroup({
   kind: "agy" | "direct";
   boardId: string;
   nodes: GroupedMiniNode[];
+  nativeStack?: BoardNodePreview[] | null;
   now: number;
   draggingNodeId: string | null;
   isDropHighlight: boolean;
   altPressed: boolean;
   onOpenNode: (boardId: string, nodeId: string) => void;
+  onExpandNative?: () => void;
+  onHoverNativeStart?: () => void;
+  onHoverNativeEnd?: () => void;
   onStartDrag: (payload: DragPayload, e: DragEvent) => void;
   onEndDrag: () => void;
   onBranchDragOver: (e: DragEvent) => void;
   onBranchDrop: (e: DragEvent) => void;
 }): JSX.Element {
-  const slotCount = nodes.length;
+  const hasNativeDeck = Boolean(nativeStack && nativeStack.length > 0);
+  const slotCount = nodes.length + (hasNativeDeck ? 1 : 0);
   const listH = slotCount * MINI_ROW_H + Math.max(0, slotCount - 1) * MINI_ROW_GAP;
   const totalH = MINI_LIST_TOP + listH + 4;
 
-  const hasActive = nodes.some((entry) => isActiveStatus(entry.node.status));
-  const hasStreaming = nodes.some(
-    (entry) =>
-      entry.node.status === "running" && entry.node.activityKind === "streaming",
-  );
+  const hasActive =
+    nodes.some((entry) => isActiveStatus(entry.node.status)) ||
+    Boolean(nativeStack?.some((n) => isActiveStatus(n.status)));
+  const hasStreaming =
+    nodes.some(
+      (entry) =>
+        entry.node.status === "running" && entry.node.activityKind === "streaming",
+    ) ||
+    Boolean(
+      nativeStack?.some(
+        (n) => n.status === "running" && n.activityKind === "streaming",
+      ),
+    );
 
   const edgeItems = nodes.map((entry, idx) => {
     const n = entry.node;
@@ -412,6 +436,15 @@ function MiniGroup({
     const delaySec = -((idx * 0.55) % 3.8).toFixed(2);
     return { node: n, d, isAct, isStream, color, delaySec };
   });
+  const nativeDeckEdge = hasNativeDeck
+    ? (() => {
+        const ty =
+          MINI_LIST_TOP + nodes.length * (MINI_ROW_H + MINI_ROW_GAP) + MINI_ROW_H / 2;
+        const d = miniTreeElbow(ty, 8);
+        const isAct = Boolean(nativeStack?.some((n) => isActiveStatus(n.status)));
+        return { d, isAct };
+      })()
+    : null;
 
   return (
     <div
@@ -435,6 +468,13 @@ function MiniGroup({
             style={e.isAct ? ({ stroke: e.color } as JSX.CSSProperties) : undefined}
           />
         ))}
+        {nativeDeckEdge ? (
+          <path
+            key="native-deck-edge"
+            d={nativeDeckEdge.d}
+            class={`gb-mini-edge${nativeDeckEdge.isAct ? " is-active" : ""}`}
+          />
+        ) : null}
       </svg>
 
       {hasActive ? (
@@ -602,6 +642,42 @@ function MiniGroup({
             </button>
           );
         })}
+        {hasNativeDeck && nativeStack ? (() => {
+          const lead = nativeStack[0];
+          const nativeAct = nativeStack.some((n) => isActiveStatus(n.status));
+          const leadTitle =
+            lead.displayName?.trim() || lead.subagentType || lead.handle;
+          const leadSub = lead.model
+            ? shortModelName(lead.model)
+            : lead.subagentType || "subagent";
+          return (
+            <CardStackDeck
+              variant="global"
+              count={nativeStack.length}
+              leadTitle={leadTitle}
+              leadSub={leadSub}
+              leadIsNative={true}
+              hasActive={nativeAct}
+              leadStatus={lead.status}
+              leadActivityKind={lead.activityKind}
+              layers={nativeStack.slice(0, 3).map((n) => ({
+                nodeId: n.nodeId,
+                engine: "agy_native",
+                brand: n.brand,
+                title: n.displayName?.trim() || n.subagentType || n.handle,
+                status: n.status,
+                activityKind: n.activityKind,
+              }))}
+              title={`Expand ${nativeStack.length} idle native subagents`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onExpandNative?.();
+              }}
+              onMouseEnter={onHoverNativeStart}
+              onMouseLeave={onHoverNativeEnd}
+            />
+          );
+        })() : null}
       </div>
     </div>
   );
@@ -627,12 +703,12 @@ export function GlobalBoardsView({
   const now = clockNow.value;
   const convs = agyConversations.value;
   const [boardOrder, setBoardOrder] = useState<string[]>(() => readSavedOrder());
-  const [boardFilter, setBoardFilter] = useState<"all" | "active" | "linked" | "standalone">("all");
+  const [boardFilter, setBoardFilter] = useState<"all" | "linked" | "standalone">("all");
   const [activePage, setActivePage] = useState(0);
   const [hoverBoardId, setHoverBoardId] = useState<string | null>(null);
 
   const [drag, setDrag] = useState<DragPayload | null>(null);
-  const [boardDrag, setBoardDrag] = useState<BoardDragState | null>(null);
+  const [boardDrag, setBoardDrag] = useState<ActiveBoardDrag | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTargetState | null>(null);
   const [altPressed, setAltPressed] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -647,11 +723,16 @@ export function GlobalBoardsView({
   const [inlineCreateMenuOpen, setInlineCreateMenuOpen] = useState(false);
   const [justBoundId, setJustBoundId] = useState<string | null>(null);
   const [expandedCardIds, setExpandedCardIds] = useState<Record<string, boolean>>({});
+  const [expandedNativeCardIds, setExpandedNativeCardIds] = useState<Record<string, boolean>>({});
+  const [hoverFrozenByBoard, setHoverFrozenByBoard] = useState<Record<string, number>>({});
 
   const viewportRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const headerBindBtnRef = useRef<HTMLButtonElement>(null);
   const topBindPanelRef = useRef<HTMLDivElement>(null);
+  const proxyCardRef = useRef<HTMLDivElement>(null);
+  const proxyChipRef = useRef<HTMLDivElement>(null);
   const pendingBoardDragRef = useRef<PendingBoardDrag | null>(null);
   const dragRafRef = useRef<number | null>(null);
   const suppressCardClickUntilRef = useRef<number>(0);
@@ -677,11 +758,9 @@ export function GlobalBoardsView({
     const filtered =
       boardFilter === "all"
         ? boards
-        : boardFilter === "active"
-          ? boards.filter((b) => b.runningCount > 0)
-          : boardFilter === "linked"
-            ? boards.filter((b) => Boolean(b.boundConversationId))
-            : boards.filter((b) => !b.boundConversationId);
+        : boardFilter === "linked"
+          ? boards.filter((b) => Boolean(b.boundConversationId))
+          : boards.filter((b) => !b.boundConversationId);
     if (boardOrder.length === 0) return filtered;
     const rank = new Map<string, number>();
     boardOrder.forEach((id, idx) => rank.set(id, idx));
@@ -1048,73 +1127,73 @@ export function GlobalBoardsView({
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
+      cursorX: e.clientX,
+      cursorY: e.clientY,
       cardWidth: rect.width,
-      cardHeight: rect.height,
+      cardHeight: Math.min(rect.height, 232),
       grabOffsetX: e.clientX - rect.left,
       grabOffsetY: e.clientY - rect.top,
-      lastX: e.clientX,
-      lastTime: performance.now(),
+      curX: rect.left,
+      curY: rect.top,
+      curScale: 0.96,
+      curProximity: 0,
+      firstFrame: true,
       engaged: false,
       didRefresh: false,
-      state: null,
+      discrete: {
+        boardId,
+        cardWidth: rect.width,
+        cardHeight: Math.min(rect.height, 232),
+        topBindOpen: false,
+        topBindHover: null,
+        reorderTargetId: null,
+        dropTopPx: Math.round((headerRef.current?.getBoundingClientRect().bottom ?? 42) + 8),
+      },
     };
     pendingBoardDragRef.current = pending;
 
-    const flushFrame = () => {
-      dragRafRef.current = null;
-      if (pending.engaged && pending.state) {
-        setBoardDrag({ ...pending.state });
-      }
-    };
-
-    const scheduleFlush = () => {
-      if (dragRafRef.current === null) {
-        dragRafRef.current = window.requestAnimationFrame(flushFrame);
-      }
-    };
-
-    const computeAndStoreState = (clientX: number, clientY: number) => {
-      const nowMs = performance.now();
-      const dt = Math.max(8, nowMs - pending.lastTime);
-      const vx = (clientX - pending.lastX) / dt; // px / ms
-      pending.lastX = clientX;
-      pending.lastTime = nowMs;
-
+    const applyVisuals = () => {
       const btnRect = headerBindBtnRef.current?.getBoundingClientRect() ?? null;
+      const headerRect = headerRef.current?.getBoundingClientRect() ?? null;
+      const dropTopPx = Math.round((headerRect?.bottom ?? 42) + 8);
+      const clientX = pending.cursorX;
+      const clientY = pending.cursorY;
+
       let proximity = 0;
-      let topBindOpen = pending.state?.topBindOpen ?? false;
+      let topBindOpen = pending.discrete.topBindOpen;
 
       if (btnRect) {
         const cx = btnRect.left + btnRect.width / 2;
         const cy = btnRect.top + btnRect.height / 2;
         const dist = Math.hypot(clientX - cx, clientY - cy);
-        const raw = clampNum(1 - dist / 290, 0, 1);
-        proximity = smoothstep01(raw);
+        proximity = smoothstep01(clampNum(1 - dist / 260, 0, 1));
 
-        const padBtn = 16;
         const inBtnZone =
-          clientX >= btnRect.left - padBtn &&
-          clientX <= btnRect.right + padBtn &&
-          clientY >= btnRect.top - padBtn &&
-          clientY <= btnRect.bottom + padBtn;
+          clientX >= btnRect.left - 28 &&
+          clientX <= btnRect.right + 28 &&
+          clientY >= btnRect.top - 20 &&
+          clientY <= btnRect.bottom + 20;
+        const inTopBand =
+          clientY <= (headerRect?.bottom ?? 46) + 14 &&
+          Math.abs(clientX - cx) <= 135;
 
-        if (inBtnZone) {
+        if (inBtnZone || inTopBand) {
           topBindOpen = true;
         } else if (topBindOpen) {
           const panelRect = topBindPanelRef.current?.getBoundingClientRect() ?? null;
           if (panelRect) {
-            const pad = 30;
-            const uLeft = Math.min(btnRect.left, panelRect.left) - pad;
-            const uRight = Math.max(btnRect.right, panelRect.right) + pad;
-            const uTop = Math.min(btnRect.top, panelRect.top) - pad;
-            const uBottom = Math.max(btnRect.bottom, panelRect.bottom) + pad;
+            const pad = 32;
+            const uLeft = Math.min(btnRect.left - 28, panelRect.left) - pad;
+            const uRight = Math.max(btnRect.right + 28, panelRect.right) + pad;
+            const uTop = Math.min(btnRect.top - 20, panelRect.top) - pad;
+            const uBottom = Math.max(btnRect.bottom + 20, panelRect.bottom) + pad;
             topBindOpen =
               clientX >= uLeft &&
               clientX <= uRight &&
               clientY >= uTop &&
               clientY <= uBottom;
           } else {
-            topBindOpen = dist <= 88;
+            topBindOpen = dist <= 108;
           }
         }
       }
@@ -1146,7 +1225,7 @@ export function GlobalBoardsView({
             break;
           }
         }
-      } else if (!topBindOpen && proximity < 0.52) {
+      } else if (!topBindOpen && proximity < 0.45) {
         const cards = document.querySelectorAll<HTMLElement>(".gb-card[data-board-id]");
         for (const el of cards) {
           const id = el.getAttribute("data-board-id");
@@ -1164,28 +1243,95 @@ export function GlobalBoardsView({
         }
       }
 
-      pending.state = {
-        boardId: pending.boardId,
-        cardWidth: pending.cardWidth,
-        cardHeight: pending.cardHeight,
-        cursorX: clientX,
-        cursorY: clientY,
-        grabOffsetX: pending.grabOffsetX,
-        grabOffsetY: pending.grabOffsetY,
-        tiltDeg: clampNum(vx * 3.8, -2.6, 2.6) * (1 - proximity),
-        proximity,
-        topBindOpen,
-        topBindHover,
-        reorderTargetId,
-      };
-      scheduleFlush();
+      // Only trigger React state update on discrete transitions — zero wobble / lag!
+      const prev = pending.discrete;
+      if (
+        prev.topBindOpen !== topBindOpen ||
+        prev.topBindHover !== topBindHover ||
+        prev.reorderTargetId !== reorderTargetId ||
+        prev.dropTopPx !== dropTopPx
+      ) {
+        pending.discrete = {
+          ...prev,
+          topBindOpen,
+          topBindHover,
+          reorderTargetId,
+          dropTopPx,
+        };
+        setBoardDrag({ ...pending.discrete });
+      }
+
+      // Spring-damped 120Hz imperative DOM transform update (zero velocity tilt)
+      const targetScale = 0.96 - proximity * 0.62;
+      const targetCenterX = clientX - pending.cardWidth / 2;
+      const targetCenterY = clientY - pending.cardHeight / 2;
+      const grabX = clientX - pending.grabOffsetX;
+      const grabY = clientY - pending.grabOffsetY;
+      const targetX = grabX + (targetCenterX - grabX) * proximity;
+      const targetY = grabY + (targetCenterY - grabY) * proximity;
+
+      if (pending.firstFrame) {
+        pending.curX = targetX;
+        pending.curY = targetY;
+        pending.curScale = targetScale;
+        pending.curProximity = proximity;
+        pending.firstFrame = false;
+      } else {
+        pending.curX += (targetX - pending.curX) * 0.42;
+        pending.curY += (targetY - pending.curY) * 0.42;
+        pending.curScale += (targetScale - pending.curScale) * 0.28;
+        pending.curProximity += (proximity - pending.curProximity) * 0.28;
+      }
+
+      const cardNode = proxyCardRef.current;
+      const chipNode = proxyChipRef.current;
+      const p = pending.curProximity;
+      const cardOpacity = topBindOpen ? 0 : clampNum(1 - Math.max(0, p - 0.16) / 0.44, 0, 1);
+      const chipOpacity = topBindOpen ? 0 : clampNum((p - 0.36) / 0.30, 0, 1);
+
+      if (cardNode) {
+        cardNode.style.transform = `translate3d(${pending.curX.toFixed(1)}px, ${pending.curY.toFixed(1)}px, 0) scale(${pending.curScale.toFixed(3)})`;
+        cardNode.style.opacity = cardOpacity.toFixed(3);
+        cardNode.style.borderRadius = `${Math.round(12 + p * 18)}px`;
+      }
+      if (chipNode) {
+        const chipX = clampNum(clientX - 72, 8, Math.max(8, window.innerWidth - 180));
+        const chipY = clampNum(clientY - 14, 8, Math.max(8, window.innerHeight - 38));
+        const chipScale = 0.88 + chipOpacity * 0.12;
+        chipNode.style.transform = `translate3d(${chipX.toFixed(1)}px, ${chipY.toFixed(1)}px, 0) scale(${chipScale.toFixed(3)})`;
+        chipNode.style.opacity = chipOpacity.toFixed(3);
+      }
+
+      const settled =
+        Math.abs(targetX - pending.curX) < 0.35 &&
+        Math.abs(targetY - pending.curY) < 0.35 &&
+        Math.abs(targetScale - pending.curScale) < 0.002 &&
+        Math.abs(proximity - pending.curProximity) < 0.004;
+      if (!settled && pendingBoardDragRef.current === pending) {
+        dragRafRef.current = window.requestAnimationFrame(loopFrame);
+      }
+    };
+
+    const loopFrame = () => {
+      dragRafRef.current = null;
+      if (pending.engaged && pendingBoardDragRef.current === pending) {
+        applyVisuals();
+      }
+    };
+
+    const scheduleFrame = () => {
+      if (dragRafRef.current === null) {
+        dragRafRef.current = window.requestAnimationFrame(loopFrame);
+      }
     };
 
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== pending.pointerId) return;
+      pending.cursorX = ev.clientX;
+      pending.cursorY = ev.clientY;
       if (!pending.engaged) {
         const moved = Math.hypot(ev.clientX - pending.startX, ev.clientY - pending.startY);
-        if (moved < 7) return;
+        if (moved < 6) return;
         pending.engaged = true;
         setConfirmDeleteId(null);
         setRenamingId(null);
@@ -1199,15 +1345,16 @@ export function GlobalBoardsView({
           // ignore
         }
         document.body.classList.add("is-gb-board-dragging");
+        setBoardDrag({ ...pending.discrete });
       }
       ev.preventDefault();
-      computeAndStoreState(ev.clientX, ev.clientY);
+      scheduleFrame();
     };
 
     const finishDrag = (ev: PointerEvent, cancelled: boolean) => {
       if (ev.pointerId !== pending.pointerId) return;
       const wasEngaged = pending.engaged;
-      const finalState = pending.state;
+      const finalState = pending.discrete;
       cleanup();
       if (dragRafRef.current !== null) {
         window.cancelAnimationFrame(dragRafRef.current);
@@ -1218,7 +1365,7 @@ export function GlobalBoardsView({
 
       if (!wasEngaged) return;
       suppressCardClickUntilRef.current = Date.now() + 260;
-      if (cancelled || !finalState) return;
+      if (cancelled) return;
 
       if (finalState.topBindOpen && finalState.topBindHover) {
         if (finalState.topBindHover === "unlink") {
@@ -1336,7 +1483,7 @@ export function GlobalBoardsView({
       dropTarget.parent === null &&
       canDropNode(board.boardId, null, altPressed);
     const allNodes = board.nodes ?? [];
-    const sorted = [...allNodes].sort((a, b) => {
+    const sortedAll = [...allNodes].sort((a, b) => {
       const aEng = a.engine === "agy_native" ? 1 : 0;
       const bEng = b.engine === "agy_native" ? 1 : 0;
       if (aEng !== bEng) return aEng - bEng;
@@ -1346,6 +1493,23 @@ export function GlobalBoardsView({
       if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
       return a.handle.localeCompare(b.handle);
     });
+    const hasBoardPi = sortedAll.some((n) => n.engine !== "agy_native");
+    const boardEffectiveNow = hoverFrozenByBoard[board.boardId] ?? now;
+    const isNativeExpanded = Boolean(expandedNativeCardIds[board.boardId]);
+    const {
+      piNodes: piNodesAll,
+      activeOrRecentNative,
+      stackableNative,
+      stackedNative,
+    } = partitionNativeStackNodes(sortedAll, {
+      hasBoardPi,
+      nowMs: boardEffectiveNow,
+      manuallyExpanded: isNativeExpanded,
+    });
+    const sorted =
+      stackedNative.length > 0
+        ? [...piNodesAll, ...activeOrRecentNative]
+        : sortedAll;
     const isCardExpanded = Boolean(expandedCardIds[board.boardId]);
     const visibleNodes = isCardExpanded
       ? sorted
@@ -1355,6 +1519,8 @@ export function GlobalBoardsView({
       : sorted.slice(MAX_GLOBAL_NODES_PER_BOARD);
     const nodes = allNodes;
     const { agy, direct } = groupBoardNodes(visibleNodes);
+    const agyHasNativeStack = stackedNative.length > 0;
+    const showAgyGroup = agy.length > 0 || agyHasNativeStack;
     const updatedLabel = formatRelativeTime(board.updatedAt, now);
     const boundId = board.boundConversationId ?? null;
     const boundStale = Boolean(board.boundConversationStale && boundId);
@@ -1479,6 +1645,7 @@ export function GlobalBoardsView({
                       items={nodes.map((n) => ({
                         status: n.status,
                         activityKind: n.activityKind,
+                        engine: n.engine ?? "pi",
                       }))}
                       compact={true}
                     />
@@ -1518,8 +1685,19 @@ export function GlobalBoardsView({
           </div>
         </div>
 
-        <div class={`gb-mini-topo${agy.length > 0 && direct.length > 0 ? " is-dual-hub" : ""}`}>
-          {agy.length === 0 && direct.length === 0 ? (
+        <div
+          class={`gb-mini-topo${showAgyGroup && direct.length > 0 ? " is-dual-hub" : ""}`}
+          onMouseLeave={() => {
+            if (hoverFrozenByBoard[board.boardId] !== undefined) {
+              setHoverFrozenByBoard((prev) => {
+                const copy = { ...prev };
+                delete copy[board.boardId];
+                return copy;
+              });
+            }
+          }}
+        >
+          {!showAgyGroup && direct.length === 0 ? (
             <div class="gb-empty-board">
               <span class="gb-empty-board-title">
                 {drag ? "Drop to assign hub below" : "No agents yet"}
@@ -1530,11 +1708,12 @@ export function GlobalBoardsView({
             </div>
           ) : (
             <>
-              {agy.length > 0 ? (
+              {showAgyGroup ? (
                 <MiniGroup
                   kind="agy"
                   boardId={board.boardId}
                   nodes={agy}
+                  nativeStack={agyHasNativeStack ? stackedNative : null}
                   now={now}
                   draggingNodeId={drag?.nodeId ?? null}
                   isDropHighlight={
@@ -1542,6 +1721,28 @@ export function GlobalBoardsView({
                   }
                   altPressed={altPressed}
                   onOpenNode={onOpenNode}
+                  onExpandNative={() =>
+                    setExpandedNativeCardIds((prev) => ({
+                      ...prev,
+                      [board.boardId]: true,
+                    }))
+                  }
+                  onHoverNativeStart={() => {
+                    if (hoverFrozenByBoard[board.boardId] === undefined) {
+                      setHoverFrozenByBoard((prev) => ({
+                        ...prev,
+                        [board.boardId]: now,
+                      }));
+                    }
+                  }}
+                  onHoverNativeEnd={() => {
+                    setHoverFrozenByBoard((prev) => {
+                      if (prev[board.boardId] === undefined) return prev;
+                      const copy = { ...prev };
+                      delete copy[board.boardId];
+                      return copy;
+                    });
+                  }}
                   onStartDrag={handleStartDrag}
                   onEndDrag={handleEndDrag}
                   onBranchDragOver={(e) => {
@@ -1589,6 +1790,22 @@ export function GlobalBoardsView({
                   }}
                   onBranchDrop={(e) => executeNodeDrop(board.boardId, "direct", e)}
                 />
+              ) : null}
+              {isNativeExpanded && stackableNative.length > 0 ? (
+                <button
+                  type="button"
+                  class="gb-overflow-pill"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setExpandedNativeCardIds((prev) => ({
+                      ...prev,
+                      [board.boardId]: false,
+                    }));
+                  }}
+                >
+                  <AntigravityHubIcon size={11} />
+                  <span class="gb-overflow-count">Stack {stackableNative.length} native</span>
+                </button>
               ) : null}
               {overflowNodes.length > 0 ? (
                 <button
@@ -1741,7 +1958,7 @@ export function GlobalBoardsView({
 
   return (
     <div class={`gb-view${boardDrag ? " is-dragging-board" : ""}`}>
-      <header class="gb-header">
+      <header ref={headerRef} class="gb-header">
         <div class="gb-header-left">
           <button
             type="button"
@@ -1756,7 +1973,7 @@ export function GlobalBoardsView({
             {boards.length} {boards.length === 1 ? "board" : "boards"}
           </span>
           <div class="gb-filter-pills" role="tablist" aria-label="Filter boards">
-            {(["all", "active", "linked", "standalone"] as const).map((f) => (
+            {(["all", "linked", "standalone"] as const).map((f) => (
               <button
                 key={f}
                 type="button"
@@ -1765,13 +1982,7 @@ export function GlobalBoardsView({
                 class={`gb-filter-pill${boardFilter === f ? " is-active" : ""}`}
                 onClick={() => setBoardFilter(f)}
               >
-                {f === "all"
-                  ? "All"
-                  : f === "active"
-                    ? "Active"
-                    : f === "linked"
-                      ? "Linked"
-                      : "Standalone"}
+                {f === "all" ? "All" : f === "linked" ? "Linked" : "Standalone"}
               </button>
             ))}
           </div>
@@ -1870,6 +2081,7 @@ export function GlobalBoardsView({
               <div
                 ref={topBindPanelRef}
                 class="gb-top-bind-drop-panel"
+                style={{ "--gb-drop-top": `${boardDrag.dropTopPx}px` } as JSX.CSSProperties}
                 role="dialog"
                 aria-label={`Bind ${draggedBoardObj.title} to AGY conversation`}
               >
@@ -2093,18 +2305,14 @@ export function GlobalBoardsView({
             <section class="gb-page" aria-label="Filtered boards empty state">
               <div class="gb-filter-empty">
                 <span class="gb-filter-empty-title">
-                  {boardFilter === "active"
-                    ? "No active boards right now"
-                    : boardFilter === "linked"
-                      ? "No linked boards yet"
-                      : "No standalone boards"}
+                  {boardFilter === "linked"
+                    ? "No linked boards yet"
+                    : "No standalone boards"}
                 </span>
                 <span class="gb-filter-empty-sub">
-                  {boardFilter === "active"
-                    ? "Boards with running subagents will appear here automatically."
-                    : boardFilter === "linked"
-                      ? "Bind a board to a live Antigravity conversation to see it here."
-                      : "Unbind a board or create a new standalone board."}
+                  {boardFilter === "linked"
+                    ? "Bind a board to a live Antigravity conversation to see it here."
+                    : "Unbind a board or create a new standalone board."}
                 </span>
                 <button
                   type="button"
@@ -2314,102 +2522,63 @@ export function GlobalBoardsView({
       ) : null}
 
       {boardDrag && draggedBoardObj ? (() => {
-        const p = boardDrag.proximity;
-        const dockedChip = boardDrag.topBindOpen;
-        const cardScale = 0.96 - p * 0.62;
-        const cardOpacity = dockedChip ? 0 : clampNum(1 - Math.max(0, p - 0.14) / 0.44, 0, 1);
-        const chipOpacity = dockedChip ? 0 : clampNum((p - 0.36) / 0.30, 0, 1);
-
-        const rawCardX = boardDrag.cursorX - boardDrag.grabOffsetX;
-        const rawCardY = boardDrag.cursorY - boardDrag.grabOffsetY;
-        const cardTargetX = boardDrag.cursorX - (boardDrag.cardWidth * cardScale) / 2;
-        const cardTargetY = boardDrag.cursorY - (boardDrag.cardHeight * cardScale) / 2;
-        const proxyX = clampNum(
-          rawCardX + (cardTargetX - rawCardX) * p,
-          8,
-          Math.max(8, window.innerWidth - boardDrag.cardWidth * cardScale - 8),
-        );
-        const proxyY = clampNum(
-          rawCardY + (cardTargetY - rawCardY) * p,
-          8,
-          Math.max(8, window.innerHeight - 40),
-        );
-
-        const chipX = clampNum(
-          boardDrag.cursorX - 74,
-          8,
-          Math.max(8, window.innerWidth - 180),
-        );
-        const chipY = clampNum(
-          boardDrag.cursorY - 14,
-          8,
-          Math.max(8, window.innerHeight - 38),
-        );
-
         const nodeCount = draggedBoardObj.nodeCount;
         const previewNodes = (draggedBoardObj.nodes ?? []).slice(0, 3);
         const boundOk = Boolean(draggedBoardObj.boundConversationId);
         return (
           <div class="gb-board-drag-layer" aria-hidden="true">
-            {cardOpacity > 0.02 ? (
-              <div
-                class="gb-board-drag-card-proxy"
-                style={{
-                  width: `${Math.round(boardDrag.cardWidth)}px`,
-                  height: `${Math.round(Math.min(boardDrag.cardHeight, 240))}px`,
-                  transform: `translate3d(${proxyX.toFixed(1)}px, ${proxyY.toFixed(1)}px, 0) scale(${cardScale.toFixed(3)}) rotate(${boardDrag.tiltDeg.toFixed(2)}deg)`,
-                  opacity: cardOpacity.toFixed(3),
-                  borderRadius: `${Math.round(12 + p * 18)}px`,
-                }}
-              >
-                <div class="gb-proxy-head">
-                  <span class="gb-proxy-title">{draggedBoardObj.title}</span>
-                  <span class="gb-proxy-count">
-                    {nodeCount === 0 ? "Empty" : `${nodeCount} ${nodeCount === 1 ? "agent" : "agents"}`}
-                  </span>
-                </div>
-                <div class="gb-proxy-body">
-                  {previewNodes.length === 0 ? (
-                    <span class="gb-proxy-empty">No agents yet</span>
-                  ) : (
-                    previewNodes.map((n) => (
-                      <div key={n.nodeId} class="gb-proxy-row">
-                        {n.engine === "agy_native" ? (
-                          <AntigravityHubIcon size={12} />
-                        ) : (
-                          <BrandIcon brand={n.brand} size={12} />
-                        )}
-                        <span class="gb-proxy-row-name">
-                          {n.engine === "agy_native"
-                            ? n.displayName?.trim() || n.subagentType || n.handle
-                            : `@${n.handle}`}
-                        </span>
-                      </div>
-                    ))
-                  )}
-                </div>
-                <div class="gb-proxy-foot">
-                  <span>{draggedBoardObj.workspaceCwd ? shortenWorkspacePath(draggedBoardObj.workspaceCwd) : ""}</span>
-                  <DynamicLinkIcon linked={boundOk} size={11} />
-                </div>
-              </div>
-            ) : null}
-
-            {chipOpacity > 0.02 ? (
-              <div
-                class="gb-board-drag-chip"
-                style={{
-                  transform: `translate3d(${chipX.toFixed(1)}px, ${chipY.toFixed(1)}px, 0) scale(${(0.86 + chipOpacity * 0.14).toFixed(3)})`,
-                  opacity: chipOpacity.toFixed(3),
-                }}
-              >
-                <DynamicLinkIcon linked={boundOk} size={12} />
-                <span class="gb-drag-chip-title">{draggedBoardObj.title}</span>
-                <span class="gb-drag-chip-meta">
-                  {nodeCount === 0 ? "empty" : nodeCount}
+            <div
+              ref={proxyCardRef}
+              class="gb-board-drag-card-proxy"
+              style={{
+                width: `${Math.round(boardDrag.cardWidth)}px`,
+                height: `${Math.round(boardDrag.cardHeight)}px`,
+                opacity: "0",
+              }}
+            >
+              <div class="gb-proxy-head">
+                <span class="gb-proxy-title">{draggedBoardObj.title}</span>
+                <span class="gb-proxy-count">
+                  {nodeCount === 0 ? "Empty" : `${nodeCount} ${nodeCount === 1 ? "agent" : "agents"}`}
                 </span>
               </div>
-            ) : null}
+              <div class="gb-proxy-body">
+                {previewNodes.length === 0 ? (
+                  <span class="gb-proxy-empty">No agents yet</span>
+                ) : (
+                  previewNodes.map((n) => (
+                    <div key={n.nodeId} class="gb-proxy-row">
+                      {n.engine === "agy_native" ? (
+                        <AntigravityHubIcon size={12} />
+                      ) : (
+                        <BrandIcon brand={n.brand} size={12} />
+                      )}
+                      <span class="gb-proxy-row-name">
+                        {n.engine === "agy_native"
+                          ? n.displayName?.trim() || n.subagentType || n.handle
+                          : `@${n.handle}`}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div class="gb-proxy-foot">
+                <span>{draggedBoardObj.workspaceCwd ? shortenWorkspacePath(draggedBoardObj.workspaceCwd) : ""}</span>
+                <DynamicLinkIcon linked={boundOk} size={11} />
+              </div>
+            </div>
+
+            <div
+              ref={proxyChipRef}
+              class="gb-board-drag-chip"
+              style={{ opacity: "0" }}
+            >
+              <DynamicLinkIcon linked={boundOk} size={12} />
+              <span class="gb-drag-chip-title">{draggedBoardObj.title}</span>
+              <span class="gb-drag-chip-meta">
+                {nodeCount === 0 ? "empty" : nodeCount}
+              </span>
+            </div>
           </div>
         );
       })() : null}

@@ -22,6 +22,7 @@ import type {
   TimelineItem,
 } from "../types";
 import { MarkdownBlock } from "./MarkdownBlock";
+import { SmoothCollapse } from "./SmoothCollapse";
 import { sanitizeXmlToolCalls } from "./xmlToolSanitizer";
 
 export interface HistorySheetProps {
@@ -94,7 +95,7 @@ function compactCwd(cwd: string): string {
   return `…/${parts.slice(-2).join("/")}`;
 }
 
-/** Unwraps escaped JSON strings/newlines, strips markdown chrome, preserves snake_case identifiers. */
+/** Unwraps escaped JSON strings/newlines (including truncated leading quotes), strips markdown chrome. */
 function cleanMarkdownSnippet(raw: string): string {
   if (!raw) return "";
   let text = raw.trim();
@@ -104,6 +105,12 @@ function cleanMarkdownSnippet(raw: string): string {
       if (typeof parsed === "string") text = parsed;
     } catch {
       text = text.slice(1, -1);
+    }
+  } else if (text.startsWith('"')) {
+    // Handle backend-truncated JSON-quoted previews such as `"已核验...` or `"# 对 pro...`
+    text = text.slice(1);
+    if (text.endsWith('"') && !text.endsWith('\\"')) {
+      text = text.slice(0, -1);
     }
   }
   if (text.includes("\\n") || text.includes("\\r\\n")) {
@@ -126,6 +133,7 @@ function cleanMarkdownSnippet(raw: string): string {
   }
   return lines
     .join(" ")
+    .replace(/^["“”]\s*(?=[#*\-`>\p{L}\p{N}])/u, "")
     .replace(/(^|\s)#{1,6}\s+/g, "$1")
     .replace(/(^|\s)[-*+>]+\s+/g, "$1")
     .replace(/\*\*/g, "")
@@ -214,13 +222,115 @@ function HistoryThinkingBlock({
         <span>{label}</span>
         <ChevronIcon
           size={11}
-          direction={open ? "down" : "right"}
-          className="dv-chevron-svg dv-ghost-chevron"
+          direction="down"
+          className={`dv-chevron-svg dv-ghost-chevron pi-chevron-rot${open ? " is-open" : ""}`}
         />
       </button>
-      {open && text.length > 0 ? (
+      <SmoothCollapse open={open && text.length > 0}>
         <pre class="dv-thinking-body">{text}</pre>
-      ) : null}
+      </SmoothCollapse>
+    </div>
+  );
+}
+
+const PREVIEW_EXPLORE_TOOLS = new Set([
+  "read",
+  "read_file",
+  "view_file",
+  "view_file_outline",
+  "view_code_item",
+  "grep",
+  "grep_search",
+  "find",
+  "find_by_name",
+  "ls",
+  "list_dir",
+  "glob",
+  "list",
+  "search",
+  "cat",
+  "head",
+  "tail",
+  "rg",
+  "fd",
+  "run_command",
+]);
+
+function summarizePreviewToolArg(
+  block: Extract<TimelineBlock, { type: "tool_call" }>,
+  cwd: string,
+): string {
+  const shorten = (raw: string) => {
+    const normRaw = raw.replace(/\\/g, "/");
+    const normCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+    let s = normRaw;
+    if (normCwd && normRaw.startsWith(`${normCwd}/`)) {
+      s = normRaw.slice(normCwd.length + 1);
+    }
+    return s.length > 64 ? `${s.slice(0, 63)}…` : s;
+  };
+  if (block.filePath) return shorten(block.filePath);
+  if (block.args && typeof block.args === "object") {
+    const obj = block.args as Record<string, unknown>;
+    if (typeof obj.toolSummary === "string" && obj.toolSummary.trim()) {
+      return shorten(obj.toolSummary.trim());
+    }
+    for (const k of ["Path", "path", "filePath", "file_path", "CommandLine", "command", "query", "pattern"]) {
+      const v = obj[k];
+      if (typeof v === "string" && v.trim()) {
+        return shorten(v.replace(/\s+/g, " ").trim());
+      }
+    }
+  }
+  return "";
+}
+
+function isPreviewExploreBlock(block: TimelineBlock): boolean {
+  if (block.type === "thinking") return true;
+  if (block.type === "tool_call") {
+    return !block.isError && PREVIEW_EXPLORE_TOOLS.has(block.toolName.trim().toLowerCase());
+  }
+  return false;
+}
+
+function PreviewExploreGroup({
+  blocks,
+  cwd,
+}: {
+  blocks: TimelineBlock[];
+  cwd: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const toolCount = blocks.filter((b) => b.type === "tool_call").length;
+  const thoughtCount = blocks.filter((b) => b.type === "thinking").length;
+  const parts: string[] = [];
+  if (thoughtCount > 0) parts.push(`${thoughtCount} ${thoughtCount === 1 ? "thought" : "thoughts"}`);
+  if (toolCount > 0) parts.push(`${toolCount} ${toolCount === 1 ? "step" : "steps"}`);
+  const label =
+    toolCount === 0 && thoughtCount === 1
+      ? "Thought process"
+      : `Explored ${parts.join(" · ") || `${blocks.length} steps`}`;
+
+  return (
+    <div class={`hs-preview-exp-group${open ? " is-open" : ""}`}>
+      <button
+        type="button"
+        class="hs-preview-exp-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span>{label}</span>
+        <ChevronIcon
+          size={11}
+          direction="down"
+          className={`dv-ghost-chevron pi-chevron-rot${open ? " is-open" : ""}`}
+        />
+      </button>
+      <SmoothCollapse open={open}>
+        <div class="hs-preview-exp-body">
+          {blocks.map((b, i) => renderPreviewBlock(b, i, cwd))}
+        </div>
+      </SmoothCollapse>
     </div>
   );
 }
@@ -237,13 +347,15 @@ function renderPreviewBlock(block: TimelineBlock, idx: number, cwd: string) {
           durationMs={block.durationMs}
         />
       );
-    case "tool_call":
+    case "tool_call": {
+      const argSummary = summarizePreviewToolArg(block, cwd);
       return (
         <div key={idx} class={`hs-preview-pill${block.isError ? " is-error" : ""}`}>
           <span class="hs-preview-pill-name">{block.toolName}</span>
-          {block.filePath && <span class="hs-preview-pill-path">{block.filePath}</span>}
+          {argSummary ? <span class="hs-preview-pill-path">{argSummary}</span> : null}
         </div>
       );
+    }
     case "bash":
       return (
         <div key={idx} class={`hs-preview-bash${block.isError ? " is-error" : ""}`}>
@@ -289,6 +401,26 @@ function PreviewItem({ item, cwd }: { item: TimelineItem; cwd: string }) {
         ? "Peer"
         : "System";
 
+  const nodes: ComponentChildren[] = [];
+  let i = 0;
+  while (i < item.blocks.length) {
+    if (isPreviewExploreBlock(item.blocks[i])) {
+      const run: TimelineBlock[] = [];
+      while (i < item.blocks.length && isPreviewExploreBlock(item.blocks[i])) {
+        run.push(item.blocks[i]);
+        i += 1;
+      }
+      if (run.length === 1 && run[0].type === "thinking") {
+        nodes.push(renderPreviewBlock(run[0], i, cwd));
+      } else {
+        nodes.push(<PreviewExploreGroup key={`exp-${i}`} blocks={run} cwd={cwd} />);
+      }
+    } else {
+      nodes.push(renderPreviewBlock(item.blocks[i], i, cwd));
+      i += 1;
+    }
+  }
+
   return (
     <div class={`hs-msg hs-msg-${item.role}`}>
       {showRoleHeader ? (
@@ -298,7 +430,7 @@ function PreviewItem({ item, cwd }: { item: TimelineItem; cwd: string }) {
         </div>
       ) : null}
       <div class="hs-msg-body">
-        {item.blocks.map((block, idx) => renderPreviewBlock(block, idx, cwd))}
+        {nodes}
         {item.errorMessage && (
           <div class="hs-preview-notice is-error">{item.errorMessage}</div>
         )}
@@ -330,7 +462,8 @@ export function HistorySheet({
 }: HistorySheetProps) {
   const [query, setQuery] = useState("");
   const [engineTab, setEngineTab] = useState<"pi" | "native">("pi");
-  const [workspaceOnly, setWorkspaceOnly] = useState(Boolean(workspaceCwd));
+  const [scopeMode, setScopeMode] = useState<"all" | "current">("all");
+  const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   const [issuesOnly, setIssuesOnly] = useState(false);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
@@ -338,6 +471,7 @@ export function HistorySheet({
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const scopeWrapRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<number | null>(null);
   const prevOpenRef = useRef<boolean>(false);
 
@@ -347,21 +481,53 @@ export function HistorySheet({
     if (!open) {
       setSelectedPath(null);
       setConfirmDeletePath(null);
+      setScopeMenuOpen(false);
       return;
     }
-    if (justOpened && workspaceCwd) {
-      setWorkspaceOnly(true);
+    if (justOpened) {
+      setScopeMenuOpen(false);
     }
     const raf = requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
     return () => cancelAnimationFrame(raf);
-  }, [open, workspaceCwd]);
+  }, [open]);
+
+  useEffect(() => {
+    if (!scopeMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (scopeWrapRef.current && !scopeWrapRef.current.contains(e.target as Node)) {
+        setScopeMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setScopeMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [scopeMenuOpen]);
 
   const wsSessions = useMemo(() => {
-    if (!workspaceOnly || !workspaceCwd) return sessions;
-    return sessions.filter((s) => matchesWorkspace(s.cwd, workspaceCwd));
-  }, [sessions, workspaceOnly, workspaceCwd]);
+    if (scopeMode === "current" && workspaceCwd) {
+      return sessions.filter((s) => matchesWorkspace(s.cwd, workspaceCwd));
+    }
+    if (!workspaceCwd) return sessions;
+    // In `all` mode, surface current-workspace sessions first while keeping everything visible.
+    return [...sessions].sort((a, b) => {
+      const aCur = matchesWorkspace(a.cwd, workspaceCwd) ? 0 : 1;
+      const bCur = matchesWorkspace(b.cwd, workspaceCwd) ? 0 : 1;
+      if (aCur !== bCur) return aCur - bCur;
+      return b.updatedAt - a.updatedAt;
+    });
+  }, [sessions, scopeMode, workspaceCwd]);
 
   const piScopeSessions = useMemo(
     () => wsSessions.filter((s) => s.engine !== "agy_native"),
@@ -625,14 +791,22 @@ export function HistorySheet({
     const showStatusLed =
       !isArchivedNative &&
       (isLiveRunning || effectiveStatus === "error" || effectiveStatus === "aborted");
-    const metaParts: string[] = [
-      isNativeRow ? session.subagentType || "native" : shortModel(session.model),
-    ];
-    metaParts.push(
-      `${session.messageCount} ${session.messageCount === 1 ? "msg" : "msgs"}`,
-    );
-    if (!isNativeRow && session.cwd) {
-      metaParts.push(compactCwd(session.cwd));
+    const metaParts: string[] = [];
+    if (isNativeRow) {
+      if (session.model) {
+        metaParts.push(shortModel(session.model));
+      }
+      metaParts.push(
+        `${session.messageCount} ${session.messageCount === 1 ? "msg" : "msgs"}`,
+      );
+    } else {
+      metaParts.push(shortModel(session.model));
+      metaParts.push(
+        `${session.messageCount} ${session.messageCount === 1 ? "msg" : "msgs"}`,
+      );
+      if (session.cwd) {
+        metaParts.push(compactCwd(session.cwd));
+      }
     }
 
     return (
@@ -831,7 +1005,8 @@ export function HistorySheet({
   const listPane = (
     <div
       ref={listRef}
-      class={`hs-list${isWide ? " is-wide" : ""}`}
+      key={`hs-list-${engineTab}`}
+      class={`hs-list hs-pane-enter${isWide ? " is-wide" : ""}`}
       role="listbox"
       aria-label={engineTab === "pi" ? "Pi sessions" : "Native subagents"}
     >
@@ -850,15 +1025,15 @@ export function HistorySheet({
                 Show all ({scopeSessions.length})
               </button>
             </>
-          ) : workspaceOnly && sessions.length > 0 ? (
+          ) : scopeMode === "current" && sessions.length > 0 ? (
             <>
-              No {engineTab === "pi" ? "Pi" : "Native"} sessions matched this workspace.{" "}
+              No {engineTab === "pi" ? "Pi" : "Native"} sessions in current workspace.{" "}
               <button
                 type="button"
                 class="hs-link-btn"
-                onClick={() => setWorkspaceOnly(false)}
+                onClick={() => setScopeMode("all")}
               >
-                All workspaces
+                Show All
               </button>
             </>
           ) : (
@@ -920,8 +1095,8 @@ export function HistorySheet({
                 >
                   <ChevronIcon
                     size={11}
-                    direction={isOpen ? "down" : "right"}
-                    className="hs-native-group-chev"
+                    direction="down"
+                    className={`hs-native-group-chev pi-chevron-rot${isOpen ? " is-open" : ""}`}
                   />
                   <AntigravityHubIcon size={12} />
                   <span class="hs-native-group-title">{group.title}</span>
@@ -933,11 +1108,11 @@ export function HistorySheet({
                     {formatRelativeTime(group.latestUpdatedAt)}
                   </span>
                 </button>
-                {isOpen ? (
+                <SmoothCollapse open={isOpen}>
                   <div class="hs-native-group-body">
                     {group.items.map(renderSessionCard)}
                   </div>
-                ) : null}
+                </SmoothCollapse>
               </div>
             );
           })}
@@ -1075,7 +1250,11 @@ export function HistorySheet({
       {previewLoading && preview?.meta.filePath !== selectedPath ? (
         <div class="hs-preview-empty">Loading transcript…</div>
       ) : preview && preview.meta.filePath === selectedPath ? (
-        <>
+        <div
+          key={preview.meta.filePath}
+          class="hs-preview-content hs-pane-enter"
+          onClick={handlePreviewClick}
+        >
           <div class="hs-preview-header">
             <div class="hs-preview-title">
               {preview.meta.engine === "agy_native" ? (
@@ -1119,25 +1298,66 @@ export function HistorySheet({
             )}
           </div>
 
-          <div class="hs-preview-scroll" onClick={handlePreviewClick}>
+          <div class="hs-preview-scroll">
             {preview.items.length === 0 ? (
               <div class="hs-preview-empty">This session has no messages yet.</div>
-            ) : (
-              preview.items.map((item) => (
-                <PreviewItem
-                  key={item.id}
-                  item={item}
-                  cwd={preview.meta.cwd || workspaceCwd}
-                />
-              ))
-            )}
+            ) : (() => {
+              const out: ComponentChildren[] = [];
+              let i = 0;
+              while (i < preview.items.length) {
+                const it = preview.items[i];
+                const allExplore =
+                  it.role === "assistant" &&
+                  !it.errorMessage &&
+                  it.blocks.length > 0 &&
+                  it.blocks.every(isPreviewExploreBlock);
+                if (allExplore) {
+                  const collected: TimelineBlock[] = [];
+                  while (i < preview.items.length) {
+                    const c = preview.items[i];
+                    if (
+                      c.role === "assistant" &&
+                      !c.errorMessage &&
+                      c.blocks.length > 0 &&
+                      c.blocks.every(isPreviewExploreBlock)
+                    ) {
+                      collected.push(...c.blocks);
+                      i += 1;
+                    } else {
+                      break;
+                    }
+                  }
+                  if (collected.length === 1 && collected[0].type === "thinking") {
+                    out.push(renderPreviewBlock(collected[0], i, preview.meta.cwd || workspaceCwd));
+                  } else {
+                    out.push(
+                      <PreviewExploreGroup
+                        key={`pexp-${i}`}
+                        blocks={collected}
+                        cwd={preview.meta.cwd || workspaceCwd}
+                      />,
+                    );
+                  }
+                } else {
+                  out.push(
+                    <PreviewItem
+                      key={it.id}
+                      item={it}
+                      cwd={preview.meta.cwd || workspaceCwd}
+                    />,
+                  );
+                  i += 1;
+                }
+              }
+              return out;
+            })()}
             {preview.truncated && (
               <div class="hs-preview-notice">
                 Showing most recent turns. Fork or Resume to load full history.
               </div>
             )}
           </div>
-        </>
+        </div>
       ) : (
         <div class="hs-preview-empty">
           {selectedMeta
@@ -1206,7 +1426,13 @@ export function HistorySheet({
 
             <div class="hs-toolbar-row2">
               <div class="hs-toolbar-filters">
-                <div class="hs-filter-tabs" role="tablist" aria-label="Session engine filter">
+                <div
+                  class="hs-filter-tabs"
+                  role="tablist"
+                  aria-label="Session engine filter"
+                  style={{ "--hs-tab-idx": engineTab === "pi" ? "0" : "1" } as Record<string, string>}
+                >
+                  <span class="hs-filter-tab-indicator" aria-hidden="true" />
                   <button
                     type="button"
                     role="tab"
@@ -1229,23 +1455,6 @@ export function HistorySheet({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  class={`hs-ws-pill${workspaceOnly ? " is-active" : ""}`}
-                  aria-pressed={workspaceOnly}
-                  disabled={!workspaceCwd}
-                  title={
-                    workspaceCwd
-                      ? workspaceOnly
-                        ? `Scoped to ${workspaceCwd} (click for all workspaces)`
-                        : `Showing all workspaces (click to scope to ${workspaceCwd})`
-                      : "No workspace path"
-                  }
-                  onClick={() => setWorkspaceOnly((v) => !v)}
-                >
-                  {workspaceOnly ? "Workspace" : "All workspaces"}
-                </button>
-
                 {issueStats.count > 0 ? (
                   <button
                     type="button"
@@ -1267,7 +1476,60 @@ export function HistorySheet({
                   </button>
                 ) : null}
               </div>
-              <span class="hs-count">⌘K</span>
+
+              <div class="hs-toolbar-right">
+                <div class="hs-scope-wrap" ref={scopeWrapRef}>
+                  <button
+                    type="button"
+                    class={`hs-scope-btn${scopeMode === "current" ? " is-current" : ""}`}
+                    aria-haspopup="menu"
+                    aria-expanded={scopeMenuOpen}
+                    title={
+                      workspaceCwd
+                        ? scopeMode === "current"
+                          ? `Current workspace: ${workspaceCwd}`
+                          : `All workspaces (prioritizing ${workspaceCwd})`
+                        : "All workspaces"
+                    }
+                    onClick={() => setScopeMenuOpen((v) => !v)}
+                  >
+                    <span>{scopeMode === "current" ? "Current" : "All"}</span>
+                    <ChevronIcon size={10} direction="down" />
+                  </button>
+                  {scopeMenuOpen ? (
+                    <div class="hs-scope-menu" role="menu">
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={scopeMode === "all"}
+                        class={`hs-scope-item${scopeMode === "all" ? " is-active" : ""}`}
+                        onClick={() => {
+                          setScopeMode("all");
+                          setScopeMenuOpen(false);
+                        }}
+                      >
+                        <span class="hs-scope-item-title">All</span>
+                        <span class="hs-scope-item-sub">Current workspace first</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={scopeMode === "current"}
+                        disabled={!workspaceCwd}
+                        class={`hs-scope-item${scopeMode === "current" ? " is-active" : ""}`}
+                        onClick={() => {
+                          setScopeMode("current");
+                          setScopeMenuOpen(false);
+                        }}
+                      >
+                        <span class="hs-scope-item-title">Current</span>
+                        <span class="hs-scope-item-sub">Current workspace only</span>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+                <span class="hs-count">⌘K</span>
+              </div>
             </div>
           </div>
         ) : null}

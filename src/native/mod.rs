@@ -1636,7 +1636,8 @@ impl NativeManager {
             };
             let hint_title = btitle
                 .as_deref()
-                .filter(|t| !t.trim().is_empty() && !transcript::is_low_signal_title(t))
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
                 .map(ToString::to_string)
                 .or_else(|| {
                     bound_title

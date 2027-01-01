@@ -12,6 +12,7 @@ import {
 } from "../icons";
 import {
   beamPulses,
+  boardMeta,
   clockNow,
   compareNodesCanonical,
   getAllNodes,
@@ -19,10 +20,15 @@ import {
   hoveredNodeId,
   isActiveStatus,
   isNativeNode,
+  isNativeStackExpanded,
   justArrivedIds,
+  partitionNativeStackNodes,
   peerEdges,
+  setNativeStackExpanded,
 } from "../store/board";
 import type { AgentNodeSummary, BeamPulse, NodeStatus, PeerEdge } from "../types";
+import { CardStackDeck } from "./CardStackDeck";
+import { SmoothCollapse } from "./SmoothCollapse";
 
 export interface RelationshipGraphProps {
   onSelectNode: (nodeId: string) => void;
@@ -40,7 +46,7 @@ const HUB_CAPTION_H = 0;
 
 const CARD_H = 52;
 const CARD_GAP = 8;
-const DECK_H = 38;
+const DECK_H = 52;
 const CHILD_INDENT = 22;
 const CHILD_H = 48;
 const CHILD_GAP = 6;
@@ -71,6 +77,7 @@ interface DeckSlot {
   height: number;
   hasActive: boolean;
   leadBrand: AgentNodeSummary["brand"];
+  isNativeDeck?: boolean;
 }
 
 interface HubAnchor {
@@ -92,6 +99,7 @@ interface GraphLayout {
   posById: Map<string, PositionedCard>;
   deckByNodeId: Map<string, DeckSlot>;
   hasOverflow: boolean;
+  mixedNativeCount: number;
 }
 
 interface HubRhythm {
@@ -390,21 +398,50 @@ function formatRelativeTime(ts: number, now: number): string {
 function splitSubtreeSlots(
   candidates: AgentNodeSummary[],
   expanded: boolean,
-): { visible: AgentNodeSummary[]; stacked: AgentNodeSummary[]; overflow: boolean } {
+  nativeExpanded: boolean,
+  hasBoardPi: boolean,
+  nowMs: number,
+): {
+  visible: AgentNodeSummary[];
+  stacked: AgentNodeSummary[];
+  nativeStacked: AgentNodeSummary[];
+  stackableNativeCount: number;
+  overflow: boolean;
+} {
   const sorted = [...candidates].sort(compareNodesCanonical);
+  const {
+    piNodes,
+    activeOrRecentNative,
+    stackableNative,
+    stackedNative,
+  } = partitionNativeStackNodes(sorted, {
+    hasBoardPi,
+    nowMs,
+    manuallyExpanded: nativeExpanded,
+  });
 
-  const overflow = sorted.length > MAX_COLLAPSED_SLOTS;
+  // Never trigger a secondary +N stack-in-stack once the user manually expanded Native.
+  const base =
+    stackedNative.length > 0
+      ? [...piNodes, ...activeOrRecentNative]
+      : sorted;
+  const allowOverflow = !(nativeExpanded && stackableNative.length > 0);
+  const overflow = allowOverflow && base.length > MAX_COLLAPSED_SLOTS;
   if (expanded || !overflow) {
     return {
-      visible: sorted,
+      visible: base,
       stacked: [],
+      nativeStacked: stackedNative,
+      stackableNativeCount: stackableNative.length,
       overflow,
     };
   }
 
   return {
-    visible: sorted.slice(0, MAX_COLLAPSED_SLOTS - 1),
-    stacked: sorted.slice(MAX_COLLAPSED_SLOTS - 1),
+    visible: base.slice(0, MAX_COLLAPSED_SLOTS - 1),
+    stacked: base.slice(MAX_COLLAPSED_SLOTS - 1),
+    nativeStacked: stackedNative,
+    stackableNativeCount: stackableNative.length,
     overflow: true,
   };
 }
@@ -433,18 +470,27 @@ function layoutSubtreeTree(
   candidates: AgentNodeSummary[],
   childrenByParent: Map<string, AgentNodeSummary[]>,
   expanded: boolean,
+  nativeExpanded: boolean,
+  hasBoardPi: boolean,
+  nowMs: number,
   posById: Map<string, PositionedCard>,
   deckByNodeId: Map<string, DeckSlot>,
   outCards: PositionedCard[],
   outDecks: DeckSlot[],
-): { hub: HubAnchor; bottomY: number; overflow: boolean } {
+): { hub: HubAnchor; bottomY: number; overflow: boolean; stackableNativeCount: number } {
   const TREE_HUB_X = 12;
   const TREE_HUB_SIZE = 34;
   const TRUNK_X = TREE_HUB_X + TREE_HUB_SIZE / 2; // 29px
   const TREE_CARD_X = 46;
   const TREE_CHILD_INDENT = 14;
   const cardW = Math.max(176, canvasWidth - TREE_CARD_X - rightMargin);
-  const { visible, stacked, overflow } = splitSubtreeSlots(candidates, expanded);
+  const { visible, stacked, nativeStacked, stackableNativeCount, overflow } = splitSubtreeSlots(
+    candidates,
+    expanded,
+    nativeExpanded,
+    hasBoardPi,
+    nowMs,
+  );
 
   const hub: HubAnchor = {
     kind,
@@ -509,11 +555,33 @@ function layoutSubtreeTree(
     for (const s of stacked) {
       deckByNodeId.set(s.nodeId, deck);
     }
-    y += DECK_H + 8 + CARD_GAP;
+    y += DECK_H + CARD_GAP;
   }
 
-  const bottomY = visible.length > 0 || stacked.length > 0 ? y - CARD_GAP : startY + TREE_HUB_SIZE + 4;
-  return { hub, bottomY, overflow };
+  if (nativeStacked.length > 0) {
+    const hasActive = nativeStacked.some((n) => isActiveStatus(n.status));
+    const lead = nativeStacked.find((n) => isActiveStatus(n.status)) ?? nativeStacked[0];
+    const deck: DeckSlot = {
+      key: `${DECK_ID}-${kind}-native`,
+      hubKind: kind,
+      nodes: nativeStacked,
+      x: TREE_CARD_X,
+      y,
+      width: cardW,
+      height: DECK_H,
+      hasActive,
+      leadBrand: lead.brand,
+      isNativeDeck: true,
+    };
+    outDecks.push(deck);
+    for (const s of nativeStacked) {
+      deckByNodeId.set(s.nodeId, deck);
+    }
+    y += DECK_H + CARD_GAP;
+  }
+
+  const bottomY = visible.length > 0 || stacked.length > 0 || nativeStacked.length > 0 ? y - CARD_GAP : startY + TREE_HUB_SIZE + 4;
+  return { hub, bottomY, overflow, stackableNativeCount };
 }
 
 function layoutSubtreeLR(
@@ -525,12 +593,21 @@ function layoutSubtreeLR(
   candidates: AgentNodeSummary[],
   childrenByParent: Map<string, AgentNodeSummary[]>,
   expanded: boolean,
+  nativeExpanded: boolean,
+  hasBoardPi: boolean,
+  nowMs: number,
   posById: Map<string, PositionedCard>,
   deckByNodeId: Map<string, DeckSlot>,
   outCards: PositionedCard[],
   outDecks: DeckSlot[],
-): { hub: HubAnchor; bottomY: number; overflow: boolean } {
-  const { visible, stacked, overflow } = splitSubtreeSlots(candidates, expanded);
+): { hub: HubAnchor; bottomY: number; overflow: boolean; stackableNativeCount: number } {
+  const { visible, stacked, nativeStacked, stackableNativeCount, overflow } = splitSubtreeSlots(
+    candidates,
+    expanded,
+    nativeExpanded,
+    hasBoardPi,
+    nowMs,
+  );
   const topSlotMidYs: number[] = [];
   let y = startY;
 
@@ -589,7 +666,30 @@ function layoutSubtreeLR(
       deckByNodeId.set(s.nodeId, deck);
     }
     topSlotMidYs.push(y + DECK_H / 2);
-    y += DECK_H + 8 + CARD_GAP; // extra 8px clearance for physical stacked shadow layers
+    y += DECK_H + CARD_GAP;
+  }
+
+  if (nativeStacked.length > 0) {
+    const hasActive = nativeStacked.some((n) => isActiveStatus(n.status));
+    const lead = nativeStacked.find((n) => isActiveStatus(n.status)) ?? nativeStacked[0];
+    const deck: DeckSlot = {
+      key: `${DECK_ID}-${kind}-native`,
+      hubKind: kind,
+      nodes: nativeStacked,
+      x: cardX,
+      y,
+      width: cardW,
+      height: DECK_H,
+      hasActive,
+      leadBrand: lead.brand,
+      isNativeDeck: true,
+    };
+    outDecks.push(deck);
+    for (const s of nativeStacked) {
+      deckByNodeId.set(s.nodeId, deck);
+    }
+    topSlotMidYs.push(y + DECK_H / 2);
+    y += DECK_H + CARD_GAP;
   }
 
   const minVisualBottom = startY + HUB_BADGE + HUB_CAPTION_H + 4;
@@ -619,6 +719,7 @@ function layoutSubtreeLR(
     },
     bottomY,
     overflow,
+    stackableNativeCount,
   };
 }
 
@@ -628,6 +729,9 @@ function computeGraphLayout(
   hasPeerEdges: boolean,
   agyReceivingBeam: boolean,
   deckExpanded: boolean,
+  nativeExpanded: boolean,
+  hasBoardPi: boolean,
+  nowMs: number,
   domain: "all" | "agy" | "direct",
   compact: boolean,
 ): GraphLayout {
@@ -693,6 +797,7 @@ function computeGraphLayout(
   let directHub: HubAnchor | null = null;
   let cursorY = TOP_PAD;
   let hasOverflow = false;
+  let mixedNativeCount = 0;
 
   if (hasAgyRoot || (domain === "all" && !hasDirectRoot)) {
     const res = compact
@@ -704,6 +809,9 @@ function computeGraphLayout(
           agyCandidates,
           childrenByParent,
           deckExpanded,
+          nativeExpanded,
+          hasBoardPi,
+          nowMs,
           posById,
           deckByNodeId,
           cards,
@@ -718,6 +826,9 @@ function computeGraphLayout(
           agyCandidates,
           childrenByParent,
           deckExpanded,
+          nativeExpanded,
+          hasBoardPi,
+          nowMs,
           posById,
           deckByNodeId,
           cards,
@@ -726,6 +837,7 @@ function computeGraphLayout(
     agyHub = res.hub;
     cursorY = res.bottomY;
     hasOverflow = hasOverflow || res.overflow;
+    mixedNativeCount += res.stackableNativeCount;
   }
 
   if (hasDirectRoot) {
@@ -739,6 +851,9 @@ function computeGraphLayout(
           directCandidates,
           childrenByParent,
           deckExpanded,
+          nativeExpanded,
+          hasBoardPi,
+          nowMs,
           posById,
           deckByNodeId,
           cards,
@@ -753,6 +868,9 @@ function computeGraphLayout(
           directCandidates,
           childrenByParent,
           deckExpanded,
+          nativeExpanded,
+          hasBoardPi,
+          nowMs,
           posById,
           deckByNodeId,
           cards,
@@ -761,6 +879,7 @@ function computeGraphLayout(
     directHub = res.hub;
     cursorY = res.bottomY;
     hasOverflow = hasOverflow || res.overflow;
+    mixedNativeCount += res.stackableNativeCount;
   }
 
   return {
@@ -773,6 +892,7 @@ function computeGraphLayout(
     posById,
     deckByNodeId,
     hasOverflow,
+    mixedNativeCount,
   };
 }
 
@@ -785,7 +905,9 @@ export function RelationshipGraph({
   const canvasRef = useRef<HTMLDivElement>(null);
   const [canvasWidth, setCanvasWidth] = useState(compact ? 290 : 380);
   const [deckExpanded, setDeckExpanded] = useState(false);
+  const [hoverFrozenNow, setHoverFrozenNow] = useState<number | null>(null);
   const now = clockNow.value;
+  const effectiveNow = hoverFrozenNow ?? now;
   const [nodeMilestones, setNodeMilestones] = useState<
     Record<string, { seq: number; kind: "done" | "abort" | "error" }>
   >({});
@@ -911,6 +1033,13 @@ export function RelationshipGraph({
   const agyReceivingBeam =
     domain !== "direct" &&
     pulses.some((p) => p.kind === "beam_agy" || p.toTarget === "agy");
+  const curBoardId = boardMeta.value?.boardId ?? "";
+  const allBoardNodes = getAllNodes();
+  const hasBoardPi = allBoardNodes.some((n) => !isNativeNode(n));
+  const selectedIsNative = Boolean(
+    compact && selectedNodeId && isNativeNode(nodeMap.get(selectedNodeId)),
+  );
+  const nativeExpanded = selectedIsNative || isNativeStackExpanded(curBoardId);
   const hasVisiblePeer = edges.some((e) => e.kind !== "beam_agy");
   const layout = computeGraphLayout(
     canvasWidth,
@@ -918,6 +1047,9 @@ export function RelationshipGraph({
     hasVisiblePeer,
     agyReceivingBeam,
     deckExpanded,
+    nativeExpanded,
+    hasBoardPi,
+    effectiveNow,
     domain,
     compact,
   );
@@ -1058,7 +1190,7 @@ export function RelationshipGraph({
     }
   }
 
-  if (collapsed) {
+  const collapsedBar = (() => {
     const hasAgy = agyAllNodes.length > 0 || agyReceivingBeam;
     const hasDirect = directAllNodes.length > 0;
     const showBoth = hasAgy && hasDirect;
@@ -1085,13 +1217,13 @@ export function RelationshipGraph({
             <AntigravityHubIcon size={14} />
           )}
           <span class="rel-graph-expand-meta">
-            · {activeCount > 0 ? `${activeCount} active` : `${nodes.length} agents`}
+            · {activeCount > 0 ? `${activeCount} active` : `${nodes.length} nodes`}
           </span>
           <ChevronIcon size={14} direction="down" />
         </button>
       </div>
     );
-  }
+  })();
 
   const renderHub = (
     hub: HubAnchor,
@@ -1264,9 +1396,14 @@ export function RelationshipGraph({
 
   return (
     <section
-      class={`rel-graph${compact ? " is-compact" : ""}${domain !== "all" ? ` is-domain-${domain}` : ""}`}
+      class={`rel-graph${compact ? " is-compact" : ""}${domain !== "all" ? ` is-domain-${domain}` : ""}${collapsed ? " is-collapsed" : ""}`}
       aria-label="Agent relationship topology"
+      onMouseLeave={() => {
+        if (hoverFrozenNow !== null) setHoverFrozenNow(null);
+      }}
     >
+      {collapsed ? collapsedBar : null}
+      <SmoothCollapse open={!collapsed} unmountOnClose={false}>
       <div
         class="rel-graph-canvas"
         ref={canvasRef}
@@ -1615,61 +1752,97 @@ export function RelationshipGraph({
         {layout.decks.map((deck) => {
           const isHi = highlightedDecks.has(deck.key);
           const isDim = hasFocusHover && !isHi;
-          const previewNodes = deck.nodes.slice(0, 5);
+          const leadNode = deck.nodes[0];
+          const leadIsNative = Boolean(deck.isNativeDeck || isNativeNode(leadNode));
+          const leadTitle = deck.isNativeDeck
+            ? leadNode.nativeMeta?.roleLabel?.trim() ||
+              leadNode.title.trim() ||
+              leadNode.nativeMeta?.subagentType ||
+              "Native subagents"
+            : `+${deck.nodes.length} more`;
+          const leadSub = deck.isNativeDeck
+            ? leadNode.model
+              ? shortModelName(leadNode.model)
+              : leadNode.nativeMeta?.subagentType || "subagent"
+            : null;
           return (
-            <button
+            <CardStackDeck
               key={deck.key}
-              type="button"
-              class={`rel-deck-card${deck.hasActive ? " is-active" : ""}${isHi ? " is-hovered" : ""}${isDim ? " is-dimmed" : ""}`}
+              variant="topo"
+              count={deck.nodes.length}
+              leadTitle={leadTitle}
+              leadSub={leadSub}
+              leadBrand={deck.leadBrand}
+              leadIsNative={leadIsNative}
+              genericOverflow={!deck.isNativeDeck}
+              hasActive={deck.hasActive}
+              leadStatus={leadNode.status}
+              leadActivityKind={leadNode.activity.kind}
+              layers={deck.nodes.slice(0, 3).map((n) => ({
+                nodeId: n.nodeId,
+                engine: n.engine ?? "pi",
+                brand: n.brand,
+                title: isNativeNode(n) ? (n.title || n.handle) : `@${n.handle}`,
+                status: n.status,
+                activityKind: n.activity.kind,
+              }))}
+              className={`${isHi ? "is-hovered" : ""}${isDim ? " is-dimmed" : ""}`.trim() || undefined}
               style={{
                 left: `${deck.x}px`,
                 top: `${deck.y}px`,
                 width: `${deck.width}px`,
                 height: `${deck.height}px`,
               }}
-              aria-expanded={false}
-              title={`Expand ${deck.nodes.length} stacked agents`}
-              onClick={() => setDeckExpanded(true)}
-            >
-              <span class="rel-deck-icons">
-                {previewNodes.map((n) => (
-                  <span
-                    key={n.nodeId}
-                    class="rel-deck-icon-chip"
-                    title={isNativeNode(n) ? (n.title || n.handle) : `@${n.handle}`}
-                  >
-                    {isNativeNode(n) ? (
-                      <AntigravityHubIcon size={14} />
-                    ) : (
-                      <BrandIcon brand={n.brand} size={14} />
-                    )}
-                  </span>
-                ))}
-              </span>
-              <span class="rel-deck-count">+{deck.nodes.length}</span>
-              <span class="rel-deck-spacer" />
-              {deck.hasActive ? (
-                <StatusLed status="running" activityKind="thinking" size="sm" />
-              ) : null}
-              <ChevronIcon size={13} direction="down" className="rel-deck-chevron" />
-            </button>
+              title={
+                deck.isNativeDeck
+                  ? `Expand ${deck.nodes.length} idle native subagents`
+                  : `Expand ${deck.nodes.length} stacked agents`
+              }
+              onClick={() => {
+                if (deck.isNativeDeck) {
+                  setNativeStackExpanded(curBoardId, true);
+                } else {
+                  setDeckExpanded(true);
+                }
+              }}
+              onMouseEnter={() => {
+                if (hoverFrozenNow === null) setHoverFrozenNow(now);
+              }}
+              onMouseLeave={() => setHoverFrozenNow(null)}
+            />
           );
         })}
       </div>
 
-      {deckExpanded && layout.hasOverflow ? (
+      {(deckExpanded && layout.hasOverflow) || (compact && nativeExpanded && layout.mixedNativeCount > 0 && !selectedIsNative) ? (
         <div class="rel-deck-collapse-row">
-          <button
-            type="button"
-            class="rel-deck-collapse-icon-btn"
-            aria-label="Collapse stacked agents"
-            title="Collapse stack"
-            onClick={() => setDeckExpanded(false)}
-          >
-            <ChevronIcon size={14} direction="up" />
-          </button>
+          {compact && nativeExpanded && layout.mixedNativeCount > 0 && !selectedIsNative ? (
+            <button
+              type="button"
+              class="rel-deck-collapse-stack-btn"
+              aria-label="Stack native subagents"
+              title="Fold native subagents into stack"
+              onClick={() => setNativeStackExpanded(curBoardId, false)}
+            >
+              <AntigravityHubIcon size={11} />
+              <span>Stack {layout.mixedNativeCount} native</span>
+              <ChevronIcon size={11} direction="up" />
+            </button>
+          ) : null}
+          {deckExpanded && layout.hasOverflow ? (
+            <button
+              type="button"
+              class="rel-deck-collapse-icon-btn"
+              aria-label="Collapse stacked agents"
+              title="Collapse stack"
+              onClick={() => setDeckExpanded(false)}
+            >
+              <ChevronIcon size={14} direction="up" />
+            </button>
+          ) : null}
         </div>
       ) : null}
+      </SmoothCollapse>
     </section>
   );
 }

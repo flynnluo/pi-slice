@@ -94,7 +94,87 @@ export const beamSweepIds = signal<Record<string, boolean>>({});
 export const historyOpen = signal<boolean>(false);
 export const hiddenNativeCount = signal<number>(0);
 export const graphCollapsed = signal<boolean>(false);
+export const NATIVE_AUTO_STACK_IDLE_MS = 60_000;
+export const nativeStackExpanded = signal<Record<string, boolean>>({});
+export const nativeStackHoveredBoardId = signal<string | null>(null);
 export const isGlobalSurface = signal<boolean>(false);
+
+export function setNativeStackHovered(boardId: string | null): void {
+  if (nativeStackHoveredBoardId.peek() === boardId) return;
+  nativeStackHoveredBoardId.value = boardId;
+}
+
+export interface NativeStackPartitionItem {
+  nodeId: string;
+  engine?: string;
+  status: NodeStatus;
+  finishedAt?: number | null;
+  updatedAt: number;
+}
+
+export function partitionNativeStackNodes<T extends NativeStackPartitionItem>(
+  nodes: readonly T[],
+  opts: {
+    hasBoardPi: boolean;
+    nowMs: number;
+    manuallyExpanded: boolean;
+  },
+): {
+  piNodes: T[];
+  activeOrRecentNative: T[];
+  stackableNative: T[];
+  stackedNative: T[];
+} {
+  const piNodes: T[] = [];
+  const activeOrRecentNative: T[] = [];
+  const eligibleNative: T[] = [];
+
+  for (const n of nodes) {
+    if (n.engine !== "agy_native") {
+      piNodes.push(n);
+      continue;
+    }
+    const settledAt = n.finishedAt ?? n.updatedAt;
+    const isIdleLongEnough =
+      !isActiveStatus(n.status) &&
+      opts.nowMs - settledAt >= NATIVE_AUTO_STACK_IDLE_MS;
+    if (isIdleLongEnough) {
+      eligibleNative.push(n);
+    } else {
+      activeOrRecentNative.push(n);
+    }
+  }
+
+  const shouldStackGroup =
+    eligibleNative.length >= 2 ||
+    (eligibleNative.length >= 1 && opts.hasBoardPi);
+  const stackableNative = shouldStackGroup ? eligibleNative : [];
+  if (!shouldStackGroup) {
+    for (const n of eligibleNative) {
+      activeOrRecentNative.push(n);
+    }
+  }
+  const stackedNative = opts.manuallyExpanded ? [] : stackableNative;
+
+  return { piNodes, activeOrRecentNative, stackableNative, stackedNative };
+}
+
+export function isNativeStackExpanded(boardId: string): boolean {
+  if (!boardId) return false;
+  return Boolean(nativeStackExpanded.value[boardId]);
+}
+
+export function setNativeStackExpanded(boardId: string, expanded: boolean): void {
+  if (!boardId) return;
+  const cur = nativeStackExpanded.peek();
+  if (Boolean(cur[boardId]) === expanded) return;
+  nativeStackExpanded.value = { ...cur, [boardId]: expanded };
+}
+
+export function toggleNativeStackExpanded(boardId: string): void {
+  if (!boardId) return;
+  setNativeStackExpanded(boardId, !nativeStackExpanded.peek()[boardId]);
+}
 export const toastMessage = signal<ToastMessage | null>(null);
 export const clockNow = signal<number>(Date.now());
 export const eventCursor = signal<number>(0);
@@ -138,8 +218,34 @@ let eventLoopActive = false;
 
 function scheduleClockTick(): void {
   if (!clockRunning) return;
+  const now = Date.now();
   const hasActive = peekAllNodes().some((n) => isActiveStatus(n.status));
-  const intervalMs = hasActive ? 1000 : 30_000;
+  let intervalMs = hasActive ? 1000 : 30_000;
+  if (!hasActive) {
+    // Wake up cleanly right after a settled native node crosses the 60s auto-stack grace window.
+    let minRemaining = Infinity;
+    const consider = (engine: string | undefined, status: NodeStatus, finishedAt: number | null | undefined, updatedAt: number) => {
+      if (engine !== "agy_native" || isActiveStatus(status)) return;
+      const settledAt = finishedAt ?? updatedAt;
+      if (!settledAt) return;
+      const rem = settledAt + NATIVE_AUTO_STACK_IDLE_MS - now;
+      if (rem > 0 && rem < minRemaining) {
+        minRemaining = rem;
+      }
+    };
+    for (const n of peekAllNodes()) {
+      consider(n.engine, n.status, n.finishedAt, n.updatedAt);
+    }
+    for (const b of boardsList.peek()) {
+      if (!b.nodes) continue;
+      for (const n of b.nodes) {
+        consider(n.engine, n.status, n.finishedAt, n.updatedAt);
+      }
+    }
+    if (minRemaining < 30_000) {
+      intervalMs = Math.min(intervalMs, Math.max(250, minRemaining + 80));
+    }
+  }
   if (clockTimer !== null && clockIntervalMs === intervalMs) {
     return;
   }
@@ -149,7 +255,7 @@ function scheduleClockTick(): void {
     clockTimer = null;
   }
   if (switchingToFast) {
-    clockNow.value = Date.now();
+    clockNow.value = now;
   }
   clockIntervalMs = intervalMs;
   clockTimer = setTimeout(() => {
@@ -481,6 +587,10 @@ export function openNodeDetail(nodeId: string): void {
   }
   selectedNodeId.value = nodeId;
   activeView.value = "detail";
+  const curBoardId = boardMeta.peek()?.boardId;
+  if (curBoardId && isNativeNode(getNodeSnapshot(nodeId))) {
+    setNativeStackExpanded(curBoardId, true);
+  }
 }
 
 export function backToOverview(): void {
@@ -714,6 +824,9 @@ export function applyBoardSnapshot(
 
     if (switchedBoard) {
       clearSeenNodes();
+      if (Object.keys(nativeStackExpanded.peek()).length > 0) {
+        nativeStackExpanded.value = {};
+      }
     }
 
     boardMeta.value = {
