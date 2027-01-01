@@ -182,33 +182,17 @@
   pointer-events: none;
 }
 
-/* Yellow calm breathing: spawning / thinking */
-.pi-led.is-thinking {
-  background: var(--led-yellow);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--led-yellow) 50%, transparent);
+/* Running (thinking / tooling / streaming / compacting): solid green, breathing */
+.pi-led.is-thinking,
+.pi-led.is-tooling,
+.pi-led.is-compacting,
+.pi-led.is-streaming {
+  background: var(--led-green);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--led-green) 55%, transparent);
   animation: pi-led-breathe 1.9s ease-in-out infinite;
 }
 
-/* Violet rhythmic beat: tool / bash / peer / compacting */
-.pi-led.is-tooling,
-.pi-led.is-compacting {
-  background: var(--led-violet);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--led-violet) 55%, transparent);
-  animation: pi-led-pulse-beat 1.25s ease-in-out infinite;
-}
-
-/* Cyan vibrant ripple: actively streaming output */
-.pi-led.is-streaming {
-  background: var(--led-cyan);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--led-cyan) 68%, transparent);
-}
-
-.pi-led.is-streaming::after {
-  border: 1.5px solid var(--led-cyan);
-  animation: pi-led-ring 1.15s var(--ease-arrive) infinite;
-}
-
-/* Green steady: strictly settled cleanly & ready */
+/* Ready / Idle: solid static green (never hollow) */
 .pi-led.is-idle {
   background: var(--led-green);
   opacity: 0.94;

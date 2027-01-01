@@ -106,6 +106,78 @@ pub fn prefer_compact_transcript_path(raw: &Path) -> PathBuf {
     raw.to_path_buf()
 }
 
+/// Returns a concise cleaned fallback title from raw user input by stripping `@[...]` mentions,
+/// leading slash triggers, and common filler openers, rejecting low-signal utterances.
+pub fn clean_fallback_title(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let body = strip_leading_slash_trigger(trimmed);
+    if body.is_empty() {
+        return None;
+    }
+    // Strip @[plugin:foo] / @[file:bar] mentions so titles lead with human intent.
+    let mut stripped = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(idx) = rest.find("@[") {
+        stripped.push_str(&rest[..idx]);
+        let after = &rest[idx + 2..];
+        if let Some(end) = after.find(']') {
+            let inner = &after[..end];
+            if let Some((_, name)) = inner.split_once(':') {
+                stripped.push_str(name.trim());
+            } else {
+                stripped.push_str(inner.trim());
+            }
+            rest = &after[end + 1..];
+        } else {
+            stripped.push_str(&rest[idx..]);
+            rest = "";
+        }
+    }
+    stripped.push_str(rest);
+
+    let mut cleaned = util::clean_markdown_snippet(&stripped, 120);
+    for prefix in [
+        "对于 ",
+        "对于",
+        "关于 ",
+        "关于",
+        "请帮我 ",
+        "请帮我",
+        "帮我 ",
+        "帮我",
+        "麻烦 ",
+        "麻烦",
+        "请 ",
+    ] {
+        if let Some(after) = cleaned.strip_prefix(prefix) {
+            let next = after.trim_start();
+            if next.chars().count() >= 4 {
+                cleaned = next.to_string();
+                break;
+            }
+        }
+    }
+    // Prefer the first short clause / line when the prompt is long.
+    let clause = cleaned
+        .split(['\n', '。', '；', ';'])
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or(&cleaned);
+    let final_title = util::truncate_chars(clause, 44);
+    let final_title = final_title
+        .trim()
+        .trim_end_matches(['，', ',', '、', ':', '：'])
+        .trim()
+        .to_string();
+    if final_title.is_empty() || is_low_signal_title(&final_title) {
+        return None;
+    }
+    Some(final_title)
+}
+
 /// Returns `true` for trivial one-word acknowledgements, bare slash commands, or imperative
 /// trigger sentences ("开始，完成后…") that make poor conversation fallback titles.
 pub fn is_low_signal_title(s: &str) -> bool {

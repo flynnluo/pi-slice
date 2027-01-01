@@ -28,12 +28,10 @@ import {
   isActiveStatus,
   isGlobalSurface,
   isNativeNode,
-  isNativeStackExpanded,
   isSettledStatus,
   nodeOrder,
+  ownerConversationId,
   partitionNativeStackNodes,
-  setNativeStackExpanded,
-  toggleNativeStackExpanded,
 } from "../store/board";
 import type { AgyConversationSummary, AgentNodeSummary, ModelCatalogEntry } from "../types";
 import { AgyBindPopover } from "./AgyBindPopover";
@@ -89,6 +87,8 @@ export interface OverviewViewProps {
   onBindBoard?: (boardId: string, conv: AgyConversationSummary) => void;
   onUnbindBoard?: (boardId: string) => void;
   onRefreshConversations?: () => Promise<void> | void;
+  onHideConversation?: (conversationId: string) => Promise<void> | void;
+  onRestoreHidden?: () => Promise<void> | void;
   onForkNode?: (nodeId: string, targetBoardId?: string) => void;
   onForkNativeToPi?: (nodeId: string) => void;
   onRetryWithModel?: (nodeId: string, model: string) => void;
@@ -108,15 +108,9 @@ export interface BoardStatusItem {
 export function BoardStatusCapsule({
   items,
   compact: _compact = false,
-  nativeStackable = false,
-  nativeExpanded = false,
-  onToggleNativeStack,
 }: {
   items: readonly BoardStatusItem[];
   compact?: boolean;
-  nativeStackable?: boolean;
-  nativeExpanded?: boolean;
-  onToggleNativeStack?: () => void;
 }): JSX.Element | null {
   const total = items.length;
   if (total === 0) return null;
@@ -127,7 +121,10 @@ export function BoardStatusCapsule({
   return (
     <span class="ov-count-pill" aria-label={`${piCount} Pi, ${nativeCount} Native`}>
       {piCount > 0 ? (
-        <span class="ov-count-seg" title={`${piCount} Pi ${piCount === 1 ? "agent" : "agents"}`}>
+        <span
+          class="ov-count-seg"
+          data-tip={`${piCount} Pi ${piCount === 1 ? "agent" : "agents"}`}
+        >
           <PiMark size={13} />
           <span>{piCount}</span>
         </span>
@@ -136,43 +133,21 @@ export function BoardStatusCapsule({
         <span class="ov-count-sep" aria-hidden="true" />
       ) : null}
       {nativeCount > 0 ? (
-        nativeStackable && onToggleNativeStack ? (
-          <button
-            type="button"
-            class={`ov-count-seg ov-count-seg-btn${nativeExpanded ? " is-expanded" : ""}`}
-            aria-expanded={nativeExpanded}
-            title={
-              nativeExpanded
-                ? `Stack ${nativeCount} native subagents`
-                : `Expand ${nativeCount} native subagents`
-            }
-            onClick={onToggleNativeStack}
-          >
-            <AntigravityHubIcon size={12} />
-            <span>{nativeCount}</span>
-          </button>
-        ) : (
-          <span
-            class="ov-count-seg"
-            title={`${nativeCount} native ${nativeCount === 1 ? "subagent" : "subagents"}`}
-          >
-            <AntigravityHubIcon size={12} />
-            <span>{nativeCount}</span>
-          </span>
-        )
+        <span
+          class="ov-count-seg"
+          data-tip={`${nativeCount} native ${nativeCount === 1 ? "subagent" : "subagents"}`}
+        >
+          <AntigravityHubIcon size={12} />
+          <span>{nativeCount}</span>
+        </span>
       ) : null}
     </span>
   );
 }
 
-export function ActiveSummaryPill({
-  interactiveNative = false,
-}: {
+export function ActiveSummaryPill(_props: {
   interactiveNative?: boolean;
 }): JSX.Element | null {
-  const curBoardId = boardMeta.value?.boardId ?? "";
-  const nowMs = clockNow.value;
-  const expanded = curBoardId ? isNativeStackExpanded(curBoardId) : false;
   const itemsSig = useComputed<BoardStatusItem[]>(() =>
     getAllNodes().map((n) => ({
       status: n.status,
@@ -180,25 +155,7 @@ export function ActiveSummaryPill({
       engine: n.engine ?? "pi",
     })),
   );
-  const allNodes = getAllNodes();
-  const hasBoardPi = allNodes.some((n) => !isNativeNode(n));
-  const { stackableNative } = partitionNativeStackNodes(allNodes, {
-    hasBoardPi,
-    nowMs,
-    manuallyExpanded: expanded,
-  });
-  return (
-    <BoardStatusCapsule
-      items={itemsSig.value}
-      nativeStackable={interactiveNative && stackableNative.length > 0}
-      nativeExpanded={expanded}
-      onToggleNativeStack={
-        interactiveNative && curBoardId
-          ? () => toggleNativeStackExpanded(curBoardId)
-          : undefined
-      }
-    />
-  );
+  return <BoardStatusCapsule items={itemsSig.value} />;
 }
 
 /** Isolated header action button with unified [✕] [Confirm] guard to avoid wiping unread errors. */
@@ -306,6 +263,50 @@ export function HiddenNativeBar(_props: {
   return null;
 }
 
+/**
+ * "Bind to this conversation" capsule for the sidebar top bar. Shown only on the sidebar surface
+ * when the owning AGY conversation is known (pi_open hint) and the board is still unbound.
+ */
+export function BindHereCapsule({
+  boardId,
+  boundId,
+  onBind,
+}: {
+  boardId: string;
+  boundId: string | null;
+  onBind?: (boardId: string, conv: AgyConversationSummary) => void;
+}): JSX.Element | null {
+  const ownerId = ownerConversationId.value;
+  const convs = agyConversations.value;
+  if (!onBind || !ownerId || boundId || isGlobalSurface.value) return null;
+  const found = convs.find((c) => c.conversationId === ownerId);
+  return (
+    <button
+      type="button"
+      class="ov-bind-here"
+      aria-label="Bind this board to this conversation"
+      onClick={() =>
+        onBind(
+          boardId,
+          found ?? {
+            conversationId: ownerId,
+            title: "",
+            workspaceCwd: "",
+            updatedAt: 0,
+            nativeSubagentCount: 0,
+            activeNativeCount: 0,
+            source: "hint",
+          },
+        )
+      }
+    >
+      <DynamicLinkIcon linked={false} size={11} />
+      <span class="ov-bind-here-long">Bind to this conversation</span>
+      <span class="ov-bind-here-short">Bind here</span>
+    </button>
+  );
+}
+
 export function OverviewView({
   isWide = false,
   canDockToAgy = true,
@@ -325,6 +326,8 @@ export function OverviewView({
   onBindBoard,
   onUnbindBoard,
   onRefreshConversations,
+  onHideConversation,
+  onRestoreHidden,
   onForkNode,
   onForkNativeToPi,
   onRetryWithModel,
@@ -342,7 +345,10 @@ export function OverviewView({
   const [bindOpen, setBindOpen] = useState(false);
   const [justBound, setJustBound] = useState(false);
   const [hoverFrozenNow, setHoverFrozenNow] = useState<number | null>(null);
+  // Local to Overview big cards only — intentionally decoupled from RelationshipGraph topology.
+  const [expandedNativeCards, setExpandedNativeCards] = useState<Record<string, boolean>>({});
   const prevBoundRef = useRef<string | null>(meta?.boundConversationId ?? null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const liveNow = clockNow.value;
   const effectiveNow = hoverFrozenNow ?? liveNow;
 
@@ -383,8 +389,63 @@ export function OverviewView({
     return s ? isActiveStatus(s) : false;
   }).length;
 
+  const topology = <RelationshipGraph onSelectNode={onSelectNode} />;
+  const gridCount = ids.length;
+  const gridCols = gridCount <= 3 ? Math.max(gridCount, 1) : gridCount === 4 ? 2 : 3;
+
   const hasBoardPi = ids.some((id) => !isNativeNode(getNodeSnapshot(id)));
-  const nativeExpanded = meta ? isNativeStackExpanded(meta.boardId) : false;
+  const nativeExpanded = meta ? Boolean(expandedNativeCards[meta.boardId]) : false;
+  const setCardNativeExpanded = (boardId: string, expanded: boolean) => {
+    setExpandedNativeCards((cur) =>
+      Boolean(cur[boardId]) === expanded ? cur : { ...cur, [boardId]: expanded },
+    );
+  };
+
+  const agyHasStackToggle = (() => {
+    if (!meta || !nativeExpanded) return false;
+    const groupNodes = agyIds
+      .map((id) => getNodeSnapshot(id))
+      .filter((n): n is AgentNodeSummary => Boolean(n));
+    const { stackableNative } = partitionNativeStackNodes(groupNodes, {
+      hasBoardPi,
+      nowMs: effectiveNow,
+      manuallyExpanded: nativeExpanded,
+    });
+    return stackableNative.length > 0;
+  })();
+
+  const renderSectionBar = (
+    kind: "agy" | "direct",
+    count: number,
+    showStackBtn = false,
+  ) => (
+    <div
+      class="ov-section-label"
+      aria-label={`${kind === "agy" ? "AGY" : "Pi"} ${count}`}
+    >
+      <span
+        class="ov-section-label-head"
+        data-tip={kind === "agy" ? "AGY" : "Pi"}
+      >
+        {kind === "agy" ? (
+          <AntigravityHubIcon size={14} />
+        ) : (
+          <DirectHubIcon size={13} />
+        )}
+        <span class="ov-section-count">{count}</span>
+      </span>
+      {showStackBtn && meta ? (
+        <button
+          type="button"
+          class="rel-deck-collapse-stack-btn ov-section-stack-btn"
+          onClick={() => setCardNativeExpanded(meta.boardId, false)}
+        >
+          <span>Stack</span>
+          <ChevronIcon size={11} direction="up" />
+        </button>
+      ) : null}
+    </div>
+  );
 
   const renderCard = (id: string, idx: number, unfoldIdx: number | null = null) => (
     <SubagentCard
@@ -446,10 +507,11 @@ export function OverviewView({
     const leadPreview = pickDeckLeadPreview(lead);
     const leadTime = lead ? formatDeckAge(lead.finishedAt ?? lead.updatedAt, liveNow) : "";
 
+    const visibleHead = [...piNodes, ...activeOrRecentNative].sort(compareNodesCanonical);
+
     return (
       <>
-        {piNodes.map((n, i) => renderCard(n.nodeId, i))}
-        {activeOrRecentNative.map((n, i) => renderCard(n.nodeId, piNodes.length + i))}
+        {visibleHead.map((n, i) => renderCard(n.nodeId, i))}
         {stackedNative.length > 0 && lead ? (
           <CardStackDeck
             variant="card"
@@ -473,7 +535,7 @@ export function OverviewView({
               activityKind: n.activity.kind,
             }))}
             ariaLabel={`Expand ${stackedNative.length} idle native subagents`}
-            onClick={() => meta && setNativeStackExpanded(meta.boardId, true)}
+            onClick={() => meta && setCardNativeExpanded(meta.boardId, true)}
             onMouseEnter={() => {
               if (hoverFrozenNow === null) setHoverFrozenNow(liveNow);
             }}
@@ -482,15 +544,15 @@ export function OverviewView({
         ) : (
           <>
             {showCollapseBar ? (
-              <div class="ov-native-stack-bar">
-                <span class="ov-native-stack-bar-label">
-                  <AntigravityHubIcon size={12} />
-                  <span>{stackableNative.length} native</span>
+              <div class="ov-section-label" aria-label={`Native ${stackableNative.length}`}>
+                <span class="ov-section-label-head" data-tip="Native subagents">
+                  <AntigravityHubIcon size={13} />
+                  <span class="ov-section-count">{stackableNative.length}</span>
                 </span>
                 <button
                   type="button"
-                  class="rel-deck-collapse-stack-btn"
-                  onClick={() => meta && setNativeStackExpanded(meta.boardId, false)}
+                  class="rel-deck-collapse-stack-btn ov-section-stack-btn"
+                  onClick={() => meta && setCardNativeExpanded(meta.boardId, false)}
                 >
                   <span>Stack</span>
                   <ChevronIcon size={11} direction="up" />
@@ -498,7 +560,7 @@ export function OverviewView({
               </div>
             ) : null}
             {stackableNative.map((n, i) =>
-              renderCard(n.nodeId, piNodes.length + activeOrRecentNative.length + i, i),
+              renderCard(n.nodeId, visibleHead.length + i, i),
             )}
           </>
         )}
@@ -513,7 +575,7 @@ export function OverviewView({
           <button
             type="button"
             class="pi-icon-btn pi-global-crumb-btn"
-            title="Global"
+            data-tip="Global (⌥[)"
             aria-label="Global boards overview"
             onClick={onOpenGlobal}
           >
@@ -537,7 +599,7 @@ export function OverviewView({
               <button
                 type="button"
                 class={`ov-bind-btn${boundId ? " is-linked" : " is-unlinked"}${boundDeleted ? " is-deleted" : boundStale ? " is-stale" : ""}${justBound ? " is-just-bound" : ""}`}
-                title={
+                data-tip={
                   boundId
                     ? boundDeleted
                       ? `Bound AGY conversation "${boundTitle}" was deleted — click to rebind or unbind`
@@ -575,10 +637,16 @@ export function OverviewView({
                   onSelectConversation={(conv) => onBindBoard(meta.boardId, conv)}
                   onUnbind={onUnbindBoard ? () => onUnbindBoard(meta.boardId) : undefined}
                   onRefresh={onRefreshConversations}
+                  onHideConversation={onHideConversation}
+                  onRestoreHidden={onRestoreHidden}
                   onClose={() => setBindOpen(false)}
                 />
               ) : null}
             </div>
+          ) : null}
+
+          {meta ? (
+            <BindHereCapsule boardId={meta.boardId} boundId={boundId} onBind={onBindBoard} />
           ) : null}
 
           <ActiveSummaryPill interactiveNative={true} />
@@ -595,7 +663,7 @@ export function OverviewView({
           <button
             type="button"
             class="pi-icon-btn"
-            title="Session History (⌘K)"
+            data-tip="Session History (⌘K)"
             aria-label="Open Session History"
             onClick={onOpenHistory}
           >
@@ -606,6 +674,7 @@ export function OverviewView({
 
       <div
         class="overview-scroll"
+        ref={scrollRef}
         onMouseLeave={() => {
           if (hoverFrozenNow !== null) setHoverFrozenNow(null);
         }}
@@ -668,12 +737,14 @@ export function OverviewView({
                 <div class="overview-dual-cards">
                   <div class="overview-band-cards is-agy">
                     <section class="subagent-list" aria-label="Antigravity subagents">
-                      {renderCardsWithNativeStack(agyIds)}
+                      {renderSectionBar("agy", agyIds.length, agyHasStackToggle)}
+                      {renderCardsWithNativeStack(agyIds, false)}
                     </section>
                   </div>
                   <div class="overview-band-cards is-direct">
                     <section class="subagent-list" aria-label="Pi sessions">
-                      {renderCardsWithNativeStack(piIds)}
+                      {renderSectionBar("direct", piIds.length)}
+                      {renderCardsWithNativeStack(piIds, false)}
                     </section>
                   </div>
                 </div>
@@ -696,23 +767,26 @@ export function OverviewView({
 
                 <div class="overview-band-cards is-agy">
                   <section class="subagent-list" aria-label="Antigravity subagents">
-                    {renderCardsWithNativeStack(agyIds)}
+                    {renderSectionBar("agy", agyIds.length, agyHasStackToggle)}
+                    {renderCardsWithNativeStack(agyIds, false)}
                   </section>
                 </div>
 
                 <div class="overview-band-cards is-direct">
                   <section class="subagent-list" aria-label="Pi sessions">
-                    {renderCardsWithNativeStack(piIds)}
+                    {renderSectionBar("direct", piIds.length)}
+                    {renderCardsWithNativeStack(piIds, false)}
                   </section>
                 </div>
               </div>
             )}
           </div>
         ) : isWide ? (
-          <div class="overview-content is-single-wide">
-            <div class="overview-single-graph">
-              <RelationshipGraph onSelectNode={onSelectNode} />
-            </div>
+          <div
+            class={`overview-content is-single-wide is-cols-${gridCols}`}
+            style={{ "--cols": String(gridCols) } as JSX.CSSProperties}
+          >
+            <div class="overview-single-graph">{topology}</div>
             {!isGraphCollapsed ? <div class="ov-topo-sep" aria-hidden="true" /> : null}
             <section class="subagent-list is-grid" aria-label="Subagents on this board">
               {renderCardsWithNativeStack(ids)}
@@ -720,23 +794,17 @@ export function OverviewView({
           </div>
         ) : (
           <div class="overview-content">
-            <RelationshipGraph onSelectNode={onSelectNode} />
+            {topology}
 
             {hasBothGroups ? (
               <div class="subagent-groups">
                 <section class="subagent-list" aria-label="Antigravity subagents">
-                  <div class="ov-section-label" title="AGY" aria-label={`AGY ${agyIds.length}`}>
-                    <AntigravityHubIcon size={14} />
-                    <span class="ov-section-count">{agyIds.length}</span>
-                  </div>
-                  {renderCardsWithNativeStack(agyIds)}
+                  {renderSectionBar("agy", agyIds.length, agyHasStackToggle)}
+                  {renderCardsWithNativeStack(agyIds, false)}
                 </section>
                 <section class="subagent-list" aria-label="Pi sessions">
-                  <div class="ov-section-label" title="Pi" aria-label={`Pi ${piIds.length}`}>
-                    <DirectHubIcon size={13} />
-                    <span class="ov-section-count">{piIds.length}</span>
-                  </div>
-                  {renderCardsWithNativeStack(piIds)}
+                  {renderSectionBar("direct", piIds.length)}
+                  {renderCardsWithNativeStack(piIds, false)}
                 </section>
               </div>
             ) : (

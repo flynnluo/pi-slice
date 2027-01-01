@@ -25,6 +25,8 @@ import { BeamToAgyIcon, BrandIcon, DynamicLinkIcon, GridOverviewIcon, HistoryIco
 import {
   activeView,
   agyConversations,
+  agySyncStatus,
+  pendingComposerCommand,
   applyBoardSnapshot,
   backToOverview,
   boardMeta,
@@ -58,6 +60,7 @@ import {
   resumeToastTimer,
   scopedModels,
   selectedNodeId,
+  setOwnerConversationId,
   showToast,
   startEventLoop,
   stopEventLoop,
@@ -80,12 +83,15 @@ import type {
   UiDispatchRequest,
   UiDispatchResponse,
 } from "./types";
+import { useNavShortcuts } from "./navKeys";
+import { rememberBoard } from "./store/navMemory";
 import { AgyBindPopover } from "./views/AgyBindPopover";
 import { BoardSwitcher } from "./views/BoardSwitcher";
 import { DetailView } from "./views/DetailView";
 import { GlobalBoardsView } from "./views/GlobalBoardsView";
 import { HistorySheet } from "./views/HistorySheet";
-import { ActiveSummaryPill, OverviewView } from "./views/OverviewView";
+import { HoverTip } from "./views/HoverTip";
+import { ActiveSummaryPill, BindHereCapsule, OverviewView } from "./views/OverviewView";
 import { RelationshipGraph } from "./views/RelationshipGraph";
 
 const EMPTY_NODE_SIGNAL = getNodeSignal("__empty__");
@@ -119,6 +125,8 @@ function attachBoardId(
     case "prune_empty_boards":
     case "focus_panel":
     case "list_agy_conversations":
+    case "hide_agy_conversation":
+    case "restore_agy_conversations":
     case "sync_boards":
     case "bind_board":
     case "unbind_board":
@@ -267,6 +275,7 @@ function App() {
 
   const handleOpenHint = useCallback(
     (hint: PiOpenHint) => {
+      setOwnerConversationId(hint.conversationId);
       const currentBoardId = boardMeta.peek()?.boardId;
       const needsRebootstrap =
         !bootstrappedRef.current ||
@@ -383,6 +392,9 @@ function App() {
           }
           if (res.agyConversations) {
             agyConversations.value = res.agyConversations;
+          }
+          if (res.agySyncStatus) {
+            agySyncStatus.value = res.agySyncStatus;
           }
           if (res.models) {
             modelsCatalog.value = res.models;
@@ -569,7 +581,7 @@ function App() {
         action: "bind_board",
         boardId,
         conversationId: conv.conversationId,
-        title: conv.title,
+        ...(conv.title ? { title: conv.title } : {}),
         ...(conv.workspaceCwd ? { workspaceCwd: conv.workspaceCwd } : {}),
       }).then((res) => {
         if (!res.ok && res.error) {
@@ -599,10 +611,59 @@ function App() {
     await handleDispatch({ action: "list_agy_conversations" });
   }, [handleDispatch]);
 
+  const handleHideAgyConversation = useCallback(
+    async (conversationId: string) => {
+      const res = await handleDispatch({
+        action: "hide_agy_conversation",
+        conversationId,
+      });
+      if (!res.ok && res.error) {
+        showToast("error", res.error);
+      } else if (res.message) {
+        showToast("info", res.message, 4600, {
+          actionLabel: "Undo",
+          onAction: () => {
+            void handleDispatch({
+              action: "restore_agy_conversations",
+              conversationId,
+            });
+          },
+        });
+      }
+    },
+    [handleDispatch],
+  );
+
+  const handleRestoreAgyConversations = useCallback(async () => {
+    const res = await handleDispatch({ action: "restore_agy_conversations" });
+    if (!res.ok && res.error) {
+      showToast("error", res.error);
+    } else if (res.message) {
+      showToast("info", res.message);
+    }
+  }, [handleDispatch]);
+
+  const handleTriggerLogin = useCallback((provider?: string) => {
+    if (historyOpen.peek()) {
+      historyOpen.value = false;
+    }
+    const clean = provider?.trim();
+    pendingComposerCommand.value = clean ? `/login ${clean}` : "/login";
+  }, []);
+
   const handleOpenGlobalSynced = useCallback(() => {
     openGlobalView();
     void handleDispatch({ action: "sync_boards" });
   }, [handleDispatch]);
+
+  // ⌥[ / ⌥] hierarchical navigation (Detail → Overview → Global and back).
+  useNavShortcuts(handleOpenGlobalSynced, focusNodeAndLoad);
+
+  // Remember the last active board for navigation memory (persisted; never auto-navigates).
+  const activeBoardIdForNav = boardMeta.value?.boardId ?? "";
+  useEffect(() => {
+    if (activeBoardIdForNav) rememberBoard(activeBoardIdForNav);
+  }, [activeBoardIdForNav]);
 
   const handleForkNativeToPi = useCallback(
     (nodeId: string) => {
@@ -1334,6 +1395,8 @@ function App() {
               onBindBoard={handleBindBoard}
               onUnbindBoard={handleUnbindBoard}
               onRefreshConversations={handleRefreshAgyConversations}
+              onHideConversation={handleHideAgyConversation}
+              onRestoreHidden={handleRestoreAgyConversations}
               onOpenHistory={handleOpenHistory}
               onCloseGlobal={backToOverview}
               onMoveNode={handleMoveNodeFromGlobal}
@@ -1348,7 +1411,7 @@ function App() {
                   <button
                     type="button"
                     class="pi-icon-btn pi-global-crumb-btn"
-                    title="Global"
+                    data-tip="Global (⌥[)"
                     aria-label="Global boards overview"
                     onClick={handleOpenGlobalSynced}
                   >
@@ -1371,7 +1434,7 @@ function App() {
                       <button
                         type="button"
                         class={`ov-bind-btn${railBoundId ? " is-linked" : " is-unlinked"}${railBoundDeleted ? " is-deleted" : railBoundStale ? " is-stale" : ""}${railJustBound ? " is-just-bound" : ""}`}
-                        title={
+                        data-tip={
                           railBoundId
                             ? railBoundDeleted
                               ? `Bound AGY conversation "${railBoundTitle}" was deleted — click to rebind or unbind`
@@ -1409,10 +1472,19 @@ function App() {
                           onSelectConversation={(conv) => handleBindBoard(meta.boardId, conv)}
                           onUnbind={() => handleUnbindBoard(meta.boardId)}
                           onRefresh={handleRefreshAgyConversations}
+                          onHideConversation={handleHideAgyConversation}
+                          onRestoreHidden={handleRestoreAgyConversations}
                           onClose={() => setRailBindOpen(false)}
                         />
                       ) : null}
                     </div>
+                  ) : null}
+                  {meta ? (
+                    <BindHereCapsule
+                      boardId={meta.boardId}
+                      boundId={railBoundId}
+                      onBind={handleBindBoard}
+                    />
                   ) : null}
                   <ActiveSummaryPill interactiveNative={true} />
                 </div>
@@ -1420,7 +1492,7 @@ function App() {
                   <button
                     type="button"
                     class="pi-icon-btn"
-                    title="Session History (⌘K)"
+                    data-tip="Session History (⌘K)"
                     aria-label="Open Session History"
                     onClick={handleOpenHistory}
                   >
@@ -1518,6 +1590,8 @@ function App() {
               onBindBoard={handleBindBoard}
               onUnbindBoard={handleUnbindBoard}
               onRefreshConversations={handleRefreshAgyConversations}
+              onHideConversation={handleHideAgyConversation}
+              onRestoreHidden={handleRestoreAgyConversations}
               onForkNode={handleForkNode}
               onForkNativeToPi={handleForkNativeToPi}
               onRetryWithModel={handleRetryWithModel}
@@ -1549,6 +1623,7 @@ function App() {
         onRestoreNativeHistory={(target) => void handleRestoreNativeHistory(target)}
         onJumpToNode={handleJumpToNodeFromHistory}
         onDeleteSession={handleDeleteHistory}
+        onTriggerLogin={handleTriggerLogin}
         renderBrandIcon={renderBrandGlyph}
       />
 
@@ -1580,6 +1655,7 @@ function App() {
           ) : null}
         </div>
       ) : null}
+      <HoverTip />
     </div>
   );
 }

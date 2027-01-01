@@ -30,6 +30,8 @@ import {
 } from "../store/board";
 import type { AgentNodeSummary, BoardListEntry, ModelCatalogEntry } from "../types";
 import { cleanPreviewText } from "./previewText";
+import { classifyNodeError } from "./errorKind";
+import { pendingComposerCommand } from "../store/board";
 
 const STAGGER_MS = [0, 32, 56, 74, 88];
 
@@ -353,7 +355,7 @@ export function SubagentCard({
         >
           <span class={`card-timer${active ? " is-live" : ""}`}>
             {active
-              ? formatElapsed(node.startedAt ?? node.createdAt, now)
+              ? `Running ${formatElapsed(node.startedAt ?? node.createdAt, now)}`
               : formatRelativeAge(node.finishedAt ?? node.updatedAt, now)}
           </span>
 
@@ -680,21 +682,42 @@ export function SubagentCard({
                       : "Thinking…")}
               </span>
             </div>
-            {brief ? <p class="card-brief is-single" title={brief}>{brief}</p> : null}
+            {brief ? <p class="card-brief is-single">{brief}</p> : null}
           </>
         ) : brief ? (
-          <p class="card-brief" title={brief}>{brief}</p>
+          <p class="card-brief">{brief}</p>
         ) : null;
-      })() : node.status === "error" ? (
-        <div class="card-error-line">
-          {cleanPreviewText(
-            node.lastError || node.activity.summary || "Subagent exited with an error.",
-          )}
-        </div>
-      ) : conclusion ? (
-        <p class="card-conclusion" title={conclusion}>{conclusion}</p>
+      })() : node.status === "error" ? (() => {
+        const errText = cleanPreviewText(
+          node.lastError || node.activity.summary || "Subagent exited with an error.",
+        );
+        const classified = classifyNodeError(node.lastError || node.activity.summary, node.model);
+        return (
+          <div class="card-error-line">
+            {classified?.badge ? (
+              <span class="card-error-badge">{classified.badge}</span>
+            ) : null}
+            <span class="card-error-text">{errText}</span>
+            {classified?.kind === "auth_expired" ? (
+              <button
+                type="button"
+                class="card-error-cta"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  pendingComposerCommand.value = classified.provider
+                    ? `/login ${classified.provider}`
+                    : "/login";
+                }}
+              >
+                {classified.actionLabel || "Sign in"}
+              </button>
+            ) : null}
+          </div>
+        );
+      })() : conclusion ? (
+        <p class="card-conclusion">{conclusion}</p>
       ) : brief ? (
-        <p class="card-brief" title={brief}>{brief}</p>
+        <p class="card-brief">{brief}</p>
       ) : node.status === "aborted" ? (
         <div class="card-aborted-line">Aborted before completion.</div>
       ) : (

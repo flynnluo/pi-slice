@@ -7,7 +7,7 @@ description: >-
   specific models (gemini, gpt, deepseek, claude, qwen, kimi, grok).
 ---
 
-# Pi Slice Subagent Orchestration (`v0.4.0`)
+# Pi Slice Subagent Orchestration (`v0.5.0-rc1`)
 
 Pi Slice connects Antigravity to local `pi` (`@earendil-works/pi-coding-agent --mode rpc`) sessions through conversation-scoped boards and five model-facing MCP tools.
 
@@ -20,6 +20,7 @@ Pi Slice connects Antigravity to local `pi` (`@earendil-works/pi-coding-agent --
    - `worker`: `mode: "write"`, `thinking: "high"` — file edits, builds, and test execution.
 4. **Parallel `worker` isolation**: Set `isolated: true` on parallel `worker` tasks that might touch overlapping files so each runs in a dedicated ephemeral `git worktree`.
 5. **No polling loops**: `pi_subagent` defaults to `wait: true` (`timeout_seconds: 240`). When dispatching asynchronously (`wait: false`), await settlement with `pi_wait`.
+6. **Conversation sync & diagnostics**: When asked to run `/pi sync` (or diagnose stale AGY titles/lists), run `pi-slice sync-conversations` (and optionally `pi-slice doctor --json`) from an Antigravity shell — never log or print `ANTIGRAVITY_LS_ADDRESS` or `ANTIGRAVITY_CSRF_TOKEN`.
 
 ## Model Tool Reference
 

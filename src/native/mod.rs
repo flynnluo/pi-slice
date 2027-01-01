@@ -15,10 +15,10 @@ use tokio::task::JoinHandle;
 
 use crate::board::BoardManager;
 use crate::domain::{
-    AgentNodeSummary, AgyConversationSummary, BoardArchiveReason, BoardEvent, BoardListEntry,
-    BoundConversationState, ExecMode, HistorySessionMeta, LiveActivity, NativeNodeMeta,
-    NodeDetailStream, NodeEngine, NodeStatus, ParentKind, ProviderBrand, TimelineBlock,
-    TimelineItem, TimelineRole,
+    AgentNodeSummary, AgyConversationSummary, AgySyncStatus, BoardArchiveReason, BoardEvent,
+    BoardListEntry, BoundConversationState, ExecMode, HistorySessionMeta, LiveActivity,
+    NativeNodeMeta, NodeDetailStream, NodeEngine, NodeStatus, ParentKind, ProviderBrand,
+    TimelineBlock, TimelineItem, TimelineRole,
 };
 use crate::engine::EventHub;
 use crate::native::transcript::{
@@ -118,6 +118,41 @@ struct HookHintFile {
     run_state: Option<String>,
     #[serde(default)]
     updated_at: Option<i64>,
+    #[serde(default)]
+    first_seen_at: Option<i64>,
+}
+
+/// Quality of a resolved AGY conversation title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleQuality {
+    /// Real LS title (live snapshot, cached snapshot, or title cache).
+    Live,
+    /// Cleaned first-prompt fallback derived from hook hints.
+    Fallback,
+}
+
+/// Persisted per-conversation LS truth: titles are never erased by a later snapshot that
+/// lacks a title, and `archived`/`pinned` stay pinned to the snapshot that last reported them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TitleCacheEntry {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    seen_synced_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TitleCacheFile {
+    #[serde(default)]
+    schema_version: u32,
+    #[serde(default)]
+    entries: HashMap<String, TitleCacheEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -445,6 +480,9 @@ struct HistoryVisibilityState {
     /// First observed timestamp (ms) when an authoritative complete snapshot reported `Deleted`.
     #[serde(default)]
     deleted_since: HashMap<String, i64>,
+    /// Conversations manually hidden from the `Bind to AGY Conversation` popover while LS is offline.
+    #[serde(default)]
+    hidden_bind_conversations: HashSet<String>,
 }
 
 /// Manages read-only projections of AGY native `invoke_subagent` calls backed by
@@ -463,6 +501,15 @@ pub struct NativeManager {
     has_archived_snapshot: RwLock<bool>,
     live_run_states: RwLock<HashMap<String, String>>,
     history_visibility: RwLock<Option<HistoryVisibilityState>>,
+    last_sync_status: RwLock<AgySyncStatus>,
+    /// `(syncedAt, is_live_api)` of the snapshot currently backing `live_authoritative_ids`.
+    snapshot_meta: RwLock<(Option<i64>, bool)>,
+    /// Lazily loaded persistent title cache (`native/conversation_titles.json`).
+    title_cache: RwLock<Option<HashMap<String, TitleCacheEntry>>>,
+    /// Conversation that most recently opened Pi Slice (`pi_open`), always kept in Bind lists.
+    owner_conversation_id: RwLock<Option<String>>,
+    /// Memoized `brain/` directory listing (2s TTL) used by `transcript_missing`.
+    brain_listing: RwLock<Option<(Instant, PathBuf, HashSet<String>)>>,
     last_hint_prune_ms: AtomicI64,
     last_sidecar_gc_ms: AtomicI64,
 }
@@ -506,6 +553,109 @@ fn dir_mtime_ns(path: &Path) -> u128 {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0)
+}
+
+/// Computes a lightweight change signature across `native/` so in-place `.events.jsonl`
+/// appends and atomic `.hint.json` writes wake the watcher within < 2s.
+fn native_dir_signature(native_dir: &Path, live_cache_path: &Path) -> (u128, u128, usize, u128) {
+    let dir_mt = dir_mtime_ns(native_dir);
+    let live_mt = dir_mtime_ns(live_cache_path);
+    let mut count = 0usize;
+    let mut max_file_mt = 0u128;
+    if let Ok(entries) = fs::read_dir(native_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.ends_with(".hint.json") || name.ends_with(".events.jsonl") {
+                count += 1;
+                if let Ok(meta) = entry.metadata() {
+                    if let Ok(mod_t) = meta.modified() {
+                        if let Ok(dur) = mod_t.duration_since(std::time::UNIX_EPOCH) {
+                            max_file_mt = max_file_mt.max(dur.as_nanos());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (dir_mt, live_mt, count, max_file_mt)
+}
+
+const LOCAL_EVENT_ACTIVE_WINDOW_MS: i64 = 5 * 60 * 1000;
+const STALE_RUNNING_DECAY_MS: i64 = 90 * 1000;
+const SNAPSHOT_REFERENCE_MAX_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// A snapshot with at least this many rows may be truncated, so it cannot prove deletion.
+const SNAPSHOT_TRUNCATION_LIMIT: usize = 500;
+const SNAPSHOT_LIVE_FRESH_MS: i64 = 10 * 60 * 1000;
+const SNAPSHOT_RECENT_MS: i64 = 24 * 60 * 60 * 1000;
+const LOCAL_OLDER_MS: i64 = 12 * 60 * 60 * 1000;
+
+/// Reads the tail of `<conv_id>.events.jsonl` (max 4 KiB) to derive hook-driven liveness
+/// and last local activity timestamp without touching `ConversationService`.
+fn derive_local_event_liveness(events_path: &Path, now_ms: i64) -> (Option<String>, i64) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = fs::File::open(events_path) else {
+        return (None, 0);
+    };
+    let Ok(meta) = file.metadata() else {
+        return (None, 0);
+    };
+    let len = meta.len();
+    if len == 0 {
+        return (None, 0);
+    }
+    let start = len.saturating_sub(4096);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return (None, 0);
+    }
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    if file.read_to_end(&mut buf).is_err() {
+        return (None, 0);
+    }
+    let text = String::from_utf8_lossy(&buf);
+    for line in text.lines().rev() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let ts = v.get("ts").and_then(Value::as_i64).unwrap_or(0);
+        let ev = v.get("event").and_then(Value::as_str).unwrap_or("");
+        let state = match ev {
+            "stop" => Some("RUN_STATE_IDLE".to_string()),
+            "session_start" | "pre_tool_use" | "post_tool_use" | "post_invocation"
+                if ts > 0 && now_ms.saturating_sub(ts) <= LOCAL_EVENT_ACTIVE_WINDOW_MS =>
+            {
+                Some("RUN_STATE_RUNNING".to_string())
+            }
+            _ => None,
+        };
+        return (state, ts);
+    }
+    (None, 0)
+}
+
+/// Returns `(event, ts)` of the last JSON line in the tail of an `.events.jsonl` file.
+fn last_event_of(events_path: &Path) -> Option<(String, i64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(events_path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    file.seek(SeekFrom::Start(len.saturating_sub(4096))).ok()?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    text.lines().rev().find_map(|line| {
+        let v = serde_json::from_str::<Value>(line.trim()).ok()?;
+        Some((
+            v.get("event").and_then(Value::as_str)?.to_string(),
+            v.get("ts").and_then(Value::as_i64).unwrap_or(0),
+        ))
+    })
 }
 
 fn format_handoff_text(
@@ -589,9 +739,393 @@ impl NativeManager {
             has_archived_snapshot: RwLock::new(false),
             live_run_states: RwLock::new(HashMap::new()),
             history_visibility: RwLock::new(None),
+            last_sync_status: RwLock::new(AgySyncStatus {
+                mode: "local_only".to_string(),
+                source: "hint".to_string(),
+                freshness: "never".to_string(),
+                ..Default::default()
+            }),
+            snapshot_meta: RwLock::new((None, false)),
+            title_cache: RwLock::new(None),
+            owner_conversation_id: RwLock::new(None),
+            brain_listing: RwLock::new(None),
             last_hint_prune_ms: AtomicI64::new(0),
             last_sidecar_gc_ms: AtomicI64::new(0),
         }
+    }
+
+    pub fn last_sync_status(&self) -> AgySyncStatus {
+        self.last_sync_status
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn hide_bind_conversation(&self, conv_id: &str) -> bool {
+        let cid = conv_id.trim();
+        if cid.is_empty() {
+            return false;
+        }
+        self.with_history_visibility_mut(|vis| {
+            let changed = vis.hidden_bind_conversations.insert(cid.to_string());
+            (changed, changed)
+        })
+    }
+
+    /// Restores Bind-popover hides: the union of offline manual hides AND History-level
+    /// conversation hides (`None` restores everything).
+    pub fn restore_bind_conversations(&self, conv_id: Option<&str>) -> usize {
+        self.with_history_visibility_mut(|vis| match conv_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(cid) => {
+                let removed = usize::from(vis.hidden_bind_conversations.remove(cid))
+                    + usize::from(vis.hidden_conversations.remove(cid).is_some());
+                (removed > 0, removed)
+            }
+            None => {
+                let mut ids: HashSet<String> = vis.hidden_bind_conversations.drain().collect();
+                ids.extend(vis.hidden_conversations.drain().map(|(k, _)| k));
+                let n = ids.len();
+                (n > 0, n)
+            }
+        })
+    }
+
+    /// Zero-secret diagnostics for `pi-slice doctor` (counts, ages and booleans only).
+    pub fn doctor_report(&self) -> Value {
+        let now = util::now_ms();
+        let snapshot = fs::read_to_string(self.live_cache_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .map(|v| {
+                let synced_at = v.get("syncedAt").and_then(Value::as_i64).unwrap_or(0);
+                serde_json::json!({
+                    "syncedAt": synced_at,
+                    "ageMs": now.saturating_sub(synced_at),
+                    "count": v.get("conversations").and_then(Value::as_array).map_or(0, Vec::len),
+                    "schemaVersion": v.get("schemaVersion").and_then(Value::as_u64).unwrap_or(1),
+                })
+            })
+            .unwrap_or(Value::Null);
+        let (bind_hidden, history_hidden, deleted_since) = self.with_history_visibility(|vis| {
+            (
+                vis.hidden_bind_conversations.len(),
+                vis.hidden_conversations.len(),
+                vis.deleted_since.len(),
+            )
+        });
+        let mut last_events: std::collections::BTreeMap<String, i64> = Default::default();
+        let mut hints_total = 0usize;
+        let mut hints_without_title = 0usize;
+        if let Ok(entries) = fs::read_dir(self.native_dir()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.ends_with(".hint.json") {
+                    hints_total += 1;
+                    let has_title = fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|raw| serde_json::from_str::<HookHintFile>(&raw).ok())
+                        .and_then(|h| h.title)
+                        .is_some_and(|t| !t.trim().is_empty());
+                    if !has_title {
+                        hints_without_title += 1;
+                    }
+                } else if name.ends_with(".events.jsonl") {
+                    if let Some((ev, ts)) = last_event_of(&path) {
+                        let slot = last_events.entry(ev).or_insert(0);
+                        *slot = (*slot).max(ts);
+                    }
+                }
+            }
+        }
+        serde_json::json!({
+            "snapshot": snapshot,
+            "titleCacheEntries": self.title_cache_len(),
+            "hidden": {
+                "bind": bind_hidden,
+                "history": history_hidden,
+                "deletedSince": deleted_since,
+            },
+            "hooks": { "lastEventTsByType": last_events },
+            "hints": { "total": hints_total, "withoutTitle": hints_without_title },
+        })
+    }
+
+    /// Remembers the conversation that opened the Pi Slice pane so it is never hidden from Bind.
+    pub fn set_owner_conversation(&self, conv_id: &str) {
+        let cid = conv_id.trim();
+        if cid.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.owner_conversation_id.write() {
+            if guard.as_deref() != Some(cid) {
+                *guard = Some(cid.to_string());
+            }
+        }
+    }
+
+    // ---- v0.5.0-rc1 truth model helpers -------------------------------------------------
+
+    fn title_cache_path(&self) -> PathBuf {
+        self.native_dir().join("conversation_titles.json")
+    }
+
+    fn with_title_cache<R>(
+        &self,
+        f: impl FnOnce(&mut HashMap<String, TitleCacheEntry>) -> (bool, R),
+    ) -> R {
+        let mut guard = self.title_cache.write().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            let loaded = fs::read_to_string(self.title_cache_path())
+                .ok()
+                .and_then(|raw| serde_json::from_str::<TitleCacheFile>(&raw).ok())
+                .map(|f| f.entries)
+                .unwrap_or_default();
+            *guard = Some(loaded);
+        }
+        let map = guard.as_mut().unwrap();
+        let (dirty, res) = f(map);
+        if dirty {
+            let dir = self.native_dir();
+            if util::ensure_private_dir(&dir).is_ok() {
+                let file = TitleCacheFile {
+                    schema_version: 1,
+                    entries: map.clone(),
+                };
+                if let Ok(bytes) = serde_json::to_vec(&file) {
+                    let _ = util::atomic_write_file(&self.title_cache_path(), &bytes);
+                }
+            }
+        }
+        res
+    }
+
+    /// Merges one snapshot into the persistent title cache (newer snapshots win; titles are
+    /// never erased by a snapshot that simply lacks one).
+    fn merge_snapshot_into_title_cache(
+        &self,
+        list: &[conversation_service::RemoteConversationMeta],
+        synced_at: i64,
+    ) {
+        self.with_title_cache(|map| {
+            let mut dirty = false;
+            for rem in list {
+                if rem.parent_conversation_id.is_some() {
+                    continue;
+                }
+                let entry = map.entry(rem.id.clone()).or_insert_with(|| {
+                    dirty = true;
+                    TitleCacheEntry::default()
+                });
+                if synced_at < entry.seen_synced_at {
+                    continue;
+                }
+                if let Some(t) = rem.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                    if entry.title.as_deref() != Some(t) {
+                        entry.title = Some(t.to_string());
+                        dirty = true;
+                    }
+                }
+                if entry.archived != rem.archived || entry.pinned != rem.pinned {
+                    entry.archived = rem.archived;
+                    entry.pinned = rem.pinned;
+                    dirty = true;
+                }
+                if entry.seen_synced_at != synced_at {
+                    entry.seen_synced_at = synced_at;
+                    dirty = true;
+                }
+            }
+            (dirty, ())
+        });
+    }
+
+    fn cached_title(&self, cid: &str) -> Option<String> {
+        self.with_title_cache(|map| {
+            (
+                false,
+                map.get(cid)
+                    .and_then(|e| e.title.clone())
+                    .filter(|t| !t.trim().is_empty()),
+            )
+        })
+    }
+
+    /// Number of cached LS titles (diagnostics).
+    pub fn title_cache_len(&self) -> usize {
+        self.with_title_cache(|map| (false, map.values().filter(|e| e.title.is_some()).count()))
+    }
+
+    /// Resolves the best known title for `cid`: real LS title (current snapshot, then the
+    /// persistent title cache, then a hint title) before the cleaned first-prompt fallback.
+    pub fn resolve_conversation_title(&self, cid: &str) -> Option<(String, TitleQuality)> {
+        self.ensure_authoritative_titles_seeded();
+        let auth = self
+            .authoritative_titles
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(cid)
+            .cloned()
+            .filter(|t| !t.trim().is_empty());
+        if let Some(t) = auth.or_else(|| self.cached_title(cid)) {
+            return Some((t, TitleQuality::Live));
+        }
+        let hint = self.read_hint(cid)?;
+        if let Some(t) = hint
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !transcript::is_low_signal_title(s))
+        {
+            return Some((t.to_string(), TitleQuality::Live));
+        }
+        hint.fallback_title
+            .as_deref()
+            .and_then(transcript::clean_fallback_title)
+            .map(|t| (t, TitleQuality::Fallback))
+    }
+
+    /// Pushes resolved conversation titles into every bound board (`titleSource` aware).
+    /// Returns `true` when any board changed.
+    pub fn backfill_board_titles(
+        &self,
+        board: &BoardManager,
+        convs: &[AgyConversationSummary],
+    ) -> bool {
+        let mut changed = false;
+        for conv in convs {
+            let Some(ref bid) = conv.bound_board_id else {
+                continue;
+            };
+            if let Some((title, quality)) = self.resolve_conversation_title(&conv.conversation_id) {
+                if board.update_bound_title(bid, &title, quality == TitleQuality::Live) {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Earliest local evidence (`firstSeenAt` hint field, first hook event, or hint mtime).
+    pub fn first_local_seen_at(&self, cid: &str) -> Option<i64> {
+        if let Some(t) = self.read_hint(cid).and_then(|h| h.first_seen_at) {
+            return Some(t);
+        }
+        let events_path = self
+            .native_dir()
+            .join(format!("{}.events.jsonl", util::sanitize_id(cid)));
+        if let Ok(mut f) = fs::File::open(&events_path) {
+            use std::io::Read;
+            let mut buf = vec![0u8; 4096];
+            if let Ok(n) = f.read(&mut buf) {
+                let text = String::from_utf8_lossy(&buf[..n]);
+                if let Some(line) = text.lines().find(|l| l.trim_start().starts_with('{')) {
+                    if let Some(ts) = serde_json::from_str::<Value>(line.trim())
+                        .ok()
+                        .and_then(|v| v.get("ts").and_then(Value::as_i64))
+                        .filter(|t| *t > 0)
+                    {
+                        return Some(ts);
+                    }
+                }
+            }
+        }
+        fs::metadata(self.hint_path(cid))
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+    }
+
+    /// `true` only when a hint recorded a `brain/` transcript for `cid`, the `brain/` root is
+    /// readable and non-empty, and `brain/<cid>/` no longer exists (AGY deleted the chat).
+    fn transcript_missing(&self, cid: &str) -> bool {
+        if !transcript::is_safe_conversation_id(cid) {
+            return false;
+        }
+        let Some(hint) = self.read_hint(cid) else {
+            return false;
+        };
+        let Some(tp) = hint
+            .transcript_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        let tp_path = Path::new(tp);
+        let Some(brain_root) = tp_path
+            .ancestors()
+            .find(|a| a.file_name().and_then(|n| n.to_str()) == Some("brain"))
+        else {
+            return false;
+        };
+        match self.brain_names(brain_root) {
+            Some(names) => !names.contains(cid),
+            None => false,
+        }
+    }
+
+    /// Returns the (2s memoized) entry names under `brain_root`, or `None` when the directory is
+    /// unreadable or empty (unreadable must never be interpreted as "conversation deleted").
+    fn brain_names(&self, brain_root: &Path) -> Option<HashSet<String>> {
+        const TTL: Duration = Duration::from_secs(2);
+        if let Ok(guard) = self.brain_listing.read() {
+            if let Some((at, root, names)) = guard.as_ref() {
+                if root == brain_root && at.elapsed() < TTL {
+                    return Some(names.clone());
+                }
+            }
+        }
+        let rd = fs::read_dir(brain_root).ok()?;
+        let names: HashSet<String> = rd
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(ToString::to_string))
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        if let Ok(mut guard) = self.brain_listing.write() {
+            *guard = Some((Instant::now(), brain_root.to_path_buf(), names.clone()));
+        }
+        Some(names)
+    }
+
+    /// Drops `deletedSince` entries (and stale `deleted` history records) for conversations
+    /// that are no longer authoritatively `Deleted` (e.g. created after a cached snapshot).
+    fn reconcile_deleted_since(&self) {
+        if !self.has_authoritative_snapshot() {
+            return;
+        }
+        self.with_history_visibility_mut(|vis| {
+            let mut dirty = false;
+            let keys: Vec<String> = vis.deleted_since.keys().cloned().collect();
+            for cid in keys {
+                if self.conversation_state(&cid) != BoundConversationState::Deleted {
+                    vis.deleted_since.remove(&cid);
+                    dirty = true;
+                }
+            }
+            let hidden: Vec<String> = vis.hidden_conversations.keys().cloned().collect();
+            for cid in hidden {
+                let recorded = vis
+                    .hidden_conversations
+                    .get(&cid)
+                    .and_then(|r| r.conversation_state);
+                if recorded == Some(BoundConversationState::Deleted)
+                    && self.conversation_state(&cid) != BoundConversationState::Deleted
+                {
+                    if let Some(rec) = vis.hidden_conversations.get_mut(&cid) {
+                        rec.conversation_state = None;
+                        dirty = true;
+                    }
+                }
+            }
+            (dirty, ())
+        });
     }
 
     fn history_visibility_path(&self) -> PathBuf {
@@ -659,10 +1193,11 @@ impl NativeManager {
         if !empty {
             return;
         }
-        let Some((_synced_at, schema_v2, list)) = self.read_live_conversations_cache() else {
+        let Some((seed_synced_at, schema_v2, list)) = self.read_live_conversations_cache() else {
             return;
         };
         let remote_len = list.len();
+        self.merge_snapshot_into_title_cache(&list, seed_synced_at);
         let mut titles = HashMap::with_capacity(remote_len);
         let mut live_ids = HashSet::with_capacity(remote_len);
         let mut archived_ids = HashSet::new();
@@ -697,7 +1232,10 @@ impl NativeManager {
                 *guard = archived_ids;
             }
             if let Ok(mut guard) = self.has_archived_snapshot.write() {
-                *guard = schema_v2 && remote_len < 100;
+                *guard = schema_v2 && remote_len < SNAPSHOT_TRUNCATION_LIMIT;
+            }
+            if let Ok(mut guard) = self.snapshot_meta.write() {
+                *guard = (Some(seed_synced_at), false);
             }
         }
     }
@@ -717,6 +1255,7 @@ impl NativeManager {
             .cloned()
             .filter(|t| !t.trim().is_empty());
         auth_title
+            .or_else(|| self.cached_title(cid))
             .or_else(|| {
                 bound_title
                     .map(str::trim)
@@ -1040,6 +1579,11 @@ impl NativeManager {
         if trimmed.is_empty() {
             return BoundConversationState::Unknown;
         }
+        // Existence truth: a hint-recorded `brain/<id>/` directory that vanished means AGY
+        // deleted the conversation, regardless of how old the cached snapshot is.
+        if self.transcript_missing(trimmed) {
+            return BoundConversationState::Deleted;
+        }
         let live_guard = self
             .live_authoritative_ids
             .read()
@@ -1061,11 +1605,20 @@ impl NativeManager {
             .has_archived_snapshot
             .read()
             .unwrap_or_else(|e| e.into_inner());
-        if has_arch {
-            BoundConversationState::Deleted
-        } else {
-            BoundConversationState::Unknown
+        if !has_arch {
+            return BoundConversationState::Unknown;
         }
+        // A conversation first seen locally AFTER a cached (non-live) snapshot was taken cannot
+        // be judged by that snapshot: absence is expected, not evidence of deletion.
+        let (synced_at, is_live) = *self.snapshot_meta.read().unwrap_or_else(|e| e.into_inner());
+        if !is_live {
+            if let (Some(sa), Some(first)) = (synced_at, self.first_local_seen_at(trimmed)) {
+                if first > sa {
+                    return BoundConversationState::Unknown;
+                }
+            }
+        }
+        BoundConversationState::Deleted
     }
 
     /// Returns `true` when an authoritative live AGY conversation list is loaded AND
@@ -1169,9 +1722,9 @@ impl NativeManager {
             return None;
         }
         let now = util::now_ms();
-        // Treat cache as authoritative for up to 24h (so offline restarts don't immediately revert
-        // to dumping decades-old hint/brain files).
-        if now.saturating_sub(synced_at) > 24 * 60 * 60 * 1000 {
+        // Keep cached baseline snapshot as a reference watermark for up to 7 days
+        // without blocking newer Plane B local events (`.hint.json` / `.events.jsonl`).
+        if now.saturating_sub(synced_at) > SNAPSHOT_REFERENCE_MAX_AGE_MS {
             return None;
         }
         let schema_v2 = val
@@ -2055,34 +2608,53 @@ impl NativeManager {
         })
     }
 
-    /// Dual-source discovery of top-level non-archived AGY conversations:
-    /// 1. Direct `ConversationService/ListConversations` (authoritative real-time allow-list,
-    ///    true titles, pinned state, run state) — also refreshes `live_conversations.json`.
-    /// 2. Cached `${PLUGIN_DATA}/native/live_conversations.json` written by lifecycle hooks.
-    /// 3. Strictly offline fallback (only recent `hint.json` whose transcript still exists,
-    ///    never blindly dumping archived `brain/*` directories).
+    /// Dual-plane event-sourced discovery of top-level non-archived AGY conversations:
+    /// 1. Plane A (`ConversationService/ListConversations`) — live authoritative titles,
+    ///    archive/delete flags, pin state, and run state (refreshes `live_conversations.json`).
+    /// 2. Baseline snapshot (`live_conversations.json` with `syncedAt` high-watermark) — preserves
+    ///    known titles and archived flags while NEVER blocking newer local conversations.
+    /// 3. Plane B (local `*.hint.json` + `*.events.jsonl`) — causally augments conversations
+    ///    created or active after `syncedAt`, derives live running/idle state from hooks,
+    ///    filters child subagents (memory + disk `.state.json` + transcript), and decays stale
+    ///    snapshot `RUN_STATE_RUNNING` flags.
     pub async fn discover_agy_conversations(
         self: &Arc<Self>,
         boards: &[BoardListEntry],
     ) -> Vec<AgyConversationSummary> {
-        let direct_remote = conversation_service::list_top_level_conversations_async(100).await;
+        let direct_remote = conversation_service::list_top_level_conversations_async_result(100).await;
         let boards_owned = boards.to_vec();
         let this = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
-            let (source_tag, authoritative, includes_archived) = match direct_remote {
-                Some(list) => {
-                    this.write_live_conversations_cache(&list);
-                    ("conversation_service", Some(list), true)
-                }
-                None => match this.read_live_conversations_cache() {
-                    Some((_synced_at, schema_v2, list)) => ("live_cache", Some(list), schema_v2),
-                    None => ("hint", None, false),
-                },
-            };
+            let now_ms = util::now_ms();
+            let (source_tag, snapshot_list, includes_archived, snapshot_synced_at, fetch_err) =
+                match direct_remote {
+                    Ok(list) => {
+                        this.write_live_conversations_cache(&list);
+                        (
+                            "conversation_service",
+                            Some(list),
+                            true,
+                            Some(now_ms),
+                            None,
+                        )
+                    }
+                    Err(err) => match this.read_live_conversations_cache() {
+                        Some((synced_at, schema_v2, list)) => (
+                            "live_cache",
+                            Some(list),
+                            schema_v2,
+                            Some(synced_at),
+                            Some(err),
+                        ),
+                        None => ("hint", None, false, None, Some(err)),
+                    },
+                };
             this.merge_discovered_conversations(
-                authoritative,
+                snapshot_list,
                 source_tag,
                 includes_archived,
+                snapshot_synced_at,
+                fetch_err,
                 &boards_owned,
             )
         })
@@ -2095,13 +2667,19 @@ impl NativeManager {
         authoritative_list: Option<Vec<conversation_service::RemoteConversationMeta>>,
         source_tag: &str,
         includes_archived: bool,
+        snapshot_synced_at: Option<i64>,
+        fetch_error: Option<conversation_service::ConversationFetchError>,
         boards: &[BoardListEntry],
     ) -> Vec<AgyConversationSummary> {
         let mut by_id: HashMap<String, AgyConversationSummary> = HashMap::new();
         let mut child_ids: HashSet<String> = HashSet::new();
-        let is_authoritative = authoritative_list.is_some();
+        let is_live_api = source_tag == "conversation_service";
+        let now = util::now_ms();
+        let snapshot_age_ms = snapshot_synced_at.map(|ts| now.saturating_sub(ts).max(0));
+        let snapshot_is_stale = !is_live_api
+            && snapshot_age_ms.is_some_and(|age| age > STALE_RUNNING_DECAY_MS);
 
-        // Collect known child subagent conversation IDs from loaded states.
+        // Collect known child subagent conversation IDs from loaded states AND persisted `.state.json`.
         {
             let guard = self.convs.read().unwrap_or_else(|e| e.into_inner());
             for st in guard.values() {
@@ -2112,10 +2690,33 @@ impl NativeManager {
                 }
             }
         }
+        if let Ok(entries) = fs::read_dir(self.native_dir()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".state.json"))
+                {
+                    continue;
+                }
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    if let Ok(st) = serde_json::from_str::<PersistedNativeState>(&raw) {
+                        for snap in st.snapshots.values() {
+                            if let Some(ref cid) = snap.child_conv_id {
+                                child_ids.insert(cid.to_ascii_lowercase());
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
-        // Populate authoritative allow-list when available (direct API or fresh live cache).
+        // Populate baseline snapshot (live API or cached `live_conversations.json`).
+        let mut archived_lookup: HashSet<String> = HashSet::new();
         if let Some(remote_list) = authoritative_list {
             let remote_len = remote_list.len();
+            self.merge_snapshot_into_title_cache(&remote_list, snapshot_synced_at.unwrap_or(now));
             let mut live_ids = HashSet::with_capacity(remote_len);
             let mut archived_ids = HashSet::new();
             let mut next_titles = HashMap::with_capacity(remote_len);
@@ -2129,19 +2730,28 @@ impl NativeManager {
                     next_titles.insert(rem.id.clone(), t.to_string());
                 }
                 if rem.archived {
-                    archived_ids.insert(rem.id);
+                    archived_ids.insert(rem.id.clone());
+                    archived_lookup.insert(rem.id);
                     continue;
                 }
                 live_ids.insert(rem.id.clone());
-                if let Some(ref rs) = rem.run_state {
-                    if !rs.trim().is_empty() {
-                        next_run_states.insert(rem.id.clone(), rs.trim().to_string());
-                    }
+                // Decay stale snapshot `RUN_STATE_RUNNING` so old snapshots don't pin dead chats on top.
+                let (effective_run_state, rs_source) = match rem.run_state.as_deref() {
+                    Some("RUN_STATE_RUNNING") if snapshot_is_stale => (None, None),
+                    Some(rs) if !rs.trim().is_empty() => (
+                        Some(rs.trim().to_string()),
+                        Some(if is_live_api { "live" } else { "snapshot" }.to_string()),
+                    ),
+                    _ => (None, None),
+                };
+                if let Some(ref rs) = effective_run_state {
+                    next_run_states.insert(rem.id.clone(), rs.clone());
                 }
                 let title = rem
                     .title
                     .clone()
                     .filter(|s| !s.trim().is_empty())
+                    .or_else(|| self.cached_title(&rem.id))
                     .unwrap_or_else(|| rem.id.chars().take(8).collect());
                 by_id.insert(
                     rem.id.clone(),
@@ -2149,13 +2759,16 @@ impl NativeManager {
                         conversation_id: rem.id,
                         title,
                         workspace_cwd: String::new(),
-                        run_state: rem.run_state,
+                        run_state: effective_run_state,
+                        run_state_source: rs_source,
                         updated_at: rem.updated_at,
                         pinned: rem.pinned,
                         native_subagent_count: 0,
                         active_native_count: 0,
                         bound_board_id: None,
                         bound_board_title: None,
+                        augmented: false,
+                        older: false,
                         source: source_tag.to_string(),
                     },
                 );
@@ -2171,22 +2784,39 @@ impl NativeManager {
             }
             if let Ok(mut guard) = self.has_archived_snapshot.write() {
                 // Only mark the snapshot complete for `Deleted` inference when not truncated at page limit.
-                *guard = includes_archived && remote_len < 100;
+                *guard = includes_archived && remote_len < SNAPSHOT_TRUNCATION_LIMIT;
             }
             if let Ok(mut guard) = self.live_run_states.write() {
                 *guard = next_run_states;
             }
-            if source_tag == "conversation_service" {
-                let mut keep_hints = live_ids;
-                keep_hints.extend(archived_ids);
-                self.maybe_prune_stale_hints(&keep_hints, boards);
+            if let Ok(mut guard) = self.snapshot_meta.write() {
+                *guard = (snapshot_synced_at, is_live_api);
             }
-            if includes_archived && remote_len < 100 {
-                let now_ms = util::now_ms();
+            if is_live_api {
+                let mut keep_hints = live_ids.clone();
+                keep_hints.extend(archived_ids.iter().cloned());
+                self.maybe_prune_stale_hints(&keep_hints, boards);
+                // Auto-prune manual offline hides once a live scan confirms archive/deletion.
+                let live_snapshot_complete = remote_len < SNAPSHOT_TRUNCATION_LIMIT;
+                self.with_history_visibility_mut(|vis| {
+                    let before = vis.hidden_bind_conversations.len();
+                    vis.hidden_bind_conversations.retain(|id| {
+                        if archived_ids.contains(id) {
+                            return false;
+                        }
+                        if live_snapshot_complete && !live_ids.contains(id) {
+                            return false;
+                        }
+                        true
+                    });
+                    (vis.hidden_bind_conversations.len() != before, ())
+                });
+            }
+            if includes_archived && remote_len < SNAPSHOT_TRUNCATION_LIMIT {
                 let prev_gc = self.last_sidecar_gc_ms.load(Ordering::Relaxed);
-                if prev_gc == 0 || now_ms.saturating_sub(prev_gc) >= HIDDEN_DELETED_GC_INTERVAL_MS {
-                    self.last_sidecar_gc_ms.store(now_ms, Ordering::Relaxed);
-                    let _ = self.gc_hidden_deleted_sidecars_at(now_ms, boards);
+                if prev_gc == 0 || now.saturating_sub(prev_gc) >= HIDDEN_DELETED_GC_INTERVAL_MS {
+                    self.last_sidecar_gc_ms.store(now, Ordering::Relaxed);
+                    let _ = self.gc_hidden_deleted_sidecars_at(now, boards);
                 }
             }
         } else {
@@ -2202,13 +2832,33 @@ impl NativeManager {
             if let Ok(mut guard) = self.live_run_states.write() {
                 guard.clear();
             }
+            if let Ok(mut guard) = self.snapshot_meta.write() {
+                *guard = (None, false);
+            }
         }
+        self.reconcile_deleted_since();
 
-        // Read native/*.hint.json:
-        // - In authoritative mode: ONLY enrich `workspace_cwd` for IDs already in `by_id`
-        //   (and collect child subagent IDs). Never resurrect archived/deleted conversations!
-        // - In offline fallback mode: only include hints updated in the last 24h whose brain
-        //   transcript still exists (or that are currently bound to a board).
+        // Persisted LS archive truth (title cache): archived rows stay hidden until genuinely
+        // resumed after the snapshot that reported them.
+        let cache_archived: HashMap<String, i64> = self.with_title_cache(|map| {
+            (
+                false,
+                map.iter()
+                    .filter(|(_, e)| e.archived)
+                    .map(|(id, e)| (id.clone(), e.seen_synced_at))
+                    .collect(),
+            )
+        });
+        let owner_conv = self
+            .owner_conversation_id
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+
+        // Plane B scan: read native/*.hint.json + *.events.jsonl tail liveness.
+        // - Live API mode: ONLY enrich workspace_cwd (and never resurrect archived/deleted rows).
+        // - Snapshot-stale / local-only mode: causally augment any conversation created or active
+        //   after `snapshot_synced_at`, and refresh running/idle state from local hook events.
         let bound_ids: HashSet<&str> = boards
             .iter()
             .filter_map(|b| b.bound_conversation_id.as_deref())
@@ -2218,7 +2868,8 @@ impl NativeManager {
             .filter_map(|b| b.bound_conversation_id.as_deref().map(|cid| (cid, b)))
             .collect();
         const FALLBACK_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
-        let now = util::now_ms();
+        let mut added_from_hints = 0usize;
+        let watermark = snapshot_synced_at.unwrap_or(0);
 
         if let Ok(entries) = fs::read_dir(self.native_dir()) {
             for entry in entries.flatten() {
@@ -2252,28 +2903,67 @@ impl NativeManager {
                 }
                 let hint_ws = hint.workspace_cwd.unwrap_or_default();
                 let hint_ts = hint.updated_at.unwrap_or(0);
+                let events_path = self
+                    .native_dir()
+                    .join(format!("{}.events.jsonl", util::sanitize_id(&cid)));
+                let (local_run_state, local_event_ts) =
+                    derive_local_event_liveness(&events_path, now);
+                let local_ts = hint_ts.max(local_event_ts);
 
-                if is_authoritative {
-                    if let Some(existing) = by_id.get_mut(&cid) {
-                        if existing.workspace_cwd.is_empty() && !hint_ws.is_empty() {
-                            existing.workspace_cwd = hint_ws;
+                if let Some(existing) = by_id.get_mut(&cid) {
+                    if existing.workspace_cwd.is_empty() && !hint_ws.is_empty() {
+                        existing.workspace_cwd = hint_ws;
+                    }
+                    if !is_live_api {
+                        if local_ts > existing.updated_at {
+                            existing.updated_at = local_ts;
+                        }
+                        if local_event_ts >= watermark || existing.run_state.is_none() {
+                            if let Some(rs) = local_run_state {
+                                existing.run_state = Some(rs);
+                                existing.run_state_source = Some("local".to_string());
+                            }
                         }
                     }
                     continue;
                 }
 
-                // Offline fallback mode.
+                // Live LS answered authoritatively right now — do not resurrect archived/deleted rows.
+                if is_live_api {
+                    continue;
+                }
+
+                // Keep snapshot-archived rows hidden unless genuinely resumed after the snapshot.
+                if archived_lookup.contains(&cid) && local_event_ts <= watermark {
+                    continue;
+                }
+                if cache_archived
+                    .get(&cid)
+                    .is_some_and(|seen| local_event_ts <= *seen)
+                {
+                    continue;
+                }
+
                 let is_bound = bound_ids.contains(cid.as_str());
+                let is_newer_than_snapshot = snapshot_synced_at.is_some() && local_ts > watermark;
+                if snapshot_synced_at.is_some() && !is_bound && !is_newer_than_snapshot {
+                    continue;
+                }
+
                 let transcript_fallback = hint
                     .transcript_path
                     .as_deref()
                     .map(|tp| prefer_compact_transcript_path(Path::new(tp)))
                     .filter(|p| p.is_file())
                     .or_else(|| find_brain_transcript(&cid));
-                if transcript_fallback.is_none() && !is_bound {
+                if snapshot_synced_at.is_none() && transcript_fallback.is_none() && !is_bound {
                     continue;
                 }
-                if !is_bound && hint_ts > 0 && now.saturating_sub(hint_ts) > FALLBACK_MAX_AGE_MS {
+                if snapshot_synced_at.is_none()
+                    && !is_bound
+                    && local_ts > 0
+                    && now.saturating_sub(local_ts) > FALLBACK_MAX_AGE_MS
+                {
                     continue;
                 }
                 let (prefix_title, is_child_tp) = transcript_fallback
@@ -2284,13 +2974,31 @@ impl NativeManager {
                     child_ids.insert(cid.to_ascii_lowercase());
                     continue;
                 }
+                if child_ids.contains(&cid.to_ascii_lowercase()) {
+                    continue;
+                }
+
                 let hint_title = hint
                     .title
-                    .filter(|s| !s.trim().is_empty() && !transcript::is_low_signal_title(s))
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !transcript::is_low_signal_title(s))
+                    .map(ToString::to_string)
                     .or_else(|| {
                         hint.fallback_title
-                            .filter(|s| !s.trim().is_empty() && !transcript::is_low_signal_title(s))
+                            .as_deref()
+                            .and_then(transcript::clean_fallback_title)
                     });
+
+                // Skip unnamed unreadable hints (commonly child subagents whose PreInvocation never fired).
+                if !is_bound
+                    && hint_title.is_none()
+                    && prefix_title.is_none()
+                    && transcript_fallback.is_none()
+                {
+                    continue;
+                }
+
                 let bound_board_title_override = board_by_conv
                     .get(cid.as_str())
                     .and_then(|b| {
@@ -2310,12 +3018,22 @@ impl NativeManager {
                         }
                     });
 
-                let resolved_title = if is_bound {
+                let resolved_live = self.resolve_conversation_title(&cid).map(|(t, _)| t);
+                let manual_board_title = board_by_conv
+                    .get(cid.as_str())
+                    .is_some_and(|b| b.title_source == crate::domain::BoardTitleSource::Manual);
+                let resolved_title = if manual_board_title {
                     bound_board_title_override
+                        .or(resolved_live)
+                        .or(hint_title)
+                        .or(prefix_title)
+                } else if is_bound {
+                    resolved_live
+                        .or(bound_board_title_override)
                         .or(hint_title)
                         .or(prefix_title)
                 } else {
-                    hint_title.or(prefix_title)
+                    resolved_live.or(hint_title).or(prefix_title)
                 }
                 .or_else(|| {
                     Path::new(&hint_ws)
@@ -2325,24 +3043,117 @@ impl NativeManager {
                 })
                 .unwrap_or_else(|| cid.chars().take(8).collect());
 
-                by_id.entry(cid.clone()).or_insert_with(|| AgyConversationSummary {
-                    conversation_id: cid.clone(),
-                    title: resolved_title,
-                    workspace_cwd: hint_ws,
-                    run_state: hint.run_state,
-                    updated_at: hint_ts,
-                    pinned: false,
-                    native_subagent_count: 0,
-                    active_native_count: 0,
-                    bound_board_id: None,
-                    bound_board_title: None,
-                    source: "hint".to_string(),
-                });
+                let (run_state, run_state_source) = match local_run_state.or(hint.run_state) {
+                    Some(rs) => (Some(rs), Some("local".to_string())),
+                    None => (None, None),
+                };
+
+                if !by_id.contains_key(&cid) {
+                    by_id.insert(
+                        cid.clone(),
+                        AgyConversationSummary {
+                            conversation_id: cid.clone(),
+                            title: resolved_title,
+                            workspace_cwd: hint_ws,
+                            run_state,
+                            run_state_source,
+                            updated_at: local_ts,
+                            pinned: false,
+                            native_subagent_count: 0,
+                            active_native_count: 0,
+                            bound_board_id: None,
+                            bound_board_title: None,
+                            augmented: snapshot_synced_at.is_some(),
+                            older: snapshot_synced_at.is_some()
+                                && local_ts > 0
+                                && now.saturating_sub(local_ts) > LOCAL_OLDER_MS,
+                            source: "hint".to_string(),
+                        },
+                    );
+                    added_from_hints += 1;
+                }
             }
         }
 
         // Remove any conversation identified as a child subagent.
         by_id.retain(|cid, _| !child_ids.contains(&cid.to_ascii_lowercase()));
+
+        // Annotate bound board metadata before applying manual offline hide filter.
+        for b in boards {
+            if let Some(ref cid) = b.bound_conversation_id {
+                if let Some(conv) = by_id.get_mut(cid) {
+                    conv.bound_board_id = Some(b.board_id.clone());
+                    conv.bound_board_title = Some(b.title.clone());
+                    if conv.workspace_cwd.is_empty() && !b.workspace_cwd.is_empty() {
+                        conv.workspace_cwd = b.workspace_cwd.clone();
+                    }
+                }
+            }
+        }
+
+        // Existence truth: drop unbound rows whose `brain/<id>/` directory vanished (deleted in AGY).
+        by_id.retain(|cid, conv| {
+            conv.bound_board_id.is_some()
+                || owner_conv.as_deref() == Some(cid.as_str())
+                || self.conversation_state(cid) != BoundConversationState::Deleted
+        });
+
+        // Union of manual offline hides and History-level conversation hides; bound rows and the
+        // owning (current) conversation always stay visible.
+        let hidden_set: HashSet<String> = self.with_history_visibility(|vis| {
+            let mut set = vis.hidden_bind_conversations.clone();
+            set.extend(vis.hidden_conversations.keys().cloned());
+            set
+        });
+        let mut hidden_count = 0usize;
+        if !hidden_set.is_empty() {
+            by_id.retain(|cid, conv| {
+                if hidden_set.contains(cid)
+                    && conv.bound_board_id.is_none()
+                    && owner_conv.as_deref() != Some(cid.as_str())
+                {
+                    hidden_count += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+
+        // Persist structured zero-secret sync status.
+        let mode = if is_live_api {
+            "live"
+        } else if snapshot_synced_at.is_some() && added_from_hints > 0 {
+            "snapshot_augmented"
+        } else if snapshot_synced_at.is_some() {
+            "snapshot_stale"
+        } else {
+            "local_only"
+        };
+        let freshness = if is_live_api {
+            "live"
+        } else {
+            match snapshot_age_ms {
+                None => "never",
+                Some(age) if age < SNAPSHOT_LIVE_FRESH_MS => "live",
+                Some(age) if age < SNAPSHOT_RECENT_MS => "recent",
+                Some(_) => "aged",
+            }
+        };
+        let status = AgySyncStatus {
+            mode: mode.to_string(),
+            source: source_tag.to_string(),
+            synced_at: snapshot_synced_at,
+            snapshot_age_ms,
+            added_from_hints,
+            hidden_count,
+            freshness: freshness.to_string(),
+            reason: fetch_error.as_ref().map(|e| e.code()),
+            detail: fetch_error.as_ref().map(|e| e.detail()),
+        };
+        if let Ok(mut guard) = self.last_sync_status.write() {
+            *guard = status;
+        }
 
         // Annotate native subagent counts from in-memory state.
         {
@@ -2358,19 +3169,6 @@ impl NativeManager {
                     conv.active_native_count = visible.iter().filter(|e| e.status.is_active()).count();
                     if conv.workspace_cwd.is_empty() && !st.workspace_cwd.is_empty() {
                         conv.workspace_cwd = st.workspace_cwd.clone();
-                    }
-                }
-            }
-        }
-
-        // Annotate bound board metadata (1:1 unique binding).
-        for b in boards {
-            if let Some(ref cid) = b.bound_conversation_id {
-                if let Some(conv) = by_id.get_mut(cid) {
-                    conv.bound_board_id = Some(b.board_id.clone());
-                    conv.bound_board_title = Some(b.title.clone());
-                    if conv.workspace_cwd.is_empty() && !b.workspace_cwd.is_empty() {
-                        conv.workspace_cwd = b.workspace_cwd.clone();
                     }
                 }
             }
@@ -2620,10 +3418,10 @@ impl NativeManager {
     ) -> JoinHandle<()> {
         let this = Arc::clone(self);
         tokio::spawn(async move {
-            let mut last_native_mtime: u128 = 0;
-            let mut last_live_cache_mtime: u128 = 0;
+            let mut last_sig: (u128, u128, usize, u128) = (0, 0, 0, 0);
             let mut last_conv_refresh: Option<Instant> = None;
             let mut last_emitted_convs: Vec<AgyConversationSummary> = Vec::new();
+            let mut last_emitted_sync: Option<AgySyncStatus> = None;
             let mut last_emitted_states: Vec<(String, BoundConversationState, bool)> = Vec::new();
             let mut fast_until: Option<Instant> = None;
             loop {
@@ -2647,12 +3445,10 @@ impl NativeManager {
                     continue;
                 }
 
-                let cur_mtime = dir_mtime_ns(&this.native_dir());
-                let cur_live_mtime = dir_mtime_ns(&this.live_cache_path());
-                let dir_changed = cur_mtime != last_native_mtime || cur_live_mtime != last_live_cache_mtime;
+                let cur_sig = native_dir_signature(&this.native_dir(), &this.live_cache_path());
+                let dir_changed = cur_sig != last_sig;
                 if dir_changed {
-                    last_native_mtime = cur_mtime;
-                    last_live_cache_mtime = cur_live_mtime;
+                    last_sig = cur_sig;
                     fast_until = Some(Instant::now() + Duration::from_secs(WATCHER_FAST_BOOST_SECS));
                 }
                 let periodic_refresh_due =
@@ -2743,17 +3539,8 @@ impl NativeManager {
 
                     let boards = build_boards(&board, &this);
                     let conversations = this.discover_agy_conversations(&boards).await;
-                    let mut titles_updated = false;
-                    for conv in &conversations {
-                        if conv.source == "hint" {
-                            continue;
-                        }
-                        if let Some(ref bid) = conv.bound_board_id {
-                            if board.update_bound_conversation_title(bid, &conv.title) {
-                                titles_updated = true;
-                            }
-                        }
-                    }
+                    let sync_status = this.last_sync_status();
+                    let titles_updated = this.backfill_board_titles(&board, &conversations);
                     let lifecycle_changed = reconcile_board_lifecycles(&board, &this);
 
                     let refreshed = build_boards(&board, &this);
@@ -2771,11 +3558,17 @@ impl NativeManager {
                             active_board_title: None,
                         });
                     }
-                    if conversations != last_emitted_convs {
+                    if conversations != last_emitted_convs
+                        || last_emitted_sync.as_ref() != Some(&sync_status)
+                    {
                         last_emitted_convs = conversations.clone();
-                        event_hub.publish(BoardEvent::AgyConversationsUpdated { conversations });
+                        last_emitted_sync = Some(sync_status.clone());
+                        event_hub.publish(BoardEvent::AgyConversationsUpdated {
+                            conversations,
+                            sync_status: Some(sync_status),
+                        });
                     }
-                    last_live_cache_mtime = dir_mtime_ns(&this.live_cache_path());
+                    last_sig = native_dir_signature(&this.native_dir(), &this.live_cache_path());
                 }
             }
         })
@@ -3734,6 +4527,7 @@ mod tests {
             }],
             bound_conversation_id: None,
             bound_conversation_title: None,
+            title_source: crate::domain::BoardTitleSource::Default,
             bound_conversation_stale: false,
             bound_conversation_state: BoundConversationState::Unknown,
             archived: false,
@@ -3787,7 +4581,7 @@ mod tests {
                 archived: true,
             },
         ];
-        let list = mgr.merge_discovered_conversations(Some(remote), "conversation_service", true, &[]);
+        let list = mgr.merge_discovered_conversations(Some(remote), "conversation_service", true, Some(util::now_ms()), None, &[]);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].conversation_id, "live-conv");
         assert_eq!(list[0].title, "Authoritative Title");
@@ -3891,7 +4685,7 @@ mod tests {
                 archived: false,
             },
         ];
-        let _ = nm.merge_discovered_conversations(Some(remote), "conversation_service", true, &bm.list_boards());
+        let _ = nm.merge_discovered_conversations(Some(remote), "conversation_service", true, Some(util::now_ms()), None, &bm.list_boards());
         // Within 30s grace window, freshly-bound boards are NOT treated as deleted.
         let future_now = util::now_ms() + DELETED_BOARD_GRACE_MS + 1_000;
         assert!(reconcile_board_lifecycles(&bm, &nm));
@@ -3938,7 +4732,7 @@ mod tests {
                 archived: true,
             },
         ];
-        let _ = nm.merge_discovered_conversations(Some(remote2), "conversation_service", true, &bm.list_boards());
+        let _ = nm.merge_discovered_conversations(Some(remote2), "conversation_service", true, Some(util::now_ms()), None, &bm.list_boards());
         assert!(reconcile_board_lifecycles_at(&bm, &nm, future_now + 1_000));
         assert!(!bm.get_snapshot(&b_arch.board_id).unwrap().archived);
         assert!(bm.get_snapshot(&b_arch_busy.board_id).unwrap().archived);
@@ -4279,6 +5073,149 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn dual_plane_projection_augments_hints_filters_children_decays_running_and_hides_offline() {
+        let dir = temp_dir("dual-plane");
+        let native_dir = dir.join("native");
+        fs::create_dir_all(&native_dir).unwrap();
+        let mgr = NativeManager::open(dir.clone());
+
+        let now = util::now_ms();
+        let snap_ts = now - 3 * 60 * 60 * 1000; // 3 hours ago
+
+        // Baseline snapshot: stale running row + archived row.
+        let snapshot = vec![
+            conversation_service::RemoteConversationMeta {
+                id: "stale-live".to_string(),
+                title: Some("pi-slice v0.4.0-rc1".to_string()),
+                parent_conversation_id: None,
+                run_state: Some("RUN_STATE_RUNNING".to_string()),
+                updated_at: snap_ts,
+                pinned: false,
+                archived: false,
+            },
+            conversation_service::RemoteConversationMeta {
+                id: "snap-arch".to_string(),
+                title: Some("old archived".to_string()),
+                parent_conversation_id: None,
+                run_state: Some("RUN_STATE_IDLE".to_string()),
+                updated_at: snap_ts - 60_000,
+                pinned: false,
+                archived: true,
+            },
+        ];
+
+        // Brand-new top-level conversation after `snap_ts`, with noisy prompt & active hook event.
+        let new_hint = json!({
+            "conversationId": "new-top",
+            "workspaceCwd": "/Users/hfluo/MCP",
+            "fallbackTitle": "对于 @[plugin:agent-pulse] 进行深度重构优化，下一版本为 v0.3.0 正式版。",
+            "updatedAt": now - 15_000
+        });
+        fs::write(native_dir.join("new-top.hint.json"), new_hint.to_string()).unwrap();
+        let ev_start = json!({
+            "ts": now - 10_000,
+            "event": "session_start",
+            "convId": "new-top"
+        });
+        fs::write(native_dir.join("new-top.events.jsonl"), format!("{ev_start}\n")).unwrap();
+
+        // Child subagent recorded in `new-top.state.json` AND empty unnamed hook hint.
+        let child_state = json!({
+            "conversationId": "new-top",
+            "snapshots": {
+                "agy-native:1": { "childConvId": "child-sub" }
+            }
+        });
+        fs::write(native_dir.join("new-top.state.json"), child_state.to_string()).unwrap();
+        fs::write(
+            native_dir.join("child-sub.hint.json"),
+            json!({ "conversationId": "child-sub", "fallbackTitle": "child task", "updatedAt": now - 5_000 }).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            native_dir.join("unnamed-sub.hint.json"),
+            json!({ "conversationId": "unnamed-sub", "updatedAt": now - 4_000 }).to_string(),
+        )
+        .unwrap();
+
+        let list = mgr.merge_discovered_conversations(
+            Some(snapshot.clone()),
+            "live_cache",
+            true,
+            Some(snap_ts),
+            Some(conversation_service::ConversationFetchError::EnvMissing),
+            &[],
+        );
+        assert_eq!(list.len(), 2, "expected new-top + stale-live, got {list:?}");
+        assert_eq!(list[0].conversation_id, "new-top");
+        assert!(list[0].augmented);
+        assert_eq!(list[0].source, "hint");
+        assert_eq!(list[0].run_state.as_deref(), Some("RUN_STATE_RUNNING"));
+        assert_eq!(list[0].run_state_source.as_deref(), Some("local"));
+        assert!(!list[0].title.contains("@[plugin:"));
+        assert!(list[0].title.contains("agent-pulse"));
+
+        let stale = list.iter().find(|c| c.conversation_id == "stale-live").unwrap();
+        assert_eq!(stale.run_state, None, "stale snapshot RUNNING must decay");
+
+        let sync = mgr.last_sync_status();
+        assert_eq!(sync.mode, "snapshot_augmented");
+        assert_eq!(sync.added_from_hints, 1);
+        assert_eq!(sync.reason.as_deref(), Some("env_missing"));
+
+        // Manual offline hide removes unbound stale row and updates hidden_count.
+        assert!(mgr.hide_bind_conversation("stale-live"));
+        let hidden_list = mgr.merge_discovered_conversations(
+            Some(snapshot.clone()),
+            "live_cache",
+            true,
+            Some(snap_ts),
+            Some(conversation_service::ConversationFetchError::EnvMissing),
+            &[],
+        );
+        assert_eq!(hidden_list.len(), 1);
+        assert_eq!(hidden_list[0].conversation_id, "new-top");
+        assert_eq!(mgr.last_sync_status().hidden_count, 1);
+
+        // Restoring brings it back.
+        assert_eq!(mgr.restore_bind_conversations(None), 1);
+        let restored_list = mgr.merge_discovered_conversations(
+            Some(snapshot),
+            "live_cache",
+            true,
+            Some(snap_ts),
+            Some(conversation_service::ConversationFetchError::EnvMissing),
+            &[],
+        );
+        assert_eq!(restored_list.len(), 2);
+        assert_eq!(mgr.last_sync_status().hidden_count, 0);
+
+        // Live snapshot archiving `stale-live` auto-prunes any manual hide entry.
+        assert!(mgr.hide_bind_conversation("stale-live"));
+        let live_now = vec![conversation_service::RemoteConversationMeta {
+            id: "stale-live".to_string(),
+            title: Some("pi-slice v0.4.0-rc1".to_string()),
+            parent_conversation_id: None,
+            run_state: Some("RUN_STATE_IDLE".to_string()),
+            updated_at: now,
+            pinned: false,
+            archived: true,
+        }];
+        let _ = mgr.merge_discovered_conversations(
+            Some(live_now),
+            "conversation_service",
+            true,
+            Some(now),
+            None,
+            &[],
+        );
+        assert_eq!(mgr.last_sync_status().mode, "live");
+        assert_eq!(mgr.last_sync_status().hidden_count, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn chrono_like_rfc3339_now() -> String {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -4300,5 +5237,322 @@ mod tests {
         let mo = if mp < 10 { mp + 3 } else { mp - 9 };
         let y = if mo <= 2 { y + 1 } else { y };
         format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
+    }
+
+    fn remote(id: &str, title: Option<&str>, archived: bool, updated_at: i64) -> conversation_service::RemoteConversationMeta {
+        conversation_service::RemoteConversationMeta {
+            id: id.to_string(),
+            title: title.map(ToString::to_string),
+            parent_conversation_id: None,
+            run_state: Some("RUN_STATE_IDLE".to_string()),
+            updated_at,
+            pinned: false,
+            archived,
+        }
+    }
+
+    fn write_hint(native_dir: &Path, id: &str, extra: Value) {
+        let mut obj = json!({ "conversationId": id, "workspaceCwd": "/Users/hfluo/MCP" });
+        for (k, v) in extra.as_object().unwrap() {
+            obj[k] = v.clone();
+        }
+        fs::write(native_dir.join(format!("{id}.hint.json")), obj.to_string()).unwrap();
+    }
+
+    fn write_events(native_dir: &Path, id: &str, events: &[(&str, i64)]) {
+        let mut out = String::new();
+        for (ev, ts) in events {
+            out.push_str(&json!({ "convId": id, "event": ev, "ts": ts }).to_string());
+            out.push('\n');
+        }
+        fs::write(native_dir.join(format!("{id}.events.jsonl")), out).unwrap();
+    }
+
+    fn merge_cached(
+        mgr: &NativeManager,
+        list: Vec<conversation_service::RemoteConversationMeta>,
+        synced_at: i64,
+    ) -> Vec<AgyConversationSummary> {
+        mgr.merge_discovered_conversations(
+            Some(list),
+            "live_cache",
+            true,
+            Some(synced_at),
+            Some(conversation_service::ConversationFetchError::EnvMissing),
+            &[],
+        )
+    }
+
+    fn merge_local_only(mgr: &NativeManager) -> Vec<AgyConversationSummary> {
+        mgr.merge_discovered_conversations(
+            None,
+            "hint",
+            false,
+            None,
+            Some(conversation_service::ConversationFetchError::EnvMissing),
+            &[],
+        )
+    }
+
+    #[test]
+    fn conversation_state_unknown_for_conv_created_after_cached_snapshot() {
+        let dir = temp_dir("state-after-snapshot");
+        let native_dir = dir.join("native");
+        fs::create_dir_all(&native_dir).unwrap();
+        let mgr = NativeManager::open(dir.clone());
+        let now = util::now_ms();
+        let snap_ts = now - 3 * 60 * 60 * 1000;
+
+        write_hint(&native_dir, "newer", json!({ "firstSeenAt": now - 60 * 60 * 1000, "updatedAt": now }));
+        write_hint(&native_dir, "older-absent", json!({ "firstSeenAt": snap_ts - 3_600_000, "updatedAt": snap_ts - 1000 }));
+        let _ = merge_cached(&mgr, vec![remote("known", Some("Known"), false, snap_ts)], snap_ts);
+
+        assert_eq!(mgr.conversation_state("known"), BoundConversationState::Live);
+        assert_eq!(
+            mgr.conversation_state("newer"),
+            BoundConversationState::Unknown,
+            "created after the cached snapshot: absence is not evidence of deletion"
+        );
+        assert_eq!(mgr.conversation_state("older-absent"), BoundConversationState::Deleted);
+        assert_eq!(mgr.conversation_state("ghost-no-hint"), BoundConversationState::Deleted);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleted_since_is_reconciled_for_conversations_that_are_not_deleted() {
+        let dir = temp_dir("reconcile-deleted");
+        let native_dir = dir.join("native");
+        fs::create_dir_all(&native_dir).unwrap();
+        let now = util::now_ms();
+        let snap_ts = now - 3 * 60 * 60 * 1000;
+        write_hint(&native_dir, "newer", json!({ "firstSeenAt": now - 60_000, "updatedAt": now }));
+        fs::write(
+            native_dir.join("history_visibility.json"),
+            json!({
+                "hiddenConversations": {
+                    "newer": {
+                        "hiddenAt": now - 1000, "title": "Agent Pulse", "cwd": "/Users/hfluo/MCP",
+                        "itemCount": 2, "latestUpdatedAt": now - 2000, "conversationState": "deleted"
+                    }
+                },
+                "hiddenNodes": {},
+                "deletedSince": { "newer": now - 5000 }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mgr = NativeManager::open(dir.clone());
+        let _ = merge_cached(&mgr, vec![remote("known", Some("Known"), false, snap_ts)], snap_ts);
+        mgr.with_history_visibility(|vis| {
+            assert!(vis.deleted_since.is_empty(), "false-positive deletedSince must be dropped");
+            assert_eq!(
+                vis.hidden_conversations.get("newer").unwrap().conversation_state,
+                None
+            );
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transcript_missing_marks_deleted_and_drops_row() {
+        let dir = temp_dir("transcript-missing");
+        let native_dir = dir.join("native");
+        let brain = dir.join("brain");
+        fs::create_dir_all(&native_dir).unwrap();
+        fs::create_dir_all(brain.join("other-conv")).unwrap();
+        let mgr = NativeManager::open(dir.clone());
+        let now = util::now_ms();
+        let tp = |id: &str| brain.join(id).join(".system_generated/logs/transcript_full.jsonl");
+        write_hint(&native_dir, "gone-conv", json!({ "transcriptPath": tp("gone-conv").to_string_lossy(), "updatedAt": now }));
+        write_hint(&native_dir, "other-conv", json!({ "transcriptPath": tp("other-conv").to_string_lossy(), "updatedAt": now }));
+
+        assert_eq!(mgr.conversation_state("gone-conv"), BoundConversationState::Deleted);
+        assert_ne!(mgr.conversation_state("other-conv"), BoundConversationState::Deleted);
+
+        let list = merge_cached(
+            &mgr,
+            vec![
+                remote("gone-conv", Some("Gone"), false, now),
+                remote("other-conv", Some("Other"), false, now),
+            ],
+            now - 1000,
+        );
+        let ids: Vec<&str> = list.iter().map(|c| c.conversation_id.as_str()).collect();
+        assert_eq!(ids, vec!["other-conv"], "deleted unbound conversation must be dropped");
+
+        // Unreadable / empty / missing brain roots never imply deletion.
+        let empty_brain = dir.join("empty").join("brain");
+        fs::create_dir_all(&empty_brain).unwrap();
+        write_hint(
+            &native_dir,
+            "in-empty",
+            json!({ "transcriptPath": empty_brain.join("in-empty/x.jsonl").to_string_lossy() }),
+        );
+        write_hint(
+            &native_dir,
+            "in-missing",
+            json!({ "transcriptPath": dir.join("nowhere").join("brain").join("in-missing/x.jsonl").to_string_lossy() }),
+        );
+        assert!(!mgr.transcript_missing("in-empty"));
+        assert!(!mgr.transcript_missing("in-missing"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn title_cache_survives_snapshot_without_title() {
+        let dir = temp_dir("title-cache");
+        fs::create_dir_all(dir.join("native")).unwrap();
+        let mgr = NativeManager::open(dir.clone());
+        let now = util::now_ms();
+        let s1 = now - 3 * 60 * 60 * 1000;
+        let s2 = now - 2 * 60 * 60 * 1000;
+        let first = merge_cached(&mgr, vec![remote("t1", Some("Real Title"), false, s1)], s1);
+        assert_eq!(first[0].title, "Real Title");
+        let second = merge_cached(&mgr, vec![remote("t1", None, false, s2)], s2);
+        assert_eq!(second[0].title, "Real Title", "title cache must survive a title-less snapshot");
+        let (t, q) = mgr.resolve_conversation_title("t1").unwrap();
+        assert_eq!(t, "Real Title");
+        assert_eq!(q, TitleQuality::Live);
+        assert!(mgr.title_cache_len() >= 1);
+        // Persisted across managers.
+        let mgr2 = NativeManager::open(dir.clone());
+        assert_eq!(mgr2.resolve_conversation_title("t1").unwrap().0, "Real Title");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn archived_in_cache_stays_hidden_until_newer_local_activity() {
+        let dir = temp_dir("cache-archived");
+        let native_dir = dir.join("native");
+        fs::create_dir_all(&native_dir).unwrap();
+        let mgr = NativeManager::open(dir.clone());
+        let now = util::now_ms();
+        let s1 = now - 2 * 60 * 60 * 1000;
+        let transcript = dir.join("arch-transcript.jsonl");
+        fs::write(&transcript, "{}\n").unwrap();
+        let _ = merge_cached(
+            &mgr,
+            vec![
+                remote("arch", Some("Archived chat"), true, s1 - 1000),
+                remote("keep", Some("Keep"), false, s1),
+            ],
+            s1,
+        );
+        write_hint(
+            &native_dir,
+            "arch",
+            json!({
+                "transcriptPath": transcript.to_string_lossy(),
+                "fallbackTitle": "arch task",
+                "updatedAt": s1 - 60_000,
+                "firstSeenAt": s1 - 3_600_000
+            }),
+        );
+        write_events(&native_dir, "arch", &[("session_start", s1 - 60_000)]);
+        let hidden = merge_local_only(&mgr);
+        assert!(
+            hidden.iter().all(|c| c.conversation_id != "arch"),
+            "archived-in-cache row must stay hidden: {hidden:?}"
+        );
+
+        write_hint(
+            &native_dir,
+            "arch",
+            json!({
+                "transcriptPath": transcript.to_string_lossy(),
+                "fallbackTitle": "arch task",
+                "updatedAt": now - 1000,
+                "firstSeenAt": s1 - 3_600_000
+            }),
+        );
+        write_events(&native_dir, "arch", &[("session_start", s1 - 60_000), ("post_invocation", now - 1000)]);
+        let resumed = merge_local_only(&mgr);
+        assert!(
+            resumed.iter().any(|c| c.conversation_id == "arch"),
+            "resumed-after-snapshot row must reappear: {resumed:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn absent_from_snapshot_and_seen_before_synced_at_is_hidden() {
+        let dir = temp_dir("absent-before-sync");
+        let native_dir = dir.join("native");
+        fs::create_dir_all(&native_dir).unwrap();
+        let mgr = NativeManager::open(dir.clone());
+        let now = util::now_ms();
+        let snap_ts = now - 3 * 60 * 60 * 1000;
+        let transcript = dir.join("t.jsonl");
+        fs::write(&transcript, "{}\n").unwrap();
+        let tp = transcript.to_string_lossy().to_string();
+        write_hint(&native_dir, "old-absent", json!({
+            "transcriptPath": tp, "fallbackTitle": "old absent task",
+            "firstSeenAt": snap_ts - 3_600_000, "updatedAt": snap_ts - 1000
+        }));
+        write_events(&native_dir, "old-absent", &[("post_invocation", snap_ts - 1000)]);
+        write_hint(&native_dir, "brand-new", json!({
+            "transcriptPath": tp, "fallbackTitle": "brand new task",
+            "firstSeenAt": snap_ts + 1000, "updatedAt": now - 5000
+        }));
+        write_events(&native_dir, "brand-new", &[("session_start", snap_ts + 1000), ("post_invocation", now - 5000)]);
+        let list = merge_cached(&mgr, vec![remote("known", Some("Known"), false, snap_ts)], snap_ts);
+        let ids: HashSet<&str> = list.iter().map(|c| c.conversation_id.as_str()).collect();
+        assert!(ids.contains("known"));
+        assert!(ids.contains("brand-new"));
+        assert!(!ids.contains("old-absent"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_event_is_idle_immediately() {
+        let dir = temp_dir("stop-idle");
+        let now = util::now_ms();
+        let path = dir.join("c.events.jsonl");
+        fs::write(
+            &path,
+            format!(
+                "{}\n{}\n",
+                json!({ "event": "session_start", "ts": now - 5000 }),
+                json!({ "event": "stop", "ts": now - 1000 })
+            ),
+        )
+        .unwrap();
+        let (state, ts) = derive_local_event_liveness(&path, now);
+        assert_eq!(state.as_deref(), Some("RUN_STATE_IDLE"));
+        assert_eq!(ts, now - 1000);
+        fs::write(&path, format!("{}\n", json!({ "event": "post_invocation", "ts": now - 1000 }))).unwrap();
+        assert_eq!(derive_local_event_liveness(&path, now).0.as_deref(), Some("RUN_STATE_RUNNING"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_hidden_conversations_excluded_from_bind_list() {
+        let dir = temp_dir("history-hidden-union");
+        fs::create_dir_all(dir.join("native")).unwrap();
+        let mgr = NativeManager::open(dir.clone());
+        let now = util::now_ms();
+        let snap_ts = now - 1000;
+        let snapshot = || {
+            vec![
+                remote("a", Some("A"), false, now),
+                remote("b", Some("B"), false, now - 1),
+                remote("c", Some("C"), false, now - 2),
+                remote("d", Some("D"), false, now - 3),
+            ]
+        };
+        assert_eq!(mgr.clear_native_history(&["a".to_string()], None, None, &[]), 1);
+        assert!(mgr.hide_bind_conversation("b"));
+        assert!(mgr.hide_bind_conversation("c"));
+        mgr.set_owner_conversation("c");
+        let list = merge_cached(&mgr, snapshot(), snap_ts);
+        let ids: Vec<&str> = list.iter().map(|c| c.conversation_id.as_str()).collect();
+        assert_eq!(ids, vec!["c", "d"], "owner stays visible, hidden union is excluded");
+        assert_eq!(mgr.last_sync_status().hidden_count, 2);
+
+        assert_eq!(mgr.restore_bind_conversations(None), 3);
+        let all = merge_cached(&mgr, snapshot(), snap_ts);
+        assert_eq!(all.len(), 4);
+        assert_eq!(mgr.last_sync_status().hidden_count, 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

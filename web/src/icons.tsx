@@ -106,7 +106,7 @@ export function StatusLed({
   return (
     <span
       class={`pi-led pi-led-${size} is-${tone}${className ? ` ${className}` : ""}`}
-      title={label}
+      data-tip={label}
       aria-label={label}
     />
   );
@@ -139,7 +139,7 @@ export function IssuesSplitLed({
   return (
     <span
       class={`pi-led pi-led-${size} ${toneCls}${className ? ` ${className}` : ""}`}
-      title={label}
+      data-tip={label}
       aria-label={label}
     />
   );

@@ -12,7 +12,6 @@ import {
 } from "../icons";
 import {
   beamPulses,
-  boardMeta,
   clockNow,
   compareNodesCanonical,
   getAllNodes,
@@ -20,11 +19,8 @@ import {
   hoveredNodeId,
   isActiveStatus,
   isNativeNode,
-  isNativeStackExpanded,
   justArrivedIds,
-  partitionNativeStackNodes,
   peerEdges,
-  setNativeStackExpanded,
 } from "../store/board";
 import type { AgentNodeSummary, BeamPulse, NodeStatus, PeerEdge } from "../types";
 import { CardStackDeck } from "./CardStackDeck";
@@ -398,9 +394,10 @@ function formatRelativeTime(ts: number, now: number): string {
 function splitSubtreeSlots(
   candidates: AgentNodeSummary[],
   expanded: boolean,
-  nativeExpanded: boolean,
-  hasBoardPi: boolean,
-  nowMs: number,
+  _nativeExpanded: boolean,
+  _hasBoardPi: boolean,
+  _nowMs: number,
+  maxSlots: number = MAX_COLLAPSED_SLOTS,
 ): {
   visible: AgentNodeSummary[];
   stacked: AgentNodeSummary[];
@@ -408,40 +405,24 @@ function splitSubtreeSlots(
   stackableNativeCount: number;
   overflow: boolean;
 } {
+  // Topology is decoupled from big-card native stacking: each hub strictly uses its own >4 deck.
   const sorted = [...candidates].sort(compareNodesCanonical);
-  const {
-    piNodes,
-    activeOrRecentNative,
-    stackableNative,
-    stackedNative,
-  } = partitionNativeStackNodes(sorted, {
-    hasBoardPi,
-    nowMs,
-    manuallyExpanded: nativeExpanded,
-  });
-
-  // Never trigger a secondary +N stack-in-stack once the user manually expanded Native.
-  const base =
-    stackedNative.length > 0
-      ? [...piNodes, ...activeOrRecentNative]
-      : sorted;
-  const allowOverflow = !(nativeExpanded && stackableNative.length > 0);
-  const overflow = allowOverflow && base.length > MAX_COLLAPSED_SLOTS;
+  const overflow = sorted.length > maxSlots;
   if (expanded || !overflow) {
     return {
-      visible: base,
+      visible: sorted,
       stacked: [],
-      nativeStacked: stackedNative,
-      stackableNativeCount: stackableNative.length,
+      nativeStacked: [],
+      stackableNativeCount: 0,
       overflow,
     };
   }
 
   return {
-    visible: base.slice(0, MAX_COLLAPSED_SLOTS - 1),
-    stacked: base.slice(MAX_COLLAPSED_SLOTS - 1),
-    nativeStacked: stackedNative,
-    stackableNativeCount: stackableNative.length,
+    visible: sorted.slice(0, maxSlots - 1),
+    stacked: sorted.slice(maxSlots - 1),
+    nativeStacked: [],
+    stackableNativeCount: 0,
     overflow: true,
   };
 }
@@ -477,6 +458,7 @@ function layoutSubtreeTree(
   deckByNodeId: Map<string, DeckSlot>,
   outCards: PositionedCard[],
   outDecks: DeckSlot[],
+  maxSlots: number = MAX_COLLAPSED_SLOTS,
 ): { hub: HubAnchor; bottomY: number; overflow: boolean; stackableNativeCount: number } {
   const TREE_HUB_X = 12;
   const TREE_HUB_SIZE = 34;
@@ -490,6 +472,7 @@ function layoutSubtreeTree(
     nativeExpanded,
     hasBoardPi,
     nowMs,
+    maxSlots,
   );
 
   const hub: HubAnchor = {
@@ -600,6 +583,7 @@ function layoutSubtreeLR(
   deckByNodeId: Map<string, DeckSlot>,
   outCards: PositionedCard[],
   outDecks: DeckSlot[],
+  maxSlots: number = MAX_COLLAPSED_SLOTS,
 ): { hub: HubAnchor; bottomY: number; overflow: boolean; stackableNativeCount: number } {
   const { visible, stacked, nativeStacked, stackableNativeCount, overflow } = splitSubtreeSlots(
     candidates,
@@ -607,6 +591,7 @@ function layoutSubtreeLR(
     nativeExpanded,
     hasBoardPi,
     nowMs,
+    maxSlots,
   );
   const topSlotMidYs: number[] = [];
   let y = startY;
@@ -734,6 +719,7 @@ function computeGraphLayout(
   nowMs: number,
   domain: "all" | "agy" | "direct",
   compact: boolean,
+  maxSlots: number = MAX_COLLAPSED_SLOTS,
 ): GraphLayout {
   const width = Math.max(260, Math.round(canvasWidth));
   const rightMargin = hasPeerEdges ? 18 : 4;
@@ -816,6 +802,7 @@ function computeGraphLayout(
           deckByNodeId,
           cards,
           decks,
+          compact ? MAX_COLLAPSED_SLOTS : maxSlots,
         )
       : layoutSubtreeLR(
           "agy",
@@ -833,6 +820,7 @@ function computeGraphLayout(
           deckByNodeId,
           cards,
           decks,
+          compact ? MAX_COLLAPSED_SLOTS : maxSlots,
         );
     agyHub = res.hub;
     cursorY = res.bottomY;
@@ -858,6 +846,7 @@ function computeGraphLayout(
           deckByNodeId,
           cards,
           decks,
+          compact ? MAX_COLLAPSED_SLOTS : maxSlots,
         )
       : layoutSubtreeLR(
           "direct",
@@ -875,6 +864,7 @@ function computeGraphLayout(
           deckByNodeId,
           cards,
           decks,
+          compact ? MAX_COLLAPSED_SLOTS : maxSlots,
         );
     directHub = res.hub;
     cursorY = res.bottomY;
@@ -1033,13 +1023,9 @@ export function RelationshipGraph({
   const agyReceivingBeam =
     domain !== "direct" &&
     pulses.some((p) => p.kind === "beam_agy" || p.toTarget === "agy");
-  const curBoardId = boardMeta.value?.boardId ?? "";
   const allBoardNodes = getAllNodes();
   const hasBoardPi = allBoardNodes.some((n) => !isNativeNode(n));
-  const selectedIsNative = Boolean(
-    compact && selectedNodeId && isNativeNode(nodeMap.get(selectedNodeId)),
-  );
-  const nativeExpanded = selectedIsNative || isNativeStackExpanded(curBoardId);
+  const nativeExpanded = false;
   const hasVisiblePeer = edges.some((e) => e.kind !== "beam_agy");
   const layout = computeGraphLayout(
     canvasWidth,
@@ -1052,6 +1038,7 @@ export function RelationshipGraph({
     effectiveNow,
     domain,
     compact,
+    MAX_COLLAPSED_SLOTS,
   );
 
   // Keep selected node scrolled into view inside the compact master-detail rail
@@ -1800,18 +1787,8 @@ export function RelationshipGraph({
                 width: `${deck.width}px`,
                 height: `${deck.height}px`,
               }}
-              ariaLabel={
-                deck.isNativeDeck
-                  ? `Expand ${deck.nodes.length} idle native subagents`
-                  : `Expand ${deck.nodes.length} stacked agents`
-              }
-              onClick={() => {
-                if (deck.isNativeDeck) {
-                  setNativeStackExpanded(curBoardId, true);
-                } else {
-                  setDeckExpanded(true);
-                }
-              }}
+              ariaLabel={`Expand ${deck.nodes.length} stacked agents`}
+              onClick={() => setDeckExpanded(true)}
               onMouseEnter={() => {
                 if (hoverFrozenNow === null) setHoverFrozenNow(now);
               }}
@@ -1821,32 +1798,17 @@ export function RelationshipGraph({
         })}
       </div>
 
-      {(deckExpanded && layout.hasOverflow) || (compact && nativeExpanded && layout.mixedNativeCount > 0 && !selectedIsNative) ? (
+      {deckExpanded && layout.hasOverflow ? (
         <div class="rel-deck-collapse-row">
-          {compact && nativeExpanded && layout.mixedNativeCount > 0 && !selectedIsNative ? (
-            <button
-              type="button"
-              class="rel-deck-collapse-stack-btn"
-              aria-label="Stack native subagents"
-              title="Fold native subagents into stack"
-              onClick={() => setNativeStackExpanded(curBoardId, false)}
-            >
-              <AntigravityHubIcon size={11} />
-              <span>Stack {layout.mixedNativeCount} native</span>
-              <ChevronIcon size={11} direction="up" />
-            </button>
-          ) : null}
-          {deckExpanded && layout.hasOverflow ? (
-            <button
-              type="button"
-              class="rel-deck-collapse-icon-btn"
-              aria-label="Collapse stacked agents"
-              title="Collapse stack"
-              onClick={() => setDeckExpanded(false)}
-            >
-              <ChevronIcon size={14} direction="up" />
-            </button>
-          ) : null}
+          <button
+            type="button"
+            class="rel-deck-collapse-icon-btn"
+            aria-label="Collapse stacked agents"
+            data-tip="Collapse stack"
+            onClick={() => setDeckExpanded(false)}
+          >
+            <ChevronIcon size={14} direction="up" />
+          </button>
         </div>
       ) : null}
       </SmoothCollapse>

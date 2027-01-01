@@ -8,9 +8,11 @@ import { callUiBootstrap, callUiEvents } from "../bridge";
 import type {
   AgentNodeSummary,
   AgyConversationSummary,
+  AgySyncStatus,
   AuthLoginState,
   BeamPulse,
   BoardArchiveReason,
+  BoardTitleSource,
   BoardEvent,
   BoardListEntry,
   BoardNodePreview,
@@ -25,6 +27,7 @@ import type {
   ThinkingEffort,
   UiBootstrapResponse,
 } from "../types";
+import { rememberNode } from "./navMemory";
 import {
   applyItemDelta,
   applyItemUpsert,
@@ -44,6 +47,7 @@ export interface BoardMeta {
   boundConversationTitle: string | null;
   boundConversationStale: boolean;
   boundConversationState: BoundConversationState;
+  titleSource?: BoardTitleSource;
   archived: boolean;
   archivedAt: number | null;
   archiveReason: BoardArchiveReason | null;
@@ -80,6 +84,8 @@ const DEFAULT_WAIT_MS = 25_000;
 export const boardMeta = signal<BoardMeta | null>(null);
 export const boardsList = signal<BoardListEntry[]>([]);
 export const agyConversations = signal<AgyConversationSummary[]>([]);
+export const agySyncStatus = signal<AgySyncStatus | null>(null);
+export const pendingComposerCommand = signal<string | null>(null);
 export const nodeOrder = signal<string[]>([]);
 export const peerEdges = signal<PeerEdge[]>([]);
 export const beamPulses = signal<BeamPulse[]>([]);
@@ -103,7 +109,6 @@ export const historyOpen = signal<boolean>(false);
 export const hiddenNativeCount = signal<number>(0);
 export const graphCollapsed = signal<boolean>(false);
 export const NATIVE_AUTO_STACK_IDLE_MS = 60_000;
-export const nativeStackExpanded = signal<Record<string, boolean>>({});
 export const nativeStackHoveredBoardId = signal<string | null>(null);
 export const isGlobalSurface = signal<boolean>(false);
 
@@ -153,11 +158,20 @@ export function partitionNativeStackNodes<T extends NativeStackPartitionItem>(
     }
   }
 
-  const shouldStackGroup =
-    eligibleNative.length >= 2 ||
-    (eligibleNative.length >= 1 && opts.hasBoardPi);
-  const stackableNative = shouldStackGroup ? eligibleNative : [];
-  if (!shouldStackGroup) {
+  const nativeCount = activeOrRecentNative.length + eligibleNative.length;
+  let stackableNative: T[] = [];
+  if (opts.hasBoardPi) {
+    // Mixed board: fold idle native subagents into a separate deck so active/Pi nodes lead cleanly.
+    stackableNative = eligibleNative;
+  } else if (nativeCount > 4) {
+    // Native-only board: never collapse all; keep top 3 visible and fold excess (> 4 rule).
+    const keepFromEligible = Math.max(0, 3 - activeOrRecentNative.length);
+    for (const n of eligibleNative.slice(0, keepFromEligible)) {
+      activeOrRecentNative.push(n);
+    }
+    stackableNative = eligibleNative.slice(keepFromEligible);
+  } else {
+    // Native-only board with <= 4 nodes: show all without stacking.
     for (const n of eligibleNative) {
       activeOrRecentNative.push(n);
     }
@@ -167,24 +181,22 @@ export function partitionNativeStackNodes<T extends NativeStackPartitionItem>(
   return { piNodes, activeOrRecentNative, stackableNative, stackedNative };
 }
 
-export function isNativeStackExpanded(boardId: string): boolean {
-  if (!boardId) return false;
-  return Boolean(nativeStackExpanded.value[boardId]);
-}
-
-export function setNativeStackExpanded(boardId: string, expanded: boolean): void {
-  if (!boardId) return;
-  const cur = nativeStackExpanded.peek();
-  if (Boolean(cur[boardId]) === expanded) return;
-  nativeStackExpanded.value = { ...cur, [boardId]: expanded };
-}
-
-export function toggleNativeStackExpanded(boardId: string): void {
-  if (!boardId) return;
-  setNativeStackExpanded(boardId, !nativeStackExpanded.peek()[boardId]);
-}
 export const toastMessage = signal<ToastMessage | null>(null);
 export const clockNow = signal<number>(Date.now());
+/**
+ * Shared relative-time tick (ms epoch). Ticks every 1s while any node is active and every 30s
+ * otherwise; read `.value` inside a component to re-render relative-time labels.
+ */
+export const nowTick = clockNow;
+/** Owning AGY conversation id from the last `pi_open` hint (keeps last non-empty value). */
+export const ownerConversationId = signal<string | null>(null);
+
+export function setOwnerConversationId(id: string | null | undefined): void {
+  const clean = id?.trim();
+  if (clean && ownerConversationId.peek() !== clean) {
+    ownerConversationId.value = clean;
+  }
+}
 export const eventCursor = signal<number>(0);
 export const connectionState = signal<ConnectionState>("connecting");
 export const pendingFocusEvent = signal<{
@@ -314,17 +326,17 @@ export function isNativeNode(
   return node?.engine === "agy_native";
 }
 
-/** Canonical sort within a hub group: Pi before Native → active → updatedAt desc → handle asc. */
+/** Canonical sort within a hub group: active → Pi before Native → updatedAt desc → handle asc. */
 export function compareNodesCanonical(
   a: AgentNodeSummary,
   b: AgentNodeSummary,
 ): number {
-  const aEng = isNativeNode(a) ? 1 : 0;
-  const bEng = isNativeNode(b) ? 1 : 0;
-  if (aEng !== bEng) return aEng - bEng;
   const aAct = isActiveStatus(a.status) ? 1 : 0;
   const bAct = isActiveStatus(b.status) ? 1 : 0;
   if (aAct !== bAct) return bAct - aAct;
+  const aEng = isNativeNode(a) ? 1 : 0;
+  const bEng = isNativeNode(b) ? 1 : 0;
+  if (aEng !== bEng) return aEng - bEng;
   if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
   return a.handle.localeCompare(b.handle);
 }
@@ -603,9 +615,7 @@ export function openNodeDetail(nodeId: string): void {
   selectedNodeId.value = nodeId;
   activeView.value = "detail";
   const curBoardId = boardMeta.peek()?.boardId;
-  if (curBoardId && isNativeNode(getNodeSnapshot(nodeId))) {
-    setNativeStackExpanded(curBoardId, true);
-  }
+  if (curBoardId) rememberNode(curBoardId, nodeId);
 }
 
 export function backToOverview(): void {
@@ -839,9 +849,6 @@ export function applyBoardSnapshot(
 
     if (switchedBoard) {
       clearSeenNodes();
-      if (Object.keys(nativeStackExpanded.peek()).length > 0) {
-        nativeStackExpanded.value = {};
-      }
     }
 
     boardMeta.value = {
@@ -856,6 +863,7 @@ export function applyBoardSnapshot(
       boundConversationTitle: snapshot.boundConversationTitle ?? null,
       boundConversationStale: Boolean(snapshot.boundConversationStale),
       boundConversationState: snapshot.boundConversationState ?? "unknown",
+      ...(snapshot.titleSource ? { titleSource: snapshot.titleSource } : {}),
       archived: Boolean(snapshot.archived),
       archivedAt: snapshot.archivedAt ?? null,
       archiveReason: snapshot.archiveReason ?? null,
@@ -919,6 +927,9 @@ export function hydrateBootstrap(res: UiBootstrapResponse): void {
     boardsList.value = res.boards;
     if (Array.isArray(res.agyConversations)) {
       agyConversations.value = res.agyConversations;
+    }
+    if (res.agySyncStatus) {
+      agySyncStatus.value = res.agySyncStatus;
     }
 
     if (res.models.length > 0 || modelsCatalog.peek().length === 0) {
@@ -1034,6 +1045,7 @@ function applySingleBoardEvent(event: BoardEvent): void {
           boundConversationTitle: event.snapshot.boundConversationTitle ?? null,
           boundConversationStale: Boolean(event.snapshot.boundConversationStale),
           boundConversationState: event.snapshot.boundConversationState ?? "unknown",
+          ...(event.snapshot.titleSource ? { titleSource: event.snapshot.titleSource } : {}),
           archived: Boolean(event.snapshot.archived),
           archivedAt: event.snapshot.archivedAt ?? null,
           archiveReason: event.snapshot.archiveReason ?? null,
@@ -1048,6 +1060,9 @@ function applySingleBoardEvent(event: BoardEvent): void {
     }
     case "agy_conversations_updated": {
       agyConversations.value = event.conversations;
+      if (event.syncStatus) {
+        agySyncStatus.value = event.syncStatus;
+      }
       return;
     }
     case "peer_edge_upsert": {
@@ -1093,12 +1108,14 @@ function applySingleBoardEvent(event: BoardEvent): void {
             curMeta.boundConversationState !== nextState ||
             curMeta.boundConversationTitle !== nextBoundTitle ||
             curMeta.title !== curEntry.title ||
+            curMeta.titleSource !== curEntry.titleSource ||
             curMeta.archived !== nextArchived ||
             curMeta.archiveReason !== nextArchiveReason
           ) {
             boardMeta.value = {
               ...curMeta,
               title: curEntry.title,
+              ...(curEntry.titleSource ? { titleSource: curEntry.titleSource } : {}),
               boundConversationTitle: nextBoundTitle,
               boundConversationStale: nextStale,
               boundConversationState: nextState,

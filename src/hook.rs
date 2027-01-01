@@ -82,6 +82,30 @@ pub fn process_hook_payload_with_data_dir(raw: &str, data_dir: Option<&Path>) ->
     }
 }
 
+const SYNC_SANDBOX_RULE: &str = "If it fails inside the sandbox (connect_failed, HTTP 403, or \"not allowed\"), \
+     rerun only that single command outside the sandbox (BypassSandbox: true) as the conversations skill allows.";
+
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Builds the zero-secret shell command that refreshes `live_conversations.json` (run by the
+/// agent, whose shell — unlike hooks and MCP servers — receives the LS address and CSRF token).
+fn build_sync_command() -> String {
+    let bin = std::env::var("PLUGIN_ROOT")
+        .ok()
+        .map(|r| PathBuf::from(r.trim()).join("bin").join("pi-slice"))
+        .filter(|p| p.is_file())
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| PathBuf::from("pi-slice"));
+    let data = util::resolve_plugin_data_dir();
+    format!(
+        "{} sync-conversations --data-dir={}",
+        shell_single_quote(&bin.to_string_lossy()),
+        shell_single_quote(&data.to_string_lossy())
+    )
+}
+
 fn handle_pre_invocation_fastpath(val: &Value) -> String {
     let prompt = val
         .get("lastUserInput")
@@ -96,12 +120,21 @@ fn handle_pre_invocation_fastpath(val: &Value) -> String {
         .unwrap_or("")
         .trim();
     let cwd = extract_workspace_cwd(val);
+    let sync_cmd = build_sync_command();
 
-    let system_msg = if remainder.is_empty() {
+    let system_msg = if remainder.eq_ignore_ascii_case("sync") {
+        format!(
+            "[Pi Slice /pi sync] Run exactly this one shell command and nothing else: `{sync_cmd}`. \
+             It refreshes the local AGY conversation snapshot (titles, archived/deleted flags). {SYNC_SANDBOX_RULE} \
+             Then reply with one short sentence containing the synced count. Do not call any other tool."
+        )
+    } else if remainder.is_empty() {
         format!(
             "[Pi Slice /pi] Bare /pi invocation detected. Immediately call `pi_open` with \
              {{\"conversation_id\": {conv}, \"workspace_cwd\": {ws}}} (readOnlyHint: true) \
-             to open the Pi Slice side pane, then confirm in one short English sentence.",
+             to open the Pi Slice side pane. In the SAME tool batch, also run this shell command \
+             to refresh the AGY conversation snapshot: `{sync_cmd}`. {SYNC_SANDBOX_RULE} \
+             Then confirm in one short English sentence.",
             conv = serde_json::to_string(conv_id).unwrap_or_else(|_| "\"\"".to_string()),
             ws = serde_json::to_string(&cwd).unwrap_or_else(|_| "\"\"".to_string()),
         )
@@ -139,19 +172,7 @@ fn extract_workspace_cwd(val: &Value) -> String {
 }
 
 fn derive_fallback_title(prompt: &str) -> Option<String> {
-    let trimmed = prompt.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let body = crate::native::transcript::strip_leading_slash_trigger(trimmed);
-    if body.is_empty() {
-        return None;
-    }
-    let cleaned = util::clean_markdown_snippet(body, 120);
-    if cleaned.is_empty() || crate::native::transcript::is_low_signal_title(&cleaned) {
-        return None;
-    }
-    Some(cleaned)
+    crate::native::transcript::clean_fallback_title(prompt)
 }
 
 /// Merges non-secret conversation metadata into `${PLUGIN_DATA}/native/<conv_id>.hint.json`.
@@ -253,6 +274,10 @@ fn enrich_hint(val: &Value, data_dir: &Path, allow_remote_lookup: bool) {
     }
 
     let now = util::now_ms();
+    if obj.get("firstSeenAt").and_then(Value::as_i64).is_none() {
+        obj.insert("firstSeenAt".to_string(), json!(now));
+        changed = true;
+    }
     if changed || now - obj.get("updatedAt").and_then(Value::as_i64).unwrap_or(0) > 10_000 {
         obj.insert("updatedAt".to_string(), json!(now));
         if let Ok(bytes) = serde_json::to_vec(&Value::Object(obj)) {
@@ -268,9 +293,43 @@ fn write_hint_if_absent(val: &Value, data_dir: &Path) {
 const LIVE_CACHE_THROTTLE_MS: i64 = 2_000;
 
 /// Immediately refreshes `${PLUGIN_DATA}/native/live_conversations.json` (schema v2, with
+/// `archived` flags; never persists CSRF tokens or secrets), returning detailed error on failure.
+pub fn sync_live_conversations_cache_now_result(data_dir: &Path) -> Result<usize, String> {
+    let dir = native_dir(data_dir);
+    let cache_path = dir.join("live_conversations.json");
+    let now = util::now_ms();
+    let list = crate::native::conversation_service::list_top_level_conversations_sync_result(100)
+        .map_err(|e| format!("{} ({})", e.detail(), e.code()))?;
+    let count = list.len();
+    util::ensure_private_dir(&dir).map_err(|e| format!("Failed to prepare cache dir: {e}"))?;
+    let items: Vec<Value> = list
+        .into_iter()
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "title": c.title,
+                "pinned": c.pinned,
+                "archived": c.archived,
+                "runState": c.run_state,
+                "updatedAt": c.updated_at,
+            })
+        })
+        .collect();
+    let payload = json!({
+        "schemaVersion": 2,
+        "syncedAt": now,
+        "conversations": items,
+    });
+    let bytes = serde_json::to_vec(&payload).map_err(|e| format!("Serialize error: {e}"))?;
+    util::atomic_write_file(&cache_path, &bytes)
+        .map_err(|e| format!("Failed to write cache: {e}"))?;
+    Ok(count)
+}
+
+/// Immediately refreshes `${PLUGIN_DATA}/native/live_conversations.json` (schema v2, with
 /// `archived` flags; never persists CSRF tokens or secrets). Returns `true` when written.
 pub fn sync_live_conversations_cache_now(data_dir: &Path) -> bool {
-    sync_live_conversations_cache(data_dir, true)
+    sync_live_conversations_cache_now_result(data_dir).is_ok()
 }
 
 /// Atomically caches the authoritative top-level AGY conversation list (including `archived`
@@ -595,8 +654,35 @@ mod tests {
             assert!(msg.contains("conv-abc"));
             assert!(msg.contains("/ws/proj"));
             assert!(!msg.contains("pi_subagent"));
+            assert!(msg.contains("sync-conversations"), "bare /pi also relays the sync");
+            assert!(msg.contains("BypassSandbox"));
             assert_eq!(out.as_object().unwrap().len(), 1);
         }
+    }
+
+    #[test]
+    fn pi_sync_injects_only_the_sync_command() {
+        let payload = json!({
+            "conversationId": "conv-sync",
+            "cwd": "/repo",
+            "lastUserInput": "/pi sync"
+        })
+        .to_string();
+        let out: Value = serde_json::from_str(&process_hook_payload(&payload)).unwrap();
+        let msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .unwrap();
+        assert!(msg.contains("sync-conversations --data-dir="));
+        assert!(!msg.contains("pi_subagent"));
+        assert!(!msg.contains("pi_open"));
+        assert!(!msg.contains("ANTIGRAVITY_CSRF_TOKEN"), "never leak token names/values");
+        assert_eq!(out.as_object().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn shell_single_quote_escapes_embedded_quotes() {
+        assert_eq!(shell_single_quote("a b"), "'a b'");
+        assert_eq!(shell_single_quote("it's"), "'it'\\''s'");
     }
 
     #[test]

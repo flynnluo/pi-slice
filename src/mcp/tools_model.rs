@@ -253,6 +253,7 @@ async fn handle_pi_open(runtime: &Arc<AppRuntime>, args: Value) -> ToolResult {
     {
         Some(conv_id) => match runtime.open_or_claim_board(conv_id, &cwd).await {
             Ok(b) => {
+                runtime.native.set_owner_conversation(conv_id);
                 if let Some(title) = req
                     .conversation_title
                     .as_deref()
@@ -317,6 +318,12 @@ async fn handle_pi_open(runtime: &Arc<AppRuntime>, args: Value) -> ToolResult {
 
     let hint = PiOpenHint {
         board_id: board.board_id.clone(),
+        conversation_id: req
+            .conversation_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
         workspace_cwd: Some(board.workspace_cwd.clone()),
         focus_node_id,
         focus_handle: focus_handle.clone(),

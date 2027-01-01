@@ -89,11 +89,61 @@ fn main() {
                 util::set_override_data_dir(dir);
             }
             let data_dir = util::resolve_plugin_data_dir();
-            if hook::sync_live_conversations_cache_now(&data_dir) {
-                println!("Synced live_conversations.json to {}", data_dir.display());
+            match hook::sync_live_conversations_cache_now_result(&data_dir) {
+                Ok(count) => {
+                    println!(
+                        "Synced {count} conversations to live_conversations.json in {}",
+                        data_dir.display()
+                    );
+                }
+                Err(err) => {
+                    eprintln!("Failed to sync live_conversations.json: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Some("doctor") => {
+            let mut rest: Vec<String> = args[1..].to_vec();
+            let json_out = rest.iter().any(|a| a == "--json");
+            rest.retain(|a| a != "--json");
+            let flags = match parse_mcp_flags(&rest) {
+                Ok(f) => f,
+                Err(err) => {
+                    eprintln!("{err}");
+                    std::process::exit(2);
+                }
+            };
+            if let Some(dir) = flags.data_dir {
+                util::set_override_data_dir(dir);
+            }
+            let data_dir = util::resolve_plugin_data_dir();
+            let (addr_present, token_present) = native::conversation_service::ls_env_presence();
+            let probe = match native::conversation_service::list_top_level_conversations_sync_result(1) {
+                Ok(list) => serde_json::json!({ "ok": true, "count": list.len() }),
+                Err(err) => serde_json::json!({ "ok": false, "code": err.code() }),
+            };
+            let mgr = native::NativeManager::open(data_dir.clone());
+            let mut report = mgr.doctor_report();
+            report["version"] = serde_json::json!(env!("CARGO_PKG_VERSION"));
+            report["dataDir"] = serde_json::json!(data_dir.display().to_string());
+            report["lsEnv"] = serde_json::json!({
+                "addressPresent": addr_present,
+                "tokenPresent": token_present,
+            });
+            report["probe"] = probe;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
             } else {
-                eprintln!("ConversationService unreachable or env missing (no changes written)");
-                std::process::exit(1);
+                println!("pi-slice doctor (zero-secret diagnostics)");
+                println!("  version        {}", env!("CARGO_PKG_VERSION"));
+                println!("  data dir       {}", data_dir.display());
+                println!("  LS env         address={addr_present} token={token_present}");
+                println!("  LS probe       {}", report["probe"]);
+                println!("  snapshot       {}", report["snapshot"]);
+                println!("  title cache    {} entries", report["titleCacheEntries"]);
+                println!("  hidden         {}", report["hidden"]);
+                println!("  hints          {}", report["hints"]);
+                println!("  last hook evts {}", report["hooks"]["lastEventTsByType"]);
             }
         }
         Some("--version") | Some("-V") | Some("version") => {
@@ -106,6 +156,7 @@ fn main() {
                    pi-slice [mcp] [--data-dir=<path>]              Run the async MCP stdio server (default)\n  \
                    pi-slice hook                                   Run the stateless lifecycle micro-hook\n  \
                    pi-slice sync-conversations [--data-dir=<path>] Refresh AGY conversation cache\n  \
+                   pi-slice doctor [--data-dir=<path>] [--json]     Zero-secret sync diagnostics\n  \
                    pi-slice --version                              Print version",
                 env!("CARGO_PKG_VERSION")
             );

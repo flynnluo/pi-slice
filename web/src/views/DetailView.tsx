@@ -39,9 +39,11 @@ import {
   isNativeNode,
   justArrivedIds,
   navDirection,
+  pendingComposerCommand,
   recentlyBeamedIds,
 } from "../store/board";
 import { DiffView } from "./DiffView";
+import { classifyNodeError } from "./errorKind";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { SmoothCollapse } from "./SmoothCollapse";
 import {
@@ -1531,9 +1533,30 @@ function TimelineItemView({
           return nodes;
         })()}
 
-        {item.errorMessage && (
-          <div class="dv-notice is-error">{item.errorMessage}</div>
-        )}
+        {item.errorMessage && (() => {
+          const classified = classifyNodeError(item.errorMessage, effectiveModel);
+          return (
+            <div class="dv-notice is-error dv-err-classified">
+              {classified?.badge ? (
+                <span class="dv-err-badge">{classified.badge}</span>
+              ) : null}
+              <span class="dv-err-msg">{item.errorMessage}</span>
+              {classified?.kind === "auth_expired" ? (
+                <button
+                  type="button"
+                  class="dv-err-cta"
+                  onClick={() => {
+                    pendingComposerCommand.value = classified.provider
+                      ? `/login ${classified.provider}`
+                      : "/login";
+                  }}
+                >
+                  {classified.actionLabel || "Sign in"}
+                </button>
+              ) : null}
+            </div>
+          );
+        })()}
       </div>
 
       {showAssistantFooter && (
@@ -2066,40 +2089,62 @@ function DetailTimeline({
         )}
       </div>
 
-      {showRecoveryBanner && (
-        <div
-          class={`dv-recovery-banner is-${node.status}`}
-          role="alert"
-        >
-          <StatusLed status={node.status} isNative={isNative} size="sm" />
-          <span class="dv-recovery-text" title={recoveryText}>
-            {recoveryText}
-          </span>
-          {onRetry && retryPrompt ? (
+      {showRecoveryBanner && (() => {
+        const classified =
+          node.status === "error"
+            ? classifyNodeError(recoveryText, node.model)
+            : null;
+        return (
+          <div
+            class={`dv-recovery-banner is-${node.status}`}
+            role="alert"
+          >
+            <StatusLed status={node.status} isNative={isNative} size="sm" />
+            {classified?.badge ? (
+              <span class="dv-err-badge">{classified.badge}</span>
+            ) : null}
+            <span class="dv-recovery-text" title={recoveryText}>
+              {recoveryText}
+            </span>
+            {classified?.kind === "auth_expired" ? (
+              <button
+                type="button"
+                class="dv-recovery-retry-btn"
+                onClick={() => {
+                  pendingComposerCommand.value = classified.provider
+                    ? `/login ${classified.provider}`
+                    : "/login";
+                }}
+                title="Re-authenticate provider credentials"
+              >
+                {classified.actionLabel || "Sign in"}
+              </button>
+            ) : onRetry && retryPrompt ? (
+              <button
+                type="button"
+                class="dv-recovery-retry-btn"
+                disabled={retrying}
+                onClick={() => {
+                  setRetrying(true);
+                  onRetry(node.nodeId, retryPrompt);
+                }}
+                title="Retry last prompt with the current model"
+              >
+                {retrying ? "Retrying…" : "Retry"}
+              </button>
+            ) : null}
             <button
               type="button"
-              class="dv-recovery-retry-btn"
-              disabled={retrying}
-              onClick={() => {
-                setRetrying(true);
-                onRetry(node.nodeId, retryPrompt);
-              }}
-              title="Retry last prompt with the current model"
+              class="dv-recovery-dismiss"
+              onClick={() => setRecoveryDismissedKey(recoveryKey)}
+              aria-label="Dismiss banner"
+              title="Dismiss"
             >
-              {retrying ? "Retrying…" : "Retry"}
+              <CloseIcon size={12} />
             </button>
-          ) : null}
-          <button
-            type="button"
-            class="dv-recovery-dismiss"
-            onClick={() => setRecoveryDismissedKey(recoveryKey)}
-            aria-label="Dismiss banner"
-            title="Dismiss"
-          >
-            <CloseIcon size={12} />
-          </button>
-        </div>
-      )}
+          </div>
+        );
+      })()}
 
       {showLatestPill && (
         <button
@@ -2373,30 +2418,18 @@ export function DetailView({
     };
   }, [sibDropdownOpen]);
 
-  // Quick-switch siblings via Ctrl+Tab / Ctrl+Shift+Tab (and Alt+↑/↓ fallback)
+  // Quick-switch siblings via Ctrl+Tab / Ctrl+Shift+Tab
   useEffect(() => {
     if (siblings.length <= 1 || !node?.nodeId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || renaming) return;
       const isCtrlTab =
         e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab";
-      const isAltArrow =
-        e.altKey &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.shiftKey &&
-        (e.key === "ArrowUp" || e.key === "ArrowDown");
-      if (!isCtrlTab && !isAltArrow) return;
+      if (!isCtrlTab) return;
       const idx = siblings.findIndex((s) => s.nodeId === node.nodeId);
       if (idx < 0) return;
       e.preventDefault();
-      const delta = isCtrlTab
-        ? e.shiftKey
-          ? -1
-          : 1
-        : e.key === "ArrowDown"
-          ? 1
-          : -1;
+      const delta = e.shiftKey ? -1 : 1;
       const next = siblings[(idx + delta + siblings.length) % siblings.length];
       if (next && next.nodeId !== node.nodeId) {
         onSelectNode(next.nodeId);
@@ -2416,7 +2449,7 @@ export function DetailView({
               class="dv-icon-btn dv-back-icon-btn"
               onClick={onBack}
               aria-label="Back to overview"
-              title="Back to overview (Esc)"
+              data-tip="Back to overview (Esc / ⌥[)"
             >
               <BackIcon size={16} />
             </button>
@@ -2745,7 +2778,7 @@ export function DetailView({
               class="dv-icon-btn dv-back-icon-btn"
               onClick={onBack}
               aria-label="Back to overview"
-              title="Back to overview (Esc)"
+              data-tip="Back to overview (Esc / ⌥[)"
             >
               <BackIcon size={16} />
             </button>
@@ -2815,7 +2848,7 @@ export function DetailView({
               class="dv-icon-btn dv-back-icon-btn"
               onClick={onBack}
               aria-label="Back to overview"
-              title="Back to overview (Esc)"
+              data-tip="Back to overview (Esc / ⌥[)"
             >
               <BackIcon size={16} />
             </button>
@@ -2929,7 +2962,7 @@ export function DetailView({
                   class={`dv-sib-jump-btn${sibDropdownOpen ? " is-open" : ""}`}
                   aria-haspopup="listbox"
                   aria-expanded={sibDropdownOpen}
-                  title="Jump to subagent (Ctrl+Tab)"
+                  data-tip="Switch conversation (Ctrl+Tab)"
                   onClick={() => setSibDropdownOpen((prev) => !prev)}
                 >
                   <span>{siblings.length}</span>

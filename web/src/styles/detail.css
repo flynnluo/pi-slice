@@ -1965,28 +1965,81 @@
   text-underline-offset: 2px;
 }
 
+.dv-timeline,
+.md-table-wrap,
+.md-code-pre,
+.diff-scroll,
+.dv-bash-cmd,
+.dv-bash-output {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--border-primary) 72%, transparent) transparent;
+}
+
+.dv-timeline::-webkit-scrollbar,
+.md-table-wrap::-webkit-scrollbar,
+.md-code-pre::-webkit-scrollbar,
+.diff-scroll::-webkit-scrollbar,
+.dv-bash-cmd::-webkit-scrollbar,
+.dv-bash-output::-webkit-scrollbar {
+  width: 5px;
+  height: 4px;
+}
+
+.dv-timeline::-webkit-scrollbar-track,
+.md-table-wrap::-webkit-scrollbar-track,
+.md-code-pre::-webkit-scrollbar-track,
+.diff-scroll::-webkit-scrollbar-track,
+.dv-bash-cmd::-webkit-scrollbar-track,
+.dv-bash-output::-webkit-scrollbar-track,
+.dv-timeline::-webkit-scrollbar-corner,
+.md-table-wrap::-webkit-scrollbar-corner,
+.md-code-pre::-webkit-scrollbar-corner,
+.diff-scroll::-webkit-scrollbar-corner,
+.dv-bash-cmd::-webkit-scrollbar-corner,
+.dv-bash-output::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.dv-timeline::-webkit-scrollbar-thumb,
+.md-table-wrap::-webkit-scrollbar-thumb,
+.md-code-pre::-webkit-scrollbar-thumb,
+.diff-scroll::-webkit-scrollbar-thumb,
+.dv-bash-cmd::-webkit-scrollbar-thumb,
+.dv-bash-output::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border-primary) 65%, transparent);
+}
+
+.dv-timeline::-webkit-scrollbar-thumb:hover,
+.md-table-wrap::-webkit-scrollbar-thumb:hover,
+.md-code-pre::-webkit-scrollbar-thumb:hover,
+.diff-scroll::-webkit-scrollbar-thumb:hover,
+.dv-bash-cmd::-webkit-scrollbar-thumb:hover,
+.dv-bash-output::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-tertiary) 75%, transparent);
+}
+
 .md-table-wrap {
   margin: 10px 0;
   overflow-x: auto;
   border-radius: 8px;
   border: 1px solid var(--border-secondary);
   background: color-mix(in srgb, var(--bg-secondary) 55%, var(--bg-primary));
-  scrollbar-width: thin;
 }
 
 .md-table {
   width: max-content;
   min-width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 1.45;
   overflow-wrap: normal;
   word-break: normal;
 }
 
 .md-table th,
 .md-table td {
-  padding: 8px 12px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--border-secondary);
 }
 
@@ -3035,10 +3088,19 @@
 }
 
 .hs-msg-meta-foot {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  height: 18px;
+  padding: 0 7px;
+  margin-top: 6px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-secondary);
+  background: color-mix(in srgb, var(--bg-tertiary) 68%, transparent);
   font-family: var(--font-code);
-  font-size: var(--fs-xs);
+  font-size: 10px;
+  line-height: 1;
   color: var(--text-tertiary);
-  margin-top: 2px;
 }
 
 .hs-msg-role {
@@ -3117,6 +3179,59 @@
   color: var(--led-red);
   line-height: 1.48;
   word-break: break-word;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hs-err-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dv-err-classified {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dv-err-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dv-err-badge {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--led-red) 42%, transparent);
+  background: color-mix(in srgb, var(--led-red) 14%, transparent);
+  color: var(--led-red);
+  line-height: 1.35;
+}
+
+.dv-err-cta {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--led-red) 45%, transparent);
+  background: color-mix(in srgb, var(--bg-primary) 78%, transparent);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.dv-err-cta:hover {
+  background: var(--bg-primary);
+  border-color: var(--led-red);
 }
 
 /* ---------- Reduced Motion ---------- */

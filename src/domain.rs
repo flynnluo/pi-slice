@@ -396,6 +396,26 @@ fn is_unknown_conv_state(s: &BoundConversationState) -> bool {
     *s == BoundConversationState::Unknown
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BoardTitleSource {
+    /// Workspace basename (or other default placeholder).
+    #[default]
+    Default,
+    /// Bound AGY conversation title derived from the cleaned first prompt.
+    BoundFallback,
+    /// Bound AGY conversation title sourced from LS (live or cached).
+    BoundLive,
+    /// User renamed the board manually; never overwritten automatically.
+    Manual,
+}
+
+impl BoardTitleSource {
+    pub fn is_default(&self) -> bool {
+        matches!(self, BoardTitleSource::Default)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardSnapshot {
@@ -414,6 +434,8 @@ pub struct BoardSnapshot {
     pub bound_conversation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound_conversation_title: Option<String>,
+    #[serde(default, skip_serializing_if = "BoardTitleSource::is_default")]
+    pub title_source: BoardTitleSource,
     #[serde(default, skip_serializing_if = "is_false")]
     pub bound_conversation_stale: bool,
     #[serde(default, skip_serializing_if = "is_unknown_conv_state")]
@@ -473,6 +495,8 @@ pub struct BoardListEntry {
     pub bound_conversation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound_conversation_title: Option<String>,
+    #[serde(default, skip_serializing_if = "BoardTitleSource::is_default")]
+    pub title_source: BoardTitleSource,
     #[serde(default, skip_serializing_if = "is_false")]
     pub bound_conversation_stale: bool,
     #[serde(default, skip_serializing_if = "is_unknown_conv_state")]
@@ -485,6 +509,30 @@ pub struct BoardListEntry {
     pub archive_reason: Option<BoardArchiveReason>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgySyncStatus {
+    /// "live" | "snapshot_augmented" | "snapshot_stale" | "local_only"
+    pub mode: String,
+    /// "conversation_service" | "live_cache" | "hint"
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_age_ms: Option<i64>,
+    #[serde(default)]
+    pub added_from_hints: usize,
+    #[serde(default)]
+    pub hidden_count: usize,
+    /// "live" | "recent" | "aged" | "never"
+    #[serde(default)]
+    pub freshness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgyConversationSummary {
@@ -493,6 +541,8 @@ pub struct AgyConversationSummary {
     pub workspace_cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_state_source: Option<String>,
     pub updated_at: i64,
     #[serde(default)]
     pub pinned: bool,
@@ -504,6 +554,11 @@ pub struct AgyConversationSummary {
     pub bound_board_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound_board_title: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub augmented: bool,
+    /// Locally-augmented row whose last activity is older than 12h.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub older: bool,
     /// "conversation_service" | "live_cache" | "hint" | "brain"
     pub source: String,
 }
@@ -873,6 +928,8 @@ pub enum BoardEvent {
     },
     AgyConversationsUpdated {
         conversations: Vec<AgyConversationSummary>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sync_status: Option<AgySyncStatus>,
     },
     FocusNode {
         board_id: String,
@@ -923,6 +980,8 @@ pub struct UiImageAttachment {
 pub struct PiOpenHint {
     pub board_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus_node_id: Option<String>,
@@ -959,6 +1018,8 @@ pub struct UiBootstrapResponse {
     pub server_version: String,
     #[serde(default)]
     pub agy_conversations: Vec<AgyConversationSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_sync_status: Option<AgySyncStatus>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1115,6 +1176,13 @@ pub enum UiDispatchRequest {
         conversation_id: Option<String>,
     },
     ListAgyConversations,
+    HideAgyConversation {
+        conversation_id: String,
+    },
+    RestoreAgyConversations {
+        #[serde(default)]
+        conversation_id: Option<String>,
+    },
     BindBoard {
         board_id: String,
         conversation_id: String,
@@ -1438,6 +1506,8 @@ pub struct UiDispatchResponse {
     pub nodes: Option<Vec<AgentNodeSummary>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agy_conversations: Option<Vec<AgyConversationSummary>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_sync_status: Option<AgySyncStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orphan_worktrees: Option<Vec<OrphanWorktreeInfo>>,
 }

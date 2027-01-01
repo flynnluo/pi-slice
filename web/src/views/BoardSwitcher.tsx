@@ -10,6 +10,7 @@ import {
   PlusIcon,
   TrashIcon,
 } from "../icons";
+import { nowTick } from "../store/board";
 import type { BoardListEntry } from "../types";
 
 export interface BoardSwitcherProps {
@@ -31,9 +32,9 @@ function folderBasename(cwd: string): string {
   return idx >= 0 ? cleaned.slice(idx + 1) : cleaned;
 }
 
-function formatRelativeTime(ts: number): string {
+function formatRelativeTime(ts: number, now: number): string {
   if (!ts) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
   if (diffSec < 45) return "just now";
   const mins = Math.floor(diffSec / 60);
   if (mins < 60) return `${mins}m ago`;
@@ -64,6 +65,7 @@ export function BoardSwitcher({
   onRenameBoard,
   onPruneEmptyBoards,
 }: BoardSwitcherProps): JSX.Element {
+  const now = nowTick.value;
   const [open, setOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -118,6 +120,9 @@ export function BoardSwitcher({
   const triggerLabel = activeBoard
     ? boardDisplayLabel(activeBoard)
     : fallbackTitle?.trim().replace(/\s*\(pending\)\s*$/i, "").trim() || "Boards";
+  const triggerFolder = activeBoard ? folderBasename(activeBoard.workspaceCwd) : "";
+  const triggerWs =
+    triggerFolder && triggerFolder.toLowerCase() !== triggerLabel.toLowerCase() ? triggerFolder : "";
   const hasPrunableEmpty = sortedBoards.some(
     (b) => b.boardId !== currentBoardId && b.nodeCount === 0,
   );
@@ -143,10 +148,11 @@ export function BoardSwitcher({
         class={`board-switcher-trigger${open ? " is-open" : ""}`}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title="Manage & switch boards"
+        data-tip="Manage & switch boards"
         onClick={() => setOpen((prev) => !prev)}
       >
         <span class="board-switcher-label">{triggerLabel}</span>
+        {triggerWs ? <span class="board-switcher-ws">{triggerWs}</span> : null}
         <ChevronIcon size={13} direction={open ? "up" : "down"} />
       </button>
 
@@ -162,7 +168,7 @@ export function BoardSwitcher({
                 <button
                   type="button"
                   class="board-switcher-prune-btn"
-                  title="Delete empty inactive boards"
+                  data-tip="Delete empty inactive boards"
                   onClick={() => onPruneEmptyBoards()}
                 >
                   Clear empty
@@ -172,7 +178,7 @@ export function BoardSwitcher({
                 <button
                   type="button"
                   class="board-switcher-add-btn"
-                  title="New board"
+                  data-tip="New board"
                   aria-label="Create new board"
                   onClick={() => {
                     setOpen(false);
@@ -257,7 +263,7 @@ export function BoardSwitcher({
                                       ? " is-archived"
                                       : ""
                                 }`}
-                                title={
+                                data-tip={
                                   entry.boundConversationState === "deleted"
                                     ? `AGY deleted: ${entry.boundConversationTitle || entry.boundConversationId}`
                                     : entry.boundConversationState === "archived" ||
@@ -291,7 +297,7 @@ export function BoardSwitcher({
                           {showFolder ? (
                             <>
                               <span class="meta-sep">·</span>
-                              <span class="board-switcher-folder" title={entry.workspaceCwd}>
+                              <span class="board-switcher-folder" data-tip={entry.workspaceCwd}>
                                 {folder}
                               </span>
                             </>
@@ -299,7 +305,7 @@ export function BoardSwitcher({
                           {entry.updatedAt ? (
                             <>
                               <span class="meta-sep">·</span>
-                              <span>{formatRelativeTime(entry.updatedAt)}</span>
+                              <span>{formatRelativeTime(entry.updatedAt, now)}</span>
                             </>
                           ) : null}
                         </div>
@@ -312,7 +318,7 @@ export function BoardSwitcher({
                           <button
                             type="button"
                             class="pi-del-cancel-btn"
-                            title="Cancel"
+                            data-tip="Cancel"
                             aria-label="Cancel delete"
                             onClick={(e) => {
                               e.stopPropagation();
@@ -324,7 +330,7 @@ export function BoardSwitcher({
                           <button
                             type="button"
                             class="pi-del-confirm-pill"
-                            title={`Confirm delete "${label}"`}
+                            data-tip={`Confirm delete "${label}"`}
                             aria-label={`Confirm delete board ${label}`}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -341,7 +347,7 @@ export function BoardSwitcher({
                             <button
                               type="button"
                               class="board-switcher-act-btn"
-                              title={`Rename board "${label}"`}
+                              data-tip={`Rename board "${label}"`}
                               aria-label={`Rename board ${label}`}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -355,7 +361,7 @@ export function BoardSwitcher({
                             <button
                               type="button"
                               class="board-switcher-act-btn"
-                              title={`Archive board "${label}"`}
+                              data-tip={`Archive board "${label}"`}
                               aria-label={`Archive board ${label}`}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -370,7 +376,7 @@ export function BoardSwitcher({
                             <button
                               type="button"
                               class="board-switcher-del-btn"
-                              title={`Delete board "${label}"`}
+                              data-tip={`Delete board "${label}"`}
                               aria-label={`Delete board ${label}`}
                               onClick={(e) => {
                                 e.stopPropagation();

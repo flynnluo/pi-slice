@@ -45,8 +45,10 @@
 .ov-section-label {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
+  height: 24px;
+  min-height: 24px;
   padding: 0 2px;
   font-size: 11px;
   font-weight: 500;
@@ -54,17 +56,30 @@
   font-variant-numeric: tabular-nums;
 }
 
+.ov-section-label-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  order: 0;
+}
+
 .ov-section-label::after {
   content: "";
   flex: 1 1 auto;
   height: 1px;
-  margin-left: 4px;
+  order: 1;
   background: linear-gradient(
     to right,
     var(--border-secondary) 0%,
     var(--border-secondary) 72%,
     transparent 100%
   );
+}
+
+.ov-section-stack-btn {
+  order: 2;
+  flex-shrink: 0;
 }
 
 .card-empty-hint {
@@ -494,38 +509,6 @@
 
 .gb-node-card.is-unfold-item {
   animation: pi-deck-unfold-item var(--dur-stack) var(--ease-fluid) calc(min(var(--unfold-idx, 0), 5) * 28ms) both;
-}
-
-.ov-native-stack-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 8px 2px 2px;
-  grid-column: 1 / -1;
-}
-
-.ov-native-stack-bar::after {
-  content: "";
-  flex: 1 1 auto;
-  height: 1px;
-  background: var(--border-secondary);
-  order: 1;
-}
-
-.ov-native-stack-bar-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-  order: 0;
-}
-
-.ov-native-stack-bar .rel-deck-collapse-stack-btn {
-  order: 2;
 }
 
 .move-pop-wrap {
@@ -1085,10 +1068,49 @@
   background: var(--bg-danger);
   color: var(--text-danger);
   font-size: var(--fs-sm);
-  line-height: 1.42;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.card-error-badge {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--led-red) 38%, transparent);
+  background: color-mix(in srgb, var(--led-red) 14%, transparent);
+  color: var(--led-red);
+  line-height: 1.3;
+}
+
+.card-error-text {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.card-error-cta {
+  flex-shrink: 0;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--led-red) 42%, transparent);
+  background: color-mix(in srgb, var(--bg-primary) 72%, transparent);
+  color: var(--text-primary);
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.card-error-cta:hover {
+  background: var(--bg-primary);
+  border-color: var(--led-red);
 }
 
 .card-aborted-line {

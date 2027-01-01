@@ -160,6 +160,8 @@ export interface BeamPulse {
 
 export type BoardArchiveReason = "manual" | "agy_archived" | "agy_deleted";
 export type BoundConversationState = "unknown" | "live" | "archived" | "deleted";
+export type BoardTitleSource = "default" | "boundFallback" | "boundLive" | "manual";
+export type AgySyncFreshness = "live" | "recent" | "aged" | "never";
 
 export interface BoardSnapshot {
   boardId: string;
@@ -176,6 +178,7 @@ export interface BoardSnapshot {
   boundConversationTitle?: string | null;
   boundConversationStale?: boolean;
   boundConversationState?: BoundConversationState;
+  titleSource?: BoardTitleSource;
   archived?: boolean;
   archivedAt?: number | null;
   archiveReason?: BoardArchiveReason | null;
@@ -215,9 +218,23 @@ export interface BoardListEntry {
   boundConversationTitle?: string | null;
   boundConversationStale?: boolean;
   boundConversationState?: BoundConversationState;
+  titleSource?: BoardTitleSource;
   archived?: boolean;
   archivedAt?: number | null;
   archiveReason?: BoardArchiveReason | null;
+}
+
+export interface AgySyncStatus {
+  mode: "live" | "snapshot_augmented" | "snapshot_stale" | "local_only" | (string & {});
+  source: "conversation_service" | "live_cache" | "hint" | (string & {});
+  syncedAt?: number | null;
+  snapshotAgeMs?: number | null;
+  addedFromHints?: number;
+  freshness?: AgySyncFreshness;
+  /** Union of bind-hidden + History-hidden conversations. */
+  hiddenCount?: number;
+  reason?: string | null;
+  detail?: string | null;
 }
 
 export interface AgyConversationSummary {
@@ -225,12 +242,16 @@ export interface AgyConversationSummary {
   title: string;
   workspaceCwd: string;
   runState?: string | null;
+  runStateSource?: "live" | "local" | "snapshot" | (string & {}) | null;
   updatedAt: number;
   pinned?: boolean;
   nativeSubagentCount: number;
   activeNativeCount: number;
   boundBoardId?: string | null;
   boundBoardTitle?: string | null;
+  augmented?: boolean;
+  /** Augmented local row with last activity > 12h. */
+  older?: boolean;
   source: "conversation_service" | "live_cache" | "hint" | "brain" | (string & {});
 }
 
@@ -522,6 +543,7 @@ export type BoardEvent =
   | {
       type: "agy_conversations_updated";
       conversations: AgyConversationSummary[];
+      syncStatus?: AgySyncStatus | null;
     }
   | {
       type: "focus_node";
@@ -557,6 +579,8 @@ export interface PiOpenHint {
   workspaceCwd?: string;
   focusNodeId?: string;
   focusHandle?: string;
+  /** Owning AGY conversation id (pi_open hint; accepts conversation_id / conversationId). */
+  conversationId?: string;
 }
 
 export interface UiBootstrapRequest {
@@ -577,6 +601,7 @@ export interface UiBootstrapResponse {
   focusNodeId?: string;
   serverVersion: string;
   agyConversations?: AgyConversationSummary[];
+  agySyncStatus?: AgySyncStatus | null;
 }
 
 export interface UiEventsRequest {
@@ -707,6 +732,14 @@ export type UiDispatchRequest =
     }
   | {
       action: "list_agy_conversations";
+    }
+  | {
+      action: "hide_agy_conversation";
+      conversationId: string;
+    }
+  | {
+      action: "restore_agy_conversations";
+      conversationId?: string;
     }
   | {
       action: "bind_board";
@@ -975,5 +1008,6 @@ export interface UiDispatchResponse {
   eventCursor?: number;
   nodes?: AgentNodeSummary[];
   agyConversations?: AgyConversationSummary[];
+  agySyncStatus?: AgySyncStatus | null;
   orphanWorktrees?: OrphanWorktreeInfo[];
 }

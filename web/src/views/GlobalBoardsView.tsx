@@ -15,7 +15,6 @@ import {
   PencilIcon,
   PinIcon,
   PlusIcon,
-  RefreshIcon,
   RetryIcon,
   StatusLed,
   TrashIcon,
@@ -30,6 +29,7 @@ import {
 } from "../store/board";
 import type { AgyConversationSummary, BoardListEntry, BoardNodePreview } from "../types";
 import { AgyBindPopover } from "./AgyBindPopover";
+import { RefreshGlyph, useRefreshPhase } from "./agyRefresh";
 import { CardStackDeck } from "./CardStackDeck";
 import { BoardStatusCapsule } from "./OverviewView";
 
@@ -47,6 +47,8 @@ export interface GlobalBoardsViewProps {
   onBindBoard: (boardId: string, conv: AgyConversationSummary) => void;
   onUnbindBoard: (boardId: string) => void;
   onRefreshConversations?: () => Promise<void> | void;
+  onHideConversation?: (conversationId: string) => Promise<void> | void;
+  onRestoreHidden?: () => Promise<void> | void;
   onOpenHistory: () => void;
   onCloseGlobal?: () => void;
   onMoveNode: (
@@ -125,9 +127,9 @@ function folderBasenameCompact(cwd: string): string {
   return idx >= 0 ? cleaned.slice(idx + 1) : cleaned;
 }
 
-function formatAgeShort(ts: number): string {
+function formatAgeShort(ts: number, now: number = Date.now()): string {
   if (!ts) return "";
-  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  const sec = Math.max(0, Math.floor((now - ts) / 1000));
   if (sec < 60) return "now";
   const m = Math.floor(sec / 60);
   if (m < 60) return `${m}m`;
@@ -152,7 +154,28 @@ const MINI_ROW_GAP = 7;
 const MINI_PILL_X = 34;
 const MINI_CHILD_INDENT = 16;
 const MINI_LIST_TOP = MINI_HUB_Y + MINI_HUB_SIZE + 8; // 44px
-const MAX_GLOBAL_NODES_PER_BOARD = 4;
+/** Max mini rows per board card (hub rows excluded). AGY group has priority. */
+const MAX_GLOBAL_ROWS_PER_BOARD = 5;
+/** Pi group always keeps at least this many rows (when it has them). */
+const MIN_GLOBAL_DIRECT_ROWS = 2;
+
+/**
+ * Row budget for a collapsed board card. The AGY group (plain rows + 1 deck row for stacked native
+ * nodes) takes priority, but never leaves the Pi group with fewer than MIN_GLOBAL_DIRECT_ROWS.
+ */
+function allocateMiniRows(
+  agyCount: number,
+  directCount: number,
+  deckRows: number,
+  expanded: boolean,
+): { agyShown: number; directShown: number } {
+  if (expanded) return { agyShown: agyCount, directShown: directCount };
+  const free = Math.max(0, MAX_GLOBAL_ROWS_PER_BOARD - deckRows);
+  const directMin = Math.min(directCount, MIN_GLOBAL_DIRECT_ROWS);
+  const agyShown = Math.max(0, Math.min(agyCount, free - directMin));
+  const directShown = Math.min(directCount, free - agyShown);
+  return { agyShown, directShown };
+}
 
 interface GroupedMiniNode {
   node: BoardNodePreview;
@@ -383,6 +406,7 @@ function MiniGroup({
   boardId,
   nodes,
   nativeStack = null,
+  hubCount = 0,
   now,
   draggingNodeId,
   isDropHighlight,
@@ -400,6 +424,8 @@ function MiniGroup({
   boardId: string;
   nodes: GroupedMiniNode[];
   nativeStack?: BoardNodePreview[] | null;
+  /** Total agents in this group (including folded ones) for the hub count chip. */
+  hubCount?: number;
   now: number;
   draggingNodeId: string | null;
   isDropHighlight: boolean;
@@ -543,7 +569,7 @@ function MiniGroup({
         class={`gb-mini-hub is-${kind}${hasActive ? " is-active" : ""}${hasStreaming ? " is-streaming" : ""}`}
         style={{ left: `${MINI_HUB_X}px`, top: `${MINI_HUB_Y}px` }}
         title={kind === "agy" ? "AGY" : "Pi"}
-        aria-label={kind === "agy" ? "AGY" : "Pi"}
+        aria-label={`${kind === "agy" ? "AGY" : "Pi"}${hubCount > 0 ? ` ${hubCount}` : ""}`}
       >
         <span class="gb-mini-hub-halo" aria-hidden="true" />
         {hasActive ? (
@@ -558,6 +584,11 @@ function MiniGroup({
             <DirectHubIcon size={18} />
           )}
         </span>
+        {hubCount > 0 ? (
+          <span class="gb-mini-hub-count" aria-hidden="true">
+            {hubCount}
+          </span>
+        ) : null}
       </div>
 
       <div
@@ -735,6 +766,8 @@ export function GlobalBoardsView({
   onBindBoard,
   onUnbindBoard,
   onRefreshConversations,
+  onHideConversation,
+  onRestoreHidden,
   onOpenHistory,
   onCloseGlobal,
   onMoveNode,
@@ -759,7 +792,7 @@ export function GlobalBoardsView({
   const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
   const [bindPopoverBoardId, setBindPopoverBoardId] = useState<string | null>(null);
   const [headerBindOpen, setHeaderBindOpen] = useState(false);
-  const [headerBindRefreshing, setHeaderBindRefreshing] = useState(false);
+  const { phase: headerBindPhase, run: runHeaderBindRefresh } = useRefreshPhase();
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [inlineCreateMenuOpen, setInlineCreateMenuOpen] = useState(false);
   const [justBoundId, setJustBoundId] = useState<string | null>(null);
@@ -1271,10 +1304,7 @@ export function GlobalBoardsView({
 
       if (topBindOpen && !pending.didRefresh && onRefreshConversations) {
         pending.didRefresh = true;
-        setHeaderBindRefreshing(true);
-        Promise.resolve(onRefreshConversations()).finally(() => {
-          setHeaderBindRefreshing(false);
-        });
+        void runHeaderBindRefresh(() => onRefreshConversations());
       }
 
       let topBindHover: string | null = null;
@@ -1579,12 +1609,12 @@ export function GlobalBoardsView({
       canDropNode(board.boardId, null, altPressed);
     const allNodes = board.nodes ?? [];
     const sortedAll = [...allNodes].sort((a, b) => {
-      const aEng = a.engine === "agy_native" ? 1 : 0;
-      const bEng = b.engine === "agy_native" ? 1 : 0;
-      if (aEng !== bEng) return aEng - bEng;
       const aAct = isActiveStatus(a.status) ? 1 : 0;
       const bAct = isActiveStatus(b.status) ? 1 : 0;
       if (aAct !== bAct) return bAct - aAct;
+      const aEng = a.engine === "agy_native" ? 1 : 0;
+      const bEng = b.engine === "agy_native" ? 1 : 0;
+      if (aEng !== bEng) return aEng - bEng;
       if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
       return a.handle.localeCompare(b.handle);
     });
@@ -1606,19 +1636,36 @@ export function GlobalBoardsView({
         ? [...piNodesAll, ...activeOrRecentNative]
         : sortedAll;
     const isCardExpanded = Boolean(expandedCardIds[board.boardId]);
-    const visibleNodes = isCardExpanded
-      ? sorted
-      : sorted.slice(0, MAX_GLOBAL_NODES_PER_BOARD);
-    const overflowNodes = isCardExpanded
-      ? []
-      : sorted.slice(MAX_GLOBAL_NODES_PER_BOARD);
     const nodes = allNodes;
-    const { agy, direct } = groupBoardNodes(visibleNodes);
-    const totalRowsWithStack = visibleNodes.length + (stackedNative.length > 0 ? 1 : 0);
-    const compactNativeInFooter = stackedNative.length > 0 && totalRowsWithStack > 3;
-    const agyHasNativeStack = stackedNative.length > 0 && !compactNativeInFooter;
+    const { agy: agyAll, direct: directAll } = groupBoardNodes(sorted);
+    // Row budget: AGY group (incl. its native deck row) first, Pi keeps >= 2 rows, rest -> "+N more".
+    const agyHasNativeStack = stackedNative.length > 0;
+    const deckRows = agyHasNativeStack ? 1 : 0;
+    const { agyShown, directShown } = allocateMiniRows(
+      agyAll.length,
+      directAll.length,
+      deckRows,
+      isCardExpanded,
+    );
+    const agy = agyAll.slice(0, agyShown);
+    const direct = directAll.slice(0, directShown);
+    const overflowNodes = [
+      ...agyAll.slice(agyShown),
+      ...directAll.slice(directShown),
+    ].map((entry) => entry.node);
+    const collapsedBudget = allocateMiniRows(agyAll.length, directAll.length, deckRows, false);
+    const canShowLess =
+      isCardExpanded &&
+      agyAll.length + directAll.length > collapsedBudget.agyShown + collapsedBudget.directShown;
+    const agyHubCount = agyAll.length + stackedNative.length;
+    const directHubCount = directAll.length;
     const showAgyGroup = agy.length > 0 || agyHasNativeStack;
     const updatedLabel = formatRelativeTime(board.updatedAt, now);
+    const boardWsBase = folderBasenameCompact(board.workspaceCwd);
+    const boardWsLabel =
+      boardWsBase && boardWsBase.toLowerCase() !== board.title.trim().toLowerCase()
+        ? boardWsBase
+        : "";
     const boundId = board.boundConversationId ?? null;
     const boundState = board.boundConversationState ?? "unknown";
     const boundStale = Boolean(
@@ -1633,7 +1680,7 @@ export function GlobalBoardsView({
       <div
         key={board.boardId}
         data-board-id={board.boardId}
-        class={`gb-card${isCurrent ? " is-current" : ""}${isJustCreated ? " is-just-created" : ""}${isJustBound ? " is-just-bound" : ""}${isRenaming ? " is-renaming" : ""}${isBindPopOpen ? " has-bind-open" : ""}${isBoardDragging ? " is-board-dragging" : ""}${isReorderOver ? " is-reorder-target" : ""}${isNeutralDrop ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
+        class={`gb-card${isCardExpanded ? " is-card-expanded" : ""}${isCurrent ? " is-current" : ""}${isJustCreated ? " is-just-created" : ""}${isJustBound ? " is-just-bound" : ""}${isRenaming ? " is-renaming" : ""}${isBindPopOpen ? " has-bind-open" : ""}${isBoardDragging ? " is-board-dragging" : ""}${isReorderOver ? " is-reorder-target" : ""}${isNeutralDrop ? (altPressed ? " is-drop-fork" : " is-drop-move") : ""}`}
         onPointerDown={(e) => handleCardPointerDown(board.boardId, e)}
         onClick={() => {
           if (Date.now() < suppressCardClickUntilRef.current) return;
@@ -1703,6 +1750,11 @@ export function GlobalBoardsView({
                 >
                   {board.title}
                 </span>
+                {boardWsLabel ? (
+                  <span class="gb-card-ws" aria-label={`Workspace ${boardWsLabel}`}>
+                    {boardWsLabel}
+                  </span>
+                ) : null}
                 {updatedLabel ? (
                   <span class="gb-card-updated">{updatedLabel}</span>
                 ) : null}
@@ -1734,7 +1786,7 @@ export function GlobalBoardsView({
                 <button
                   type="button"
                   class="pi-del-cancel-btn"
-                  title="Cancel"
+                  data-tip="Cancel"
                   aria-label="Cancel delete"
                   onClick={() => setConfirmDeleteId(null)}
                 >
@@ -1743,7 +1795,7 @@ export function GlobalBoardsView({
                 <button
                   type="button"
                   class="pi-del-confirm-pill"
-                  title="Confirm delete board"
+                  data-tip="Confirm delete board"
                   aria-label={`Confirm delete ${board.title}`}
                   onClick={() => {
                     setConfirmDeleteId(null);
@@ -1773,7 +1825,7 @@ export function GlobalBoardsView({
                   <button
                     type="button"
                     class="gb-card-act-btn"
-                    title={isCurrent ? "Rename board (Space)" : "Rename board"}
+                    data-tip={isCurrent ? "Rename board (Space)" : "Rename board"}
                     aria-label={`Rename ${board.title}`}
                     onClick={() => {
                       setConfirmDeleteId(null);
@@ -1787,7 +1839,7 @@ export function GlobalBoardsView({
                     <button
                       type="button"
                       class="gb-card-act-btn"
-                      title="Archive board"
+                      data-tip="Archive board"
                       aria-label={`Archive ${board.title}`}
                       onClick={() => {
                         setRenamingId(null);
@@ -1801,7 +1853,7 @@ export function GlobalBoardsView({
                   <button
                     type="button"
                     class="gb-card-act-btn is-del"
-                    title="Delete board"
+                    data-tip="Delete board"
                     aria-label={`Delete ${board.title}`}
                     onClick={() => {
                       setRenamingId(null);
@@ -1845,6 +1897,7 @@ export function GlobalBoardsView({
                   boardId={board.boardId}
                   nodes={agy}
                   nativeStack={agyHasNativeStack ? stackedNative : null}
+                  hubCount={agyHubCount}
                   now={now}
                   draggingNodeId={drag?.nodeId ?? null}
                   isDropHighlight={
@@ -1900,6 +1953,7 @@ export function GlobalBoardsView({
                   kind="direct"
                   boardId={board.boardId}
                   nodes={direct}
+                  hubCount={directHubCount}
                   now={now}
                   draggingNodeId={drag?.nodeId ?? null}
                   isDropHighlight={
@@ -1967,7 +2021,7 @@ export function GlobalBoardsView({
                   </span>
                   <span class="gb-overflow-count">+{overflowNodes.length} more</span>
                 </button>
-              ) : isCardExpanded && sorted.length > MAX_GLOBAL_NODES_PER_BOARD ? (
+              ) : canShowLess ? (
                 <button
                   type="button"
                   class="gb-overflow-pill"
@@ -1998,7 +2052,7 @@ export function GlobalBoardsView({
               <button
                 type="button"
                 class={`gb-bind-icon-btn${boundId ? " is-linked" : " is-unlinked"}${boundDeleted ? " is-deleted" : boundStale ? " is-stale" : ""}${isJustBound ? " is-just-bound" : ""}`}
-                title={
+                data-tip={
                   boundId
                     ? boundDeleted
                       ? `Deleted AGY conversation: ${boundTitle} — click to rebind or unbind`
@@ -2031,6 +2085,7 @@ export function GlobalBoardsView({
                   currentBoundStale={boundStale}
                   currentBoundState={boundState}
                   currentBoardId={board.boardId}
+                  currentWorkspaceCwd={board.workspaceCwd}
                   align="left"
                   direction="up"
                   onSelectConversation={(conv) => {
@@ -2046,30 +2101,12 @@ export function GlobalBoardsView({
                       : undefined
                   }
                   onRefresh={onRefreshConversations}
+                  onHideConversation={onHideConversation}
+                  onRestoreHidden={onRestoreHidden}
                   onClose={() => setBindPopoverBoardId(null)}
                 />
               ) : null}
             </div>
-            {compactNativeInFooter ? (
-              <button
-                type="button"
-                class="gb-native-footer-chip"
-                aria-label={`Expand ${stackedNative.length} stacked native subagents`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setExpandedNativeCardIds((prev) => ({
-                    ...prev,
-                    [board.boardId]: true,
-                  }));
-                }}
-              >
-                <AntigravityHubIcon size={11} />
-                <span>{stackedNative.length}</span>
-                {stackedNative.length > 1 ? (
-                  <span class="gb-native-footer-extra">· +{stackedNative.length - 1}</span>
-                ) : null}
-              </button>
-            ) : null}
           </div>
 
           {/* Bottom split Move to [icon] dock overlaid in-place with zero height shift */}
@@ -2142,7 +2179,7 @@ export function GlobalBoardsView({
           <button
             type="button"
             class="pi-icon-btn gb-home-btn"
-            title="Return to current board (Esc)"
+            data-tip="Return to current board (Esc / ⌥])"
             aria-label="Global boards overview"
             onClick={() => onCloseGlobal?.()}
           >
@@ -2194,7 +2231,7 @@ export function GlobalBoardsView({
                         : " is-linked"
                     : " is-unlinked"
               }${justBoundId && justBoundId === currentBoardId ? " is-just-bound" : ""}`}
-              title={
+              data-tip={
                 activeBoardObj
                   ? activeBoardBoundId
                     ? activeBoardBoundDeleted
@@ -2240,6 +2277,7 @@ export function GlobalBoardsView({
                 currentBoundStale={activeBoardBoundStale}
                 currentBoundState={activeBoardBoundState}
                 currentBoardId={activeBoardObj.boardId}
+                currentWorkspaceCwd={activeBoardObj.workspaceCwd}
                 align="center"
                 direction="down"
                 onSelectConversation={(conv) => {
@@ -2255,6 +2293,8 @@ export function GlobalBoardsView({
                     : undefined
                 }
                 onRefresh={onRefreshConversations}
+                onHideConversation={onHideConversation}
+                onRestoreHidden={onRestoreHidden}
                 onClose={() => setHeaderBindOpen(false)}
               />
             ) : null}
@@ -2274,9 +2314,20 @@ export function GlobalBoardsView({
                       ? `Rebind "${draggedBoardObj.title}"`
                       : `Bind "${draggedBoardObj.title}"`}
                   </span>
-                  {headerBindRefreshing ? (
-                    <span class="agy-bind-refresh-btn is-spinning" aria-hidden="true">
-                      <RefreshIcon size={11} />
+                  {headerBindPhase !== "idle" ? (
+                    <span
+                      class={`agy-bind-refresh-btn is-${headerBindPhase}`}
+                      role="status"
+                      aria-live="polite"
+                      aria-label={
+                        headerBindPhase === "spinning"
+                          ? "Refreshing AGY conversations"
+                          : headerBindPhase === "done"
+                            ? "Refreshed"
+                            : "Refresh failed"
+                      }
+                    >
+                      <RefreshGlyph phase={headerBindPhase} size={11} />
                     </span>
                   ) : null}
                 </div>
@@ -2335,7 +2386,7 @@ export function GlobalBoardsView({
                                 <span>{conv.nativeSubagentCount} native</span>
                               ) : null}
                               {conv.updatedAt > 0 ? (
-                                <span>{formatAgeShort(conv.updatedAt)}</span>
+                                <span>{formatAgeShort(conv.updatedAt, now)}</span>
                               ) : null}
                             </div>
                           </div>
@@ -2355,7 +2406,7 @@ export function GlobalBoardsView({
               type="button"
               class={`gb-archived-toggle${showArchived ? " is-active" : ""}`}
               aria-pressed={showArchived}
-              title={showArchived ? "Back to active boards" : "View archived boards"}
+              data-tip={showArchived ? "Back to active boards" : "View archived boards"}
               onClick={() => {
                 setConfirmDeleteId(null);
                 setConfirmPrune(false);
@@ -2372,7 +2423,7 @@ export function GlobalBoardsView({
                 <button
                   type="button"
                   class="pi-del-cancel-btn"
-                  title="Cancel"
+                  data-tip="Cancel"
                   aria-label="Cancel prune empty boards"
                   onClick={() => setConfirmPrune(false)}
                 >
@@ -2381,7 +2432,7 @@ export function GlobalBoardsView({
                 <button
                   type="button"
                   class="pi-del-confirm-pill"
-                  title="Confirm prune empty boards"
+                  data-tip="Confirm prune empty boards"
                   aria-label={`Confirm prune ${emptyCount} empty boards`}
                   onClick={() => {
                     setConfirmPrune(false);
@@ -2395,7 +2446,7 @@ export function GlobalBoardsView({
               <button
                 type="button"
                 class="gb-prune-btn"
-                title="Delete empty boards"
+                data-tip="Delete empty boards"
                 onClick={() => {
                   setConfirmDeleteId(null);
                   setConfirmPrune(true);
@@ -2410,7 +2461,7 @@ export function GlobalBoardsView({
               <button
                 type="button"
                 class="pi-icon-btn"
-                title="New board (⌘N)"
+                data-tip="New board (⌘N)"
                 aria-label="Create new board"
                 aria-haspopup="menu"
                 aria-expanded={createMenuOpen}
@@ -2463,7 +2514,7 @@ export function GlobalBoardsView({
           <button
             type="button"
             class="pi-icon-btn"
-            title="Session History (⌘K)"
+            data-tip="Session History (⌘K)"
             aria-label="Open Session History"
             onClick={onOpenHistory}
           >
@@ -2533,6 +2584,11 @@ export function GlobalBoardsView({
                       <div class="gb-card-header">
                         <div class="gb-card-title-wrap">
                           <span class="gb-card-title">{board.title}</span>
+                          {folderBasenameCompact(board.workspaceCwd) &&
+                          folderBasenameCompact(board.workspaceCwd).toLowerCase() !==
+                            board.title.trim().toLowerCase() ? (
+                            <span class="gb-card-ws">{folderBasenameCompact(board.workspaceCwd)}</span>
+                          ) : null}
                           <span class={`gb-archive-reason-pill ${reasonCls}`}>
                             {reasonLabel}
                           </span>

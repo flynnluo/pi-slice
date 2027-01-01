@@ -13,6 +13,45 @@ const SYNC_LIST_TIMEOUT: Duration = Duration::from_millis(2500);
 const ASYNC_TIMEOUT: Duration = Duration::from_millis(3000);
 const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
 
+/// Structured, secret-free error explaining why `ConversationService` could not be queried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConversationFetchError {
+    EnvMissing,
+    ConnectFailed(String),
+    HttpStatus(u16, String),
+    Timeout,
+    ParseError(String),
+}
+
+impl ConversationFetchError {
+    pub fn code(&self) -> String {
+        match self {
+            Self::EnvMissing => "env_missing".to_string(),
+            Self::ConnectFailed(_) => "connect_failed".to_string(),
+            Self::HttpStatus(code, _) => format!("http_{code}"),
+            Self::Timeout => "timeout".to_string(),
+            Self::ParseError(_) => "parse_error".to_string(),
+        }
+    }
+
+    pub fn detail(&self) -> String {
+        match self {
+            Self::EnvMissing => "LS address/CSRF env not provided to plugin process".to_string(),
+            Self::ConnectFailed(msg) => util::truncate_chars(msg, 120),
+            Self::HttpStatus(code, body) => {
+                let clean = body.trim();
+                if clean.is_empty() {
+                    format!("HTTP {code}")
+                } else {
+                    format!("HTTP {code}: {}", util::truncate_chars(clean, 96))
+                }
+            }
+            Self::Timeout => "ConversationService request timed out".to_string(),
+            Self::ParseError(msg) => util::truncate_chars(msg, 120),
+        }
+    }
+}
+
 /// Non-secret metadata fetched from Antigravity's local `ConversationService`.
 /// CSRF tokens are read solely from process env in memory and NEVER persisted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -54,6 +93,19 @@ fn connect_sync_ipv4_first(addr: &str, timeout: Duration) -> Option<TcpStream> {
         }
     }
     None
+}
+
+/// `(address_present, token_present)` for diagnostics — never exposes the values.
+pub fn ls_env_presence() -> (bool, bool) {
+    let present = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+    };
+    (
+        present("ANTIGRAVITY_LS_ADDRESS"),
+        present("ANTIGRAVITY_CSRF_TOKEN"),
+    )
 }
 
 fn read_ls_env() -> Option<(String, String)> {
@@ -117,17 +169,32 @@ fn decode_chunked(raw: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn parse_http_json_response(raw: &[u8]) -> Option<Value> {
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+fn parse_http_json_response_result(raw: &[u8]) -> Result<Value, ConversationFetchError> {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| ConversationFetchError::ParseError("Malformed HTTP response".to_string()))?;
     let header_bytes = &raw[..split];
     let body_bytes = &raw[split + 4..];
-    let header_str = std::str::from_utf8(header_bytes).ok()?;
-    let status_line = header_str.lines().next()?;
+    let header_str = std::str::from_utf8(header_bytes)
+        .map_err(|_| ConversationFetchError::ParseError("Non-UTF8 HTTP headers".to_string()))?;
+    let status_line = header_str
+        .lines()
+        .next()
+        .ok_or_else(|| ConversationFetchError::ParseError("Missing HTTP status line".to_string()))?;
     let mut parts = status_line.split_whitespace();
-    let _http = parts.next()?;
-    let code: u16 = parts.next()?.parse().ok()?;
+    let _http = parts.next();
+    let code: u16 = parts
+        .next()
+        .ok_or_else(|| ConversationFetchError::ParseError("Missing HTTP status code".to_string()))?
+        .parse()
+        .map_err(|_| ConversationFetchError::ParseError("Invalid HTTP status code".to_string()))?;
     if !(200..300).contains(&code) {
-        return None;
+        let preview = String::from_utf8_lossy(&body_bytes[..body_bytes.len().min(256)])
+            .replace(['\r', '\n'], " ")
+            .trim()
+            .to_string();
+        return Err(ConversationFetchError::HttpStatus(code, preview));
     }
 
     let is_chunked = header_str.lines().skip(1).any(|line| {
@@ -138,11 +205,20 @@ fn parse_http_json_response(raw: &[u8]) -> Option<Value> {
     });
 
     if is_chunked {
-        let decoded = decode_chunked(body_bytes)?;
-        serde_json::from_slice::<Value>(&decoded).ok()
+        let decoded = decode_chunked(body_bytes).ok_or_else(|| {
+            ConversationFetchError::ParseError("Invalid chunked HTTP body".to_string())
+        })?;
+        serde_json::from_slice::<Value>(&decoded)
+            .map_err(|e| ConversationFetchError::ParseError(format!("Invalid JSON body: {e}")))
     } else {
-        serde_json::from_slice::<Value>(body_bytes).ok()
+        serde_json::from_slice::<Value>(body_bytes)
+            .map_err(|e| ConversationFetchError::ParseError(format!("Invalid JSON body: {e}")))
     }
+}
+
+#[cfg(test)]
+fn parse_http_json_response(raw: &[u8]) -> Option<Value> {
+    parse_http_json_response_result(raw).ok()
 }
 
 fn parse_conversation_object(obj: &Value) -> Option<RemoteConversationMeta> {
@@ -244,60 +320,130 @@ pub fn get_conversation_sync(conv_id: &str) -> Option<RemoteConversationMeta> {
     let mut limited = stream.take(MAX_HTTP_BODY_BYTES as u64);
     limited.read_to_end(&mut resp).ok()?;
 
-    let val = parse_http_json_response(&resp)?;
+    let val = parse_http_json_response_result(&resp).ok()?;
     let conv_obj = val.get("conversation").unwrap_or(&val);
     parse_conversation_object(conv_obj)
 }
 
-/// Synchronously queries `ConversationService/ListConversations` for top-level conversations
-/// (including archived ones so callers can distinguish live vs archived vs deleted). Returns `None`
-/// when env is missing or the LS API is unreachable (distinguishing unreachable from `Some(vec![])`).
-pub fn list_top_level_conversations_sync(page_size: usize) -> Option<Vec<RemoteConversationMeta>> {
-    let (addr, token) = read_ls_env()?;
-    let mut stream = connect_sync_ipv4_first(&addr, SYNC_LIST_TIMEOUT)?;
-    let clamped = page_size.clamp(1, 100);
-    let body = json!({
-        "pageSize": clamped,
+/// Maximum number of `ListConversations` pages followed per snapshot (100 rows each).
+const MAX_LIST_PAGES: usize = 5;
+
+fn list_request_body(page_size: usize, page_token: Option<&str>) -> String {
+    let mut body = json!({
+        "pageSize": page_size.clamp(1, 100),
         "parentConversationId": "",
         "includeArchived": true
-    })
-    .to_string();
+    });
+    if let Some(tok) = page_token.map(str::trim).filter(|t| !t.is_empty()) {
+        body["pageToken"] = json!(tok);
+    }
+    body.to_string()
+}
+
+/// Extracts `(top-level conversations, nextPageToken)` from one `ListConversations` response.
+fn parse_list_page(
+    val: &Value,
+) -> Result<(Vec<RemoteConversationMeta>, Option<String>), ConversationFetchError> {
+    let arr = val
+        .get("conversations")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            ConversationFetchError::ParseError("Missing `conversations` array".to_string())
+        })?;
+    let next = val
+        .get("nextPageToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(ToString::to_string);
+    Ok((
+        arr.iter()
+            .filter_map(parse_conversation_object)
+            .filter(|c| c.parent_conversation_id.is_none())
+            .collect(),
+        next,
+    ))
+}
+
+/// Synchronously queries `ConversationService/ListConversations` (following `nextPageToken`
+/// for up to 5 pages) returning structured failure info.
+pub fn list_top_level_conversations_sync_result(
+    page_size: usize,
+) -> Result<Vec<RemoteConversationMeta>, ConversationFetchError> {
+    let mut all = Vec::new();
+    let mut token: Option<String> = None;
+    for _ in 0..MAX_LIST_PAGES {
+        let (mut page, next) = list_page_sync(page_size, token.as_deref())?;
+        all.append(&mut page);
+        match next {
+            Some(t) => token = Some(t),
+            None => break,
+        }
+    }
+    Ok(all)
+}
+
+fn list_page_sync(
+    page_size: usize,
+    page_token: Option<&str>,
+) -> Result<(Vec<RemoteConversationMeta>, Option<String>), ConversationFetchError> {
+    let (addr, token) = read_ls_env().ok_or(ConversationFetchError::EnvMissing)?;
+    let mut stream = connect_sync_ipv4_first(&addr, SYNC_LIST_TIMEOUT).ok_or_else(|| {
+        ConversationFetchError::ConnectFailed(format!("Cannot connect to {addr}"))
+    })?;
+    let body = list_request_body(page_size, page_token);
     let req = build_http_request(
         &addr,
         "/product.v1.ConversationService/ListConversations",
         &token,
         &body,
     );
-    stream.write_all(req.as_bytes()).ok()?;
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| ConversationFetchError::ConnectFailed(e.to_string()))?;
     let _ = stream.flush();
 
     let mut resp = Vec::new();
     let mut limited = stream.take(MAX_HTTP_BODY_BYTES as u64);
-    limited.read_to_end(&mut resp).ok()?;
+    limited
+        .read_to_end(&mut resp)
+        .map_err(|e| ConversationFetchError::ConnectFailed(e.to_string()))?;
 
-    let val = parse_http_json_response(&resp)?;
-    let arr = val.get("conversations").and_then(Value::as_array)?;
-    Some(
-        arr.iter()
-            .filter_map(parse_conversation_object)
-            .filter(|c| c.parent_conversation_id.is_none())
-            .collect(),
-    )
+    let val = parse_http_json_response_result(&resp)?;
+    parse_list_page(&val)
 }
 
-/// Asynchronously queries `ConversationService/ListConversations` for top-level conversations
-/// (including archived ones; bounded 1500ms timeout). Returns `None` when unreachable / env missing.
-pub async fn list_top_level_conversations_async(
+/// Synchronously queries `ConversationService/ListConversations` for top-level conversations
+/// (including archived ones so callers can distinguish live vs archived vs deleted). Returns `None`
+/// when env is missing or the LS API is unreachable (distinguishing unreachable from `Some(vec![])`).
+pub fn list_top_level_conversations_sync(page_size: usize) -> Option<Vec<RemoteConversationMeta>> {
+    list_top_level_conversations_sync_result(page_size).ok()
+}
+
+/// Asynchronously queries `ConversationService/ListConversations` (following `nextPageToken`
+/// for up to 5 pages) returning structured failure info.
+pub async fn list_top_level_conversations_async_result(
     page_size: usize,
-) -> Option<Vec<RemoteConversationMeta>> {
-    let (addr, token) = read_ls_env()?;
-    let clamped = page_size.clamp(1, 100);
-    let body = json!({
-        "pageSize": clamped,
-        "parentConversationId": "",
-        "includeArchived": true
-    })
-    .to_string();
+) -> Result<Vec<RemoteConversationMeta>, ConversationFetchError> {
+    let mut all = Vec::new();
+    let mut token: Option<String> = None;
+    for _ in 0..MAX_LIST_PAGES {
+        let (mut page, next) = list_page_async(page_size, token.as_deref()).await?;
+        all.append(&mut page);
+        match next {
+            Some(t) => token = Some(t),
+            None => break,
+        }
+    }
+    Ok(all)
+}
+
+async fn list_page_async(
+    page_size: usize,
+    page_token: Option<&str>,
+) -> Result<(Vec<RemoteConversationMeta>, Option<String>), ConversationFetchError> {
+    let (addr, token) = read_ls_env().ok_or(ConversationFetchError::EnvMissing)?;
+    let body = list_request_body(page_size, page_token);
     let req = build_http_request(
         &addr,
         "/product.v1.ConversationService/ListConversations",
@@ -307,9 +453,12 @@ pub async fn list_top_level_conversations_async(
 
     let addrs = resolve_addrs_ipv4_first(&addr);
     if addrs.is_empty() {
-        return None;
+        return Err(ConversationFetchError::ConnectFailed(format!(
+            "Unable to resolve {addr}"
+        )));
     }
 
+    let addr_label = addr.clone();
     let result = tokio::time::timeout(ASYNC_TIMEOUT, async move {
         let mut connected = None;
         for sock in addrs {
@@ -318,31 +467,66 @@ pub async fn list_top_level_conversations_async(
                 break;
             }
         }
-        let mut stream = connected?;
-        stream.write_all(req.as_bytes()).await.ok()?;
-        stream.flush().await.ok()?;
+        let mut stream = connected.ok_or_else(|| {
+            ConversationFetchError::ConnectFailed(format!("Cannot connect to {addr_label}"))
+        })?;
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .map_err(|e| ConversationFetchError::ConnectFailed(e.to_string()))?;
+        stream
+            .flush()
+            .await
+            .map_err(|e| ConversationFetchError::ConnectFailed(e.to_string()))?;
         let mut resp = Vec::new();
         let mut limited = stream.take(MAX_HTTP_BODY_BYTES as u64);
-        limited.read_to_end(&mut resp).await.ok()?;
-        parse_http_json_response(&resp)
+        limited
+            .read_to_end(&mut resp)
+            .await
+            .map_err(|e| ConversationFetchError::ConnectFailed(e.to_string()))?;
+        parse_http_json_response_result(&resp)
     })
     .await;
 
-    let Ok(Some(val)) = result else {
-        return None;
+    let val = match result {
+        Ok(inner) => inner?,
+        Err(_) => return Err(ConversationFetchError::Timeout),
     };
-    let arr = val.get("conversations").and_then(Value::as_array)?;
-    Some(
-        arr.iter()
-            .filter_map(parse_conversation_object)
-            .filter(|c| c.parent_conversation_id.is_none())
-            .collect(),
-    )
+    parse_list_page(&val)
+}
+
+/// Asynchronously queries `ConversationService/ListConversations` for top-level conversations
+/// (including archived ones; bounded 3000ms timeout). Returns `None` when unreachable / env missing.
+pub async fn list_top_level_conversations_async(
+    page_size: usize,
+) -> Option<Vec<RemoteConversationMeta>> {
+    list_top_level_conversations_async_result(page_size).await.ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_pages_expose_next_token_and_request_body_carries_it() {
+        let val: Value = serde_json::from_str(
+            r#"{"conversations":[{"id":"a","annotations":{"title":"A"}},{"id":"child","metadata":{"parentConversationId":"a"}}],"nextPageToken":"tok-2"}"#,
+        )
+        .unwrap();
+        let (page, next) = parse_list_page(&val).unwrap();
+        assert_eq!(page.len(), 1, "child conversations are filtered out");
+        assert_eq!(next.as_deref(), Some("tok-2"));
+
+        let last: Value = serde_json::from_str(r#"{"conversations":[]}"#).unwrap();
+        assert_eq!(parse_list_page(&last).unwrap().1, None);
+
+        let first_body: Value = serde_json::from_str(&list_request_body(100, None)).unwrap();
+        assert!(first_body.get("pageToken").is_none());
+        assert_eq!(first_body["includeArchived"], true);
+        let next_body: Value =
+            serde_json::from_str(&list_request_body(100, Some("tok-2"))).unwrap();
+        assert_eq!(next_body["pageToken"], "tok-2");
+    }
 
     #[test]
     fn parses_content_length_and_chunked_responses() {
@@ -385,7 +569,10 @@ mod tests {
 
     #[test]
     fn rejects_non_2xx_http_responses() {
-        let raw = b"HTTP/1.1 403 Forbidden\r\n\r\n{\"error\":\"denied\"}";
+        let raw = b"HTTP/1.1 403 Forbidden\r\n\r\nPort 57168 not allowed for HTTP";
         assert!(parse_http_json_response(raw).is_none());
+        let err = parse_http_json_response_result(raw).unwrap_err();
+        assert_eq!(err.code(), "http_403");
+        assert!(err.detail().contains("Port 57168 not allowed for HTTP"));
     }
 }

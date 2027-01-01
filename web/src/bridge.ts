@@ -127,11 +127,19 @@ function parseOpenHintFromRecord(raw: unknown): PiOpenHint | null {
         ? obj.focus_handle
         : undefined;
 
+  const conversationId =
+    typeof obj.conversation_id === "string" && obj.conversation_id
+      ? obj.conversation_id
+      : typeof obj.conversationId === "string" && obj.conversationId
+        ? obj.conversationId
+        : undefined;
+
   if (!boardId && !workspaceCwd && !focusNodeId && !focusHandle) {
     return null;
   }
   return {
     boardId,
+    ...(conversationId ? { conversationId } : {}),
     ...(workspaceCwd ? { workspaceCwd } : {}),
     ...(focusNodeId ? { focusNodeId } : {}),
     ...(focusHandle ? { focusHandle } : {}),
@@ -270,6 +278,21 @@ export function canUpdateModelContext(): boolean {
 export function canSendMessage(): boolean {
   if (!connected || !appInstance) return false;
   return Boolean(appInstance.getHostCapabilities()?.message);
+}
+
+/** Sends a plain user chat message to the host agent (requires `message` capability). */
+export async function sendChatMessage(text: string): Promise<void> {
+  const app = requireApp();
+  if (!app.getHostCapabilities()?.message) {
+    throw new Error("Sending messages to Antigravity is unavailable in this view.");
+  }
+  const result = await app.sendMessage({
+    role: "user",
+    content: [{ type: "text", text }],
+  });
+  if (result.isError) {
+    throw new Error("Antigravity declined the message request.");
+  }
 }
 
 function requireApp(): McpHostClient {

@@ -1,8 +1,9 @@
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { formatContextPct } from "../bridge";
+import { requestNav } from "../navKeys";
 import { CloseIcon, ComposerStopIcon, ProviderIcon, SendArrowIcon } from "../icons";
-import { authState, agyConversations, clockNow, isNativeNode } from "../store/board";
+import { authState, agyConversations, clockNow, isNativeNode, pendingComposerCommand } from "../store/board";
 import type {
   AgentNodeSummary,
   AgentRole,
@@ -759,6 +760,19 @@ export function CliComposer({
     }
   }, [onDispatch, onNotify]);
 
+  // Consume one-shot composer commands dispatched from error CTAs (e.g. Sign in -> /login <provider>)
+  const pendingCmd = pendingComposerCommand.value;
+  useEffect(() => {
+    if (!pendingCmd) return;
+    pendingComposerCommand.value = null;
+    closeAllOverlays();
+    setText(pendingCmd.endsWith(" ") ? pendingCmd : `${pendingCmd} `);
+    setSelectedIndex(0);
+    window.requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  }, [pendingCmd, closeAllOverlays]);
+
   // Detect live /login or /logout typing so CommandPalette switches seamlessly
   const authTextMatch = /^\/(login|logout)(?:\s+(.*))?$/i.exec(text);
   const activeAuthMode: "login" | "logout" | null = authTextMatch
@@ -1138,7 +1152,7 @@ export function CliComposer({
   );
 
   // Native pi shortcuts: ⌘K (history), Ctrl+P (cycle scoped models), Shift+Tab (cycle thinking),
-  // ⌘[/⌘] (switch sibling handle in Detail), Esc (back to Overview)
+  // Esc (back to Overview). ⌥[ / ⌥] hierarchical navigation lives in navKeys.ts
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
@@ -1173,24 +1187,6 @@ export function CliComposer({
             chosen.id,
             chosen.defaultThinking ?? activeNode?.thinking ?? draftThinking ?? undefined,
           );
-        }
-        return;
-      }
-
-      // ⌘[ / ⌘] or Alt+ArrowLeft/Right -> Switch sibling @handle in Detail view
-      if (
-        activeView === "detail" &&
-        activeNode &&
-        nodes.length > 1 &&
-        (((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "[" || e.key === "]")) ||
-          (e.altKey && !e.metaKey && !e.ctrlKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")))
-      ) {
-        e.preventDefault();
-        const idx = nodes.findIndex((n) => n.nodeId === activeNode.nodeId);
-        if (idx >= 0) {
-          const dir = e.key === "[" || e.key === "ArrowLeft" ? -1 : 1;
-          const next = nodes[(idx + dir + nodes.length) % nodes.length];
-          if (next) onSelectNode(next.nodeId);
         }
         return;
       }
@@ -1392,6 +1388,15 @@ export function CliComposer({
           const rest = spaceIdx >= 0 ? trimmed.slice(spaceIdx + 1).trim() : "";
 
           switch (cmd) {
+            case "/back":
+            case "/forward": {
+              pushHistory(trimmed);
+              setText("");
+              closeAllOverlays();
+              requestNav(cmd === "/back" ? "up" : "down");
+              return;
+            }
+
             case "/global":
             case "/boards": {
               pushHistory(trimmed);
@@ -1881,30 +1886,40 @@ export function CliComposer({
 
             case "/new": {
               pushHistory(trimmed);
-              if (activeNode) {
-                const res = await onDispatch({
-                  action: "new_session",
-                  nodeId: activeNode.nodeId,
-                });
-                if (!res.ok) {
-                  onNotify?.("error", res.error || "Failed to reset session");
-                  return;
-                }
-                onNotify?.("info", `Started fresh session on @${activeNode.handle}`);
-              } else {
-                const res = await onDispatch({
-                  action: "spawn_direct",
-                  workspaceCwd,
-                  mode: draftMode ?? "write",
-                  model: draftModel ?? undefined,
-                  thinking: draftThinking ?? undefined,
-                });
-                if (!res.ok) {
-                  onNotify?.("error", res.error || "Failed to create session");
-                  return;
-                }
-                if (res.node) onSelectNode(res.node.nodeId);
+              const res = await onDispatch({
+                action: "spawn_direct",
+                workspaceCwd,
+                mode: activeNode?.mode ?? draftMode ?? "write",
+                model: activeNode?.model ?? draftModel ?? undefined,
+                thinking: activeNode?.thinking ?? draftThinking ?? undefined,
+              });
+              if (!res.ok) {
+                onNotify?.("error", res.error || "Failed to create new conversation");
+                return;
               }
+              if (res.node) {
+                onNotify?.("info", `Created @${res.node.handle}`);
+                onSelectNode(res.node.nodeId);
+              }
+              setText("");
+              return;
+            }
+
+            case "/reset": {
+              if (!activeNode) {
+                onNotify?.("warning", "Open a node to reset its conversation");
+                return;
+              }
+              pushHistory(trimmed);
+              const res = await onDispatch({
+                action: "new_session",
+                nodeId: activeNode.nodeId,
+              });
+              if (!res.ok) {
+                onNotify?.("error", res.error || "Failed to reset conversation");
+                return;
+              }
+              onNotify?.("info", `Reset @${activeNode.handle} to a clean session`);
               setText("");
               return;
             }

@@ -639,6 +639,7 @@ mod tests {
             hidden_native_count: 0,
             bound_conversation_id: None,
             bound_conversation_title: None,
+            title_source: crate::domain::BoardTitleSource::Default,
             bound_conversation_stale: false,
             bound_conversation_state: crate::domain::BoundConversationState::Unknown,
             archived: false,

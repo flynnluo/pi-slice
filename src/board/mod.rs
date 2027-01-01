@@ -8,8 +8,8 @@ use std::sync::RwLock;
 
 use crate::domain::{
     AgentNodeSummary, BoardArchiveReason, BoardEvent, BoardListEntry, BoardNodePreview,
-    BoardSnapshot, BoundConversationState, LiveActivity, NodeStatus, ParentKind, PeerEdge,
-    WorktreeInfo,
+    BoardSnapshot, BoardTitleSource, BoundConversationState, LiveActivity, NodeStatus, ParentKind,
+    PeerEdge, WorktreeInfo,
 };
 use crate::util;
 
@@ -97,6 +97,51 @@ fn is_default_board_title(title: &str, workspace_cwd: &str) -> bool {
     false
 }
 
+/// Applies a bound-conversation title to `board` honoring `title_source` precedence.
+/// Returns `true` when `board.title` or `board.title_source` changed.
+fn apply_bound_title(
+    board: &mut BoardSnapshot,
+    cleaned: &str,
+    live: bool,
+    conv_changed: bool,
+) -> bool {
+    if board.title_source == BoardTitleSource::Manual {
+        return false;
+    }
+    if !live && !conv_changed && board.title_source == BoardTitleSource::BoundLive {
+        return false;
+    }
+    let next = util::truncate_chars(cleaned, 64);
+    let next_src = if live {
+        BoardTitleSource::BoundLive
+    } else {
+        BoardTitleSource::BoundFallback
+    };
+    let mut changed = false;
+    if board.title != next {
+        board.title = next;
+        changed = true;
+    }
+    if board.title_source != next_src {
+        board.title_source = next_src;
+        changed = true;
+    }
+    changed
+}
+
+/// Reverts an auto-derived bound title back to the workspace basename (manual titles stay).
+fn revert_auto_title(board: &mut BoardSnapshot) -> bool {
+    if matches!(
+        board.title_source,
+        BoardTitleSource::Default | BoardTitleSource::Manual
+    ) {
+        return false;
+    }
+    board.title = derive_board_title(&board.workspace_cwd, false);
+    board.title_source = BoardTitleSource::Default;
+    true
+}
+
 fn allocate_unique_board_title(
     boards: &HashMap<String, BoardSnapshot>,
     base_title: String,
@@ -161,6 +206,19 @@ impl BoardManager {
                 dirty = true;
             } else if board.title == "Pending board" {
                 board.title = derive_board_title(&board.workspace_cwd, false);
+                dirty = true;
+            }
+            // v0.5.0-rc1 migration: infer `title_source` for boards persisted before the field existed.
+            if board.title_source == BoardTitleSource::Default
+                && !is_default_board_title(&board.title, &board.workspace_cwd)
+            {
+                board.title_source = if board.bound_conversation_title.as_deref()
+                    == Some(board.title.as_str())
+                {
+                    BoardTitleSource::BoundFallback
+                } else {
+                    BoardTitleSource::Manual
+                };
                 dirty = true;
             }
             // Legacy migration: UUID-keyed boards from v0.3.0 automatically record bound_conversation_id.
@@ -267,6 +325,7 @@ impl BoardManager {
                     nodes,
                     bound_conversation_id: b.bound_conversation_id.clone(),
                     bound_conversation_title: b.bound_conversation_title.clone(),
+                    title_source: b.title_source,
                     bound_conversation_stale: false,
                     bound_conversation_state: BoundConversationState::Unknown,
                     archived: b.archived,
@@ -337,6 +396,7 @@ impl BoardManager {
             if let Some(prev) = guard.get_mut(&prev_id) {
                 prev.bound_conversation_id = None;
                 prev.bound_conversation_title = None;
+                revert_auto_title(prev);
                 prev.revision = prev.revision.saturating_add(1);
                 prev.updated_at = now;
                 storage::save_board(&self.data_dir, prev)?;
@@ -349,20 +409,16 @@ impl BoardManager {
         };
 
         let target = guard.get_mut(bid).expect("verified above");
-        let prev_bound_title = target.bound_conversation_title.clone();
+        let conv_changed = target.bound_conversation_id.as_deref() != Some(cid);
         target.bound_conversation_id = Some(cid.to_string());
         let cleaned_title = title
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| util::truncate_chars(s, 80));
         if let Some(ref ct) = cleaned_title {
-            let sync_board_title = is_default_board_title(&target.title, &target.workspace_cwd)
-                || prev_bound_title
-                    .as_deref()
-                    .is_some_and(|p| p == target.title);
-            if sync_board_title {
-                target.title = util::truncate_chars(ct, 64);
-            }
+            // Titles supplied at bind time come from the AGY list (live or fallback); a later
+            // `update_bound_title(.., live = true)` upgrades fallback titles automatically.
+            apply_bound_title(target, ct, false, conv_changed);
         }
         target.bound_conversation_title = cleaned_title;
         target.pending = false;
@@ -397,6 +453,7 @@ impl BoardManager {
         if target.bound_conversation_id.is_some() || target.bound_conversation_title.is_some() {
             target.bound_conversation_id = None;
             target.bound_conversation_title = None;
+            revert_auto_title(target);
             target.revision = target.revision.saturating_add(1);
             target.updated_at = now;
             storage::save_board(&self.data_dir, target)?;
@@ -404,9 +461,14 @@ impl BoardManager {
         Ok(target.clone())
     }
 
-    /// Updates `bound_conversation_title` on `board_id` when discovered lazily, and keeps
-    /// `board.title` aligned if it still uses a default name or matched the old bound title.
+    /// Updates `bound_conversation_title` on `board_id` (treated as a live LS title).
     pub fn update_bound_conversation_title(&self, board_id: &str, title: &str) -> bool {
+        self.update_bound_title(board_id, title, true)
+    }
+
+    /// Updates the bound conversation title and keeps `board.title` aligned according to
+    /// `title_source` precedence (`Manual` never overwritten; `BoundLive` never downgraded).
+    pub fn update_bound_title(&self, board_id: &str, title: &str, live: bool) -> bool {
         let cleaned = util::truncate_chars(title.trim(), 80);
         if cleaned.is_empty() {
             return false;
@@ -418,21 +480,15 @@ impl BoardManager {
         if board.bound_conversation_id.is_none() {
             return false;
         }
-        let title_matches_old_bound = board
-            .bound_conversation_title
-            .as_deref()
-            .is_some_and(|p| p == board.title);
-        let needs_board_title_sync =
-            title_matches_old_bound || is_default_board_title(&board.title, &board.workspace_cwd);
-        let bound_changed = board.bound_conversation_title.as_deref() != Some(cleaned.as_str());
-        let board_title_changed = needs_board_title_sync && board.title != util::truncate_chars(&cleaned, 64);
-        if !bound_changed && !board_title_changed {
+        if !live && board.title_source == BoardTitleSource::BoundLive {
             return false;
         }
-        board.bound_conversation_title = Some(cleaned.clone());
-        if board_title_changed {
-            board.title = util::truncate_chars(&cleaned, 64);
+        let bound_changed = board.bound_conversation_title.as_deref() != Some(cleaned.as_str());
+        let title_changed = apply_bound_title(board, &cleaned, live, false);
+        if !bound_changed && !title_changed {
+            return false;
         }
+        board.bound_conversation_title = Some(cleaned);
         board.revision = board.revision.saturating_add(1);
         let _ = storage::save_board(&self.data_dir, board);
         true
@@ -486,6 +542,7 @@ impl BoardManager {
         {
             board.bound_conversation_id = None;
             board.bound_conversation_title = None;
+            revert_auto_title(board);
             changed = true;
         }
         if changed {
@@ -507,6 +564,9 @@ impl BoardManager {
             return false;
         }
         board.archive_reason = Some(reason);
+        if reason == BoardArchiveReason::AgyDeleted {
+            revert_auto_title(board);
+        }
         board.revision = board.revision.saturating_add(1);
         let _ = storage::save_board(&self.data_dir, board);
         true
@@ -538,6 +598,7 @@ impl BoardManager {
             hidden_native_count: 0,
             bound_conversation_id: None,
             bound_conversation_title: None,
+            title_source: BoardTitleSource::Default,
             bound_conversation_stale: false,
             bound_conversation_state: BoundConversationState::Unknown,
             archived: false,
@@ -677,6 +738,7 @@ impl BoardManager {
             hidden_native_count: 0,
             bound_conversation_id: Some(conv_id.to_string()),
             bound_conversation_title: None,
+            title_source: BoardTitleSource::Default,
             bound_conversation_stale: false,
             bound_conversation_state: BoundConversationState::Unknown,
             archived: false,
@@ -730,6 +792,7 @@ impl BoardManager {
             hidden_native_count: 0,
             bound_conversation_id: bound_conv,
             bound_conversation_title: None,
+            title_source: BoardTitleSource::Default,
             bound_conversation_stale: false,
             bound_conversation_state: BoundConversationState::Unknown,
             archived: false,
@@ -1070,11 +1133,17 @@ impl BoardManager {
         let board_id = format!("board-{}", util::uuid_v7());
 
         let mut guard = self.boards.write().unwrap_or_else(|e| e.into_inner());
-        let base_title = title
+        let explicit_title = title
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| util::truncate_chars(s, 64))
-            .unwrap_or_else(|| derive_board_title(&norm_cwd, false));
+            .map(|s| util::truncate_chars(s, 64));
+        let title_source = if explicit_title.is_some() {
+            BoardTitleSource::Manual
+        } else {
+            BoardTitleSource::Default
+        };
+        let base_title =
+            explicit_title.unwrap_or_else(|| derive_board_title(&norm_cwd, false));
 
         let final_title = allocate_unique_board_title(&guard, base_title);
 
@@ -1092,6 +1161,7 @@ impl BoardManager {
             hidden_native_count: 0,
             bound_conversation_id: None,
             bound_conversation_title: None,
+            title_source,
             bound_conversation_stale: false,
             bound_conversation_state: BoundConversationState::Unknown,
             archived: false,
@@ -1119,6 +1189,7 @@ impl BoardManager {
             .ok_or_else(|| format!("board not found: {board_id}"))?;
         let old_title = board.title.clone();
         board.title = next_title.clone();
+        board.title_source = BoardTitleSource::Manual;
         if board.bound_conversation_id.is_some() {
             let sync_bound_alias = board.bound_conversation_title.as_deref().is_none_or(|t| {
                 t == old_title || crate::native::transcript::is_low_signal_title(t)
@@ -1832,6 +1903,93 @@ mod tests {
         assert!(unbound.bound_conversation_id.is_none());
         assert!(unbound.bound_conversation_title.is_none());
 
+        let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn board_title_source_transitions_and_manual_is_sticky() {
+        let data_dir = env::temp_dir().join(format!("pi-slice-board-titles-{}", util::uuid_v7()));
+        let mgr = BoardManager::open(data_dir.clone()).unwrap();
+        let b = mgr.create_board("/tmp/paper1", None).unwrap();
+        assert_eq!(b.title, "paper1");
+        assert_eq!(b.title_source, BoardTitleSource::Default);
+
+        let (bound, _) = mgr
+            .bind_board(&b.board_id, "conv-1", Some("first prompt title"), None)
+            .unwrap();
+        assert_eq!(bound.title, "first prompt title");
+        assert_eq!(bound.title_source, BoardTitleSource::BoundFallback);
+
+        assert!(mgr.update_bound_title(&b.board_id, "Real AGY Title", true));
+        let snap = mgr.get_snapshot(&b.board_id).unwrap();
+        assert_eq!(snap.title, "Real AGY Title");
+        assert_eq!(snap.title_source, BoardTitleSource::BoundLive);
+
+        // A fallback never downgrades a live title.
+        assert!(!mgr.update_bound_title(&b.board_id, "cleaned first prompt", false));
+        assert_eq!(mgr.get_snapshot(&b.board_id).unwrap().title, "Real AGY Title");
+
+        // Unbind reverts to the workspace name.
+        let unbound = mgr.unbind_board(&b.board_id).unwrap();
+        assert_eq!(unbound.title, "paper1");
+        assert_eq!(unbound.title_source, BoardTitleSource::Default);
+
+        // Manual rename is sticky, including across bind/update and unbind.
+        let renamed = mgr.rename_board(&b.board_id, "My Board").unwrap();
+        assert_eq!(renamed.title_source, BoardTitleSource::Manual);
+        let (bound2, _) = mgr
+            .bind_board(&b.board_id, "conv-2", Some("another title"), None)
+            .unwrap();
+        assert_eq!(bound2.title, "My Board");
+        assert!(!mgr.update_bound_title(&b.board_id, "Live Title", true) || mgr.get_snapshot(&b.board_id).unwrap().title == "My Board");
+        assert_eq!(mgr.get_snapshot(&b.board_id).unwrap().title, "My Board");
+        let unbound2 = mgr.unbind_board(&b.board_id).unwrap();
+        assert_eq!(unbound2.title, "My Board");
+
+        // Explicit title at creation is manual.
+        let explicit = mgr.create_board("/tmp/paper2", Some("Explicit")).unwrap();
+        assert_eq!(explicit.title_source, BoardTitleSource::Manual);
+        let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn board_title_source_legacy_migration_on_open() {
+        let data_dir = env::temp_dir().join(format!("pi-slice-board-title-mig-{}", util::uuid_v7()));
+        let mgr = BoardManager::open(data_dir.clone()).unwrap();
+        let default_b = mgr.create_board("/tmp/mig-default", None).unwrap();
+        let bound_b = mgr.create_board("/tmp/mig-bound", None).unwrap();
+        let other_b = mgr.create_board("/tmp/mig-other", None).unwrap();
+        drop(mgr);
+
+        // Simulate pre-rc1 persisted boards (no `titleSource`, titles set by old heuristics).
+        for (id, title, bound_title) in [
+            (&bound_b.board_id, "Bound Title", Some("Bound Title")),
+            (&other_b.board_id, "Renamed By User", Some("Different Alias")),
+        ] {
+            let mut snap = storage::load_all_boards(&data_dir)
+                .unwrap()
+                .into_iter()
+                .find(|b| &b.board_id == id)
+                .unwrap();
+            snap.title = title.to_string();
+            snap.bound_conversation_title = bound_title.map(ToString::to_string);
+            snap.title_source = BoardTitleSource::Default;
+            storage::save_board(&data_dir, &snap).unwrap();
+        }
+
+        let mgr = BoardManager::open(data_dir.clone()).unwrap();
+        assert_eq!(
+            mgr.get_snapshot(&default_b.board_id).unwrap().title_source,
+            BoardTitleSource::Default
+        );
+        assert_eq!(
+            mgr.get_snapshot(&bound_b.board_id).unwrap().title_source,
+            BoardTitleSource::BoundFallback
+        );
+        assert_eq!(
+            mgr.get_snapshot(&other_b.board_id).unwrap().title_source,
+            BoardTitleSource::Manual
+        );
         let _ = fs::remove_dir_all(&data_dir);
     }
 }

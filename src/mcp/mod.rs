@@ -433,24 +433,13 @@ impl AppRuntime {
             .prune_empty_boards_except(keep_board_id, &protected)
     }
 
-    /// Backfills `bound_conversation_title` on any bound board from authoritative conversation
-    /// sources only (`conversation_service` / `live_cache`), avoiding workspace-basename pollution.
+    /// Backfills bound board titles from the resolved conversation titles (live LS title, title
+    /// cache, then cleaned first-prompt fallback), honoring each board's `titleSource`.
     pub fn backfill_bound_conversation_titles(
         &self,
         convs: &[crate::domain::AgyConversationSummary],
     ) -> bool {
-        let mut changed = false;
-        for conv in convs {
-            if conv.source == "hint" {
-                continue;
-            }
-            if let Some(ref bid) = conv.bound_board_id {
-                if self.board.update_bound_conversation_title(bid, &conv.title) {
-                    changed = true;
-                }
-            }
-        }
-        changed
+        self.native.backfill_board_titles(&self.board, convs)
     }
 
     /// Reconciles persisted board archive/delete lifecycle states against the latest AGY snapshot.
@@ -462,6 +451,7 @@ impl AppRuntime {
     pub async fn publish_agy_conversations_updated(&self) -> Vec<crate::domain::AgyConversationSummary> {
         let boards = self.list_ui_boards();
         let conversations = self.native.discover_agy_conversations(&boards).await;
+        let sync_status = self.native.last_sync_status();
         let titles_changed = self.backfill_bound_conversation_titles(&conversations);
         let lifecycle_changed = self.reconcile_board_lifecycles();
         if titles_changed || lifecycle_changed {
@@ -469,6 +459,7 @@ impl AppRuntime {
         }
         self.event_hub.publish(BoardEvent::AgyConversationsUpdated {
             conversations: conversations.clone(),
+            sync_status: Some(sync_status),
         });
         conversations
     }

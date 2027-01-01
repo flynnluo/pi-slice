@@ -882,11 +882,16 @@ impl PiProcessPool {
             };
             slot.summary.conclusion_preview = None;
             slot.summary.last_error = None;
+            slot.summary.task_brief.clear();
+            slot.summary.title = format!("@{}", slot.summary.handle);
+            slot.summary.started_at = None;
+            slot.summary.finished_at = None;
             slot.summary.token_total = 0;
             slot.summary.context_pct = None;
             slot.summary.decode_tps = None;
             slot.summary.touched_files.clear();
             slot.summary.diff_stat = None;
+            slot.summary.interventions.clear();
             slot.summary.activity = LiveActivity::settled("New session started", now);
             slot.summary.updated_at = now;
             slot.last_used_at = Instant::now();
@@ -2161,6 +2166,12 @@ done
 
         let reset = pool.new_session("m1").await.unwrap();
         assert_eq!(reset.token_total, 0);
+        assert_eq!(reset.title, format!("@{}", reset.handle));
+        assert!(reset.task_brief.is_empty());
+        assert!(reset.started_at.is_none());
+        assert!(reset.finished_at.is_none());
+        assert!(reset.conclusion_preview.is_none());
+        assert!(reset.last_error.is_none());
         assert!(pool.get_detail_stream("m1").await.unwrap().items.is_empty());
 
         pool.shutdown_all().await;

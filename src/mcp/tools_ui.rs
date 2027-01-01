@@ -157,6 +157,7 @@ async fn handle_ui_bootstrap(runtime: &Arc<AppRuntime>, args: Value) -> ToolResu
         focus_node_id: None,
         server_version: env!("CARGO_PKG_VERSION").to_string(),
         agy_conversations,
+        agy_sync_status: Some(runtime.native.last_sync_status()),
     };
 
     match ToolResult::ok_json(&response) {
@@ -371,19 +372,14 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             let updated = if !message.trim().is_empty() {
                 let brief = util::clean_markdown_snippet(message.trim(), 240);
                 if !brief.is_empty() {
-                    let handle_title = format!("@{}", node.handle);
-                    let next_title =
-                        if node.title.trim().is_empty() || node.title.trim() == handle_title {
-                            Some(util::truncate_chars(&brief, 72))
-                        } else {
-                            None
-                        };
+                    // Keep `@handle` as the stable title anchor so first-turn prompts
+                    // don't masquerade as node names on cards or in History.
                     let res = runtime
                         .board
                         .update_node(&resolved_board_id, &node.node_id, |slot| {
                             slot.task_brief = brief.clone();
-                            if let Some(ref t) = next_title {
-                                slot.title = t.clone();
+                            if slot.title.trim().is_empty() {
+                                slot.title = format!("@{}", slot.handle);
                             }
                         });
                     if let Ok(ref n) = res {
@@ -807,6 +803,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
         UiDispatchRequest::ListAgyConversations => {
             let mut boards = runtime.list_ui_boards();
             let conversations = runtime.native.discover_agy_conversations(&boards).await;
+            let sync_status = runtime.native.last_sync_status();
             if runtime.backfill_bound_conversation_titles(&conversations) {
                 boards = runtime.list_ui_boards();
             }
@@ -818,6 +815,52 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 board: active_board,
                 boards: Some(boards),
                 agy_conversations: Some(conversations),
+                agy_sync_status: Some(sync_status),
+                ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::HideAgyConversation { conversation_id } => {
+            let hidden = runtime.native.hide_bind_conversation(&conversation_id);
+            let boards = runtime.list_ui_boards();
+            let conversations = runtime.native.discover_agy_conversations(&boards).await;
+            let sync_status = runtime.native.last_sync_status();
+            runtime.event_hub.publish(BoardEvent::AgyConversationsUpdated {
+                conversations: conversations.clone(),
+                sync_status: Some(sync_status.clone()),
+            });
+            UiDispatchResponse {
+                ok: true,
+                message: hidden.then(|| "Hidden locally (will re-sync when LS is live)".to_string()),
+                agy_conversations: Some(conversations),
+                agy_sync_status: Some(sync_status),
+                ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::RestoreAgyConversations { conversation_id } => {
+            let restored = runtime
+                .native
+                .restore_bind_conversations(conversation_id.as_deref());
+            let boards = runtime.list_ui_boards();
+            let conversations = runtime.native.discover_agy_conversations(&boards).await;
+            let sync_status = runtime.native.last_sync_status();
+            runtime.event_hub.publish(BoardEvent::AgyConversationsUpdated {
+                conversations: conversations.clone(),
+                sync_status: Some(sync_status.clone()),
+            });
+            UiDispatchResponse {
+                ok: true,
+                message: Some(if restored == 0 {
+                    "No hidden conversations".to_string()
+                } else {
+                    format!(
+                        "Restored {restored} hidden {}",
+                        if restored == 1 { "conversation" } else { "conversations" }
+                    )
+                }),
+                agy_conversations: Some(conversations),
+                agy_sync_status: Some(sync_status),
                 ..Default::default()
             }
         }
@@ -949,6 +992,7 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             }
             let mut boards = runtime.list_ui_boards();
             let agy_conversations = runtime.native.discover_agy_conversations(&boards).await;
+            let sync_status = runtime.native.last_sync_status();
             let titles_changed = runtime.backfill_bound_conversation_titles(&agy_conversations);
             let lifecycle_changed = runtime.reconcile_board_lifecycles();
             if titles_changed || lifecycle_changed {
@@ -964,12 +1008,14 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             });
             runtime.event_hub.publish(BoardEvent::AgyConversationsUpdated {
                 conversations: agy_conversations.clone(),
+                sync_status: Some(sync_status.clone()),
             });
             UiDispatchResponse {
                 ok: true,
                 board: active_board,
                 boards: Some(boards),
                 agy_conversations: Some(agy_conversations),
+                agy_sync_status: Some(sync_status),
                 ..Default::default()
             }
         }
@@ -2228,15 +2274,18 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             runtime.event_hub.publish(BoardEvent::CatalogUpdated {
                 models: snap.models.clone(),
             });
+            let agy_conversations = runtime.publish_agy_conversations_updated().await;
+            let sync_status = runtime.native.last_sync_status();
             let msg = match refreshed {
                 Ok(list) => format!(
-                    "Reloaded {} models, {} scoped, {} local commands",
+                    "Reloaded {} models, {} scoped, {} commands, {} AGY chats",
                     list.len(),
                     snap.scoped_models.len(),
-                    pi_commands.len()
+                    pi_commands.len(),
+                    agy_conversations.len()
                 ),
                 Err(err) => format!(
-                    "Reloaded settings & {} local commands (model probe: {err})",
+                    "Reloaded settings & {} commands (model probe: {err})",
                     pi_commands.len()
                 ),
             };
@@ -2246,6 +2295,8 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 models: Some(snap.models),
                 scoped_models: Some(snap.scoped_models),
                 pi_commands: Some(pi_commands),
+                agy_conversations: Some(agy_conversations),
+                agy_sync_status: Some(sync_status),
                 ..Default::default()
             }
         }
@@ -2542,12 +2593,16 @@ fn synthesize_board_history_meta(
     board_title: String,
     node: &crate::domain::AgentNodeSummary,
 ) -> HistorySessionMeta {
-    let title_raw = if !node.title.trim().is_empty() {
+    // Prefer `@handle` as the stable anchor on `ON BOARD` History rows so user prompts
+    // never replace the agent's identity.
+    let title_raw = if !node.handle.trim().is_empty() {
+        format!("@{}", node.handle.trim())
+    } else if !node.title.trim().is_empty() {
         node.title.trim().to_string()
     } else if !node.task_brief.trim().is_empty() {
         util::truncate_chars(&util::clean_markdown_snippet(&node.task_brief, 80), 80)
     } else {
-        format!("@{}", node.handle)
+        "session".to_string()
     };
     let preview = if node.status == NodeStatus::Error {
         node.last_error
@@ -2567,10 +2622,16 @@ fn synthesize_board_history_meta(
     };
     let terminal_status =
         matches!(node.status, NodeStatus::Error | NodeStatus::Aborted).then_some(node.status);
-    let message_count = if node.conclusion_preview.is_some() || node.last_error.is_some() {
-        2
-    } else {
-        1
+    let has_brief = !node.task_brief.trim().is_empty();
+    let has_reply = node
+        .conclusion_preview
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || node.last_error.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let message_count = match (has_brief, has_reply) {
+        (true, true) => 2,
+        (true, false) | (false, true) => 1,
+        (false, false) => 0,
     };
 
     HistorySessionMeta {
@@ -3080,5 +3141,58 @@ mod tests {
         assert!(after.nodes.iter().all(|n| !crate::native::is_native_node_id(&n.node_id)));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn synthesize_board_history_meta_anchors_handle_and_counts_empty_node_zero() {
+        let mut node = crate::domain::AgentNodeSummary {
+            node_id: "n-empty".to_string(),
+            board_id: "b-1".to_string(),
+            handle: "gemini".to_string(),
+            handle_locked: false,
+            title: "haha".to_string(),
+            task_brief: String::new(),
+            parent: ParentKind::Direct,
+            depth: 0,
+            role: None,
+            mode: crate::domain::ExecMode::Write,
+            brand: crate::domain::ProviderBrand::Gemini,
+            model: Some("google-ai-ultra/gemini-helium".to_string()),
+            thinking: Some(crate::domain::ThinkingEffort::High),
+            cwd: "/Users/hfluo/MCP".to_string(),
+            worktree: None,
+            session_id: "s-1".to_string(),
+            session_file: None,
+            status: NodeStatus::Idle,
+            docked_to_agy: false,
+            activity: crate::domain::LiveActivity::settled("Ready", 10),
+            conclusion_preview: None,
+            touched_files: vec![],
+            diff_stat: None,
+            interventions: vec![],
+            context_from: vec![],
+            started_at: None,
+            finished_at: None,
+            created_at: 10,
+            updated_at: 10,
+            token_total: 0,
+            context_pct: None,
+            decode_tps: None,
+            last_error: None,
+            engine: crate::domain::NodeEngine::Pi,
+            native_meta: None,
+            handoff_context: None,
+        };
+        let empty_meta = synthesize_board_history_meta("b-1".to_string(), "MCP".to_string(), &node);
+        assert_eq!(empty_meta.title, "@gemini");
+        assert_eq!(empty_meta.message_count, 0);
+
+        node.task_brief = "review auth".to_string();
+        let brief_only = synthesize_board_history_meta("b-1".to_string(), "MCP".to_string(), &node);
+        assert_eq!(brief_only.message_count, 1);
+
+        node.conclusion_preview = Some("Looks solid".to_string());
+        let with_reply = synthesize_board_history_meta("b-1".to_string(), "MCP".to_string(), &node);
+        assert_eq!(with_reply.message_count, 2);
     }
 }

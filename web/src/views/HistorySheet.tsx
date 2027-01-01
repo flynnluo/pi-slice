@@ -23,6 +23,7 @@ import type {
   TimelineItem,
 } from "../types";
 import { MarkdownBlock } from "./MarkdownBlock";
+import { classifyNodeError } from "./errorKind";
 import { cleanPreviewText } from "./previewText";
 import { SmoothCollapse } from "./SmoothCollapse";
 import {
@@ -57,6 +58,7 @@ export interface HistorySheetProps {
   }) => void;
   onJumpToNode?: (boardId: string, nodeId: string) => void;
   onDeleteSession?: (filePath: string) => Promise<void> | void;
+  onTriggerLogin?: (provider?: string) => void;
   renderBrandIcon?: (brand: ProviderBrand, size?: number) => ComponentChildren;
 }
 
@@ -377,10 +379,12 @@ function PreviewItem({
   item,
   cwd,
   promptOrigin,
+  onTriggerLogin,
 }: {
   item: TimelineItem;
   cwd: string;
   promptOrigin: PromptOriginKind;
+  onTriggerLogin?: (provider?: string) => void;
 }) {
   const showRoleHeader =
     item.role !== "user" && item.role !== "assistant";
@@ -443,9 +447,28 @@ function PreviewItem({
       ) : null}
       <div class="hs-msg-body">
         {nodes}
-        {item.errorMessage && (
-          <div class="hs-preview-notice is-error">{item.errorMessage}</div>
-        )}
+        {item.errorMessage && (() => {
+          const classified = classifyNodeError(item.errorMessage, item.model);
+          return (
+            <div class="hs-preview-notice is-error">
+              {classified?.badge ? (
+                <div class="hs-err-row">
+                  <span class="dv-err-badge">{classified.badge}</span>
+                  {classified.kind === "auth_expired" && onTriggerLogin ? (
+                    <button
+                      type="button"
+                      class="dv-err-cta"
+                      onClick={() => onTriggerLogin(classified.provider)}
+                    >
+                      {classified.actionLabel || "Sign in"}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              <span>{item.errorMessage}</span>
+            </div>
+          );
+        })()}
       </div>
       {item.role === "assistant" && msgModel ? (
         <div class="hs-msg-meta-foot">{msgModel}</div>
@@ -472,6 +495,7 @@ export function HistorySheet({
   onRestoreNativeHistory,
   onJumpToNode,
   onDeleteSession,
+  onTriggerLogin,
   renderBrandIcon,
 }: HistorySheetProps) {
   const [query, setQuery] = useState("");
@@ -752,19 +776,23 @@ export function HistorySheet({
             card?.scrollIntoView({ block: "nearest" });
           });
         }
-      } else if (
-        e.key === "Enter" &&
-        !isWide &&
-        selectedPath &&
-        document.activeElement !== inputRef.current
-      ) {
-        e.preventDefault();
-        onSelectPreview(selectedPath);
+      } else if (e.key === "Enter" && selectedPath) {
+        if (!isWide) {
+          e.preventDefault();
+          onSelectPreview(selectedPath);
+        } else {
+          const chosen = orderedVisibleSessions.find((s) => s.filePath === selectedPath);
+          if (chosen && chosen.boardId && chosen.nodeId && onJumpToNode) {
+            e.preventDefault();
+            onJumpToNode(chosen.boardId, chosen.nodeId);
+            onClose();
+          }
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, isWide, onClose, selectedPath, confirmDeletePath, orderedVisibleSessions, onSelectPreview]);
+  }, [open, isWide, onClose, selectedPath, confirmDeletePath, orderedVisibleSessions, onSelectPreview, onJumpToNode]);
 
   useEffect(() => {
     if (!open || !isWide) return;
@@ -881,7 +909,9 @@ export function HistorySheet({
     } else {
       metaParts.push(shortModel(session.model));
       metaParts.push(
-        `${session.messageCount} ${session.messageCount === 1 ? "msg" : "msgs"}`,
+        session.messageCount === 0
+          ? "Ready"
+          : `${session.messageCount} ${session.messageCount === 1 ? "msg" : "msgs"}`,
       );
       if (session.cwd) {
         metaParts.push(compactCwd(session.cwd));
@@ -1661,6 +1691,7 @@ export function HistorySheet({
                           item={it}
                           cwd={preview.meta.cwd || workspaceCwd}
                           promptOrigin={previewOrigin}
+                          onTriggerLogin={onTriggerLogin}
                         />,
                       );
                       i += 1;
