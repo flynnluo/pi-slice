@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import "./styles/tokens.css";
 import "./styles/inline.css";
 
-import { BrandIcon, CheckIcon, ChevronIcon, PiMark, StatusLed } from "./icons";
+import { BrandIcon, CheckIcon, ChevronIcon, PiSliceMark, StatusLed } from "./icons";
 import type {
   AgentNodeSummary,
   LiveActivityKind,
@@ -566,7 +566,7 @@ function InlineStepsApp() {
             setExpanded((prev) => !prev);
           }}
         >
-          <PiMark size={13} />
+          <PiSliceMark size={14} />
           <span class="inline-steps-label">{summaryText}</span>
           <ChevronIcon
             size={14}

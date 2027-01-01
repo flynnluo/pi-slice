@@ -31,7 +31,24 @@ pub const NATIVE_NODE_PREFIX: &str = "agy-native:";
 const WATCHER_FAST_INTERVAL: Duration = Duration::from_millis(250);
 const WATCHER_IDLE_INTERVAL: Duration = Duration::from_millis(1500);
 const WATCHER_FAST_BOOST_SECS: u64 = 10;
+const HOOKS_ONLY_STALE_MS: i64 = 3 * 60 * 1000;
+const CHILD_TRANSCRIPT_STALE_MS: i64 = 10 * 60 * 1000;
+const PARENT_IDLE_GRACE_MS: i64 = 15 * 1000;
+const PARENT_IDLE_CHILD_GRACE_MS: i64 = 30 * 1000;
+const NATIVE_IDLE_HIBERNATE_MS: i64 = 60 * 1000;
 const MAX_HANDOFF_CHARS: usize = 8000;
+
+fn normalize_native_model(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "inherit" | "default" | "auto") {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
 
 /// Structured handoff payload extracted from a native subagent for `Fork to Pi` / `context_from`.
 #[derive(Debug, Clone)]
@@ -49,6 +66,21 @@ pub fn is_native_node_id(node_id: &str) -> bool {
     node_id.trim().starts_with(NATIVE_NODE_PREFIX)
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedNativeSnapshot {
+    #[serde(default)]
+    child_conv_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    conclusion_preview: Option<String>,
+    #[serde(default)]
+    finished_at: Option<i64>,
+    #[serde(default)]
+    status: Option<NodeStatus>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedNativeState {
@@ -60,6 +92,8 @@ struct PersistedNativeState {
     workspace_cwd: Option<String>,
     #[serde(default)]
     dismissed_keys: HashSet<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    snapshots: HashMap<String, PersistedNativeSnapshot>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -91,6 +125,7 @@ struct NativeEntry {
     subagent_type: String,
     role_label: Option<String>,
     model: Option<String>,
+    cached_model: Option<String>,
     workspace_mode: Option<String>,
     prompt: Option<String>,
     child_conv_id: Option<String>,
@@ -140,6 +175,7 @@ struct ConversationNativeState {
     transcript_path: Option<String>,
     workspace_cwd: String,
     dismissed_keys: HashSet<String>,
+    saved_snapshots: HashMap<String, PersistedNativeSnapshot>,
     events_offset: u64,
     events_inode: u64,
     events_mtime_ns: u128,
@@ -148,6 +184,7 @@ struct ConversationNativeState {
     parent_available: bool,
     parent_degraded_reason: Option<String>,
     consumed_invokes: HashSet<usize>,
+    last_parent_stop_ts: i64,
     entries: Vec<NativeEntry>,
     state_dirty: bool,
 }
@@ -199,11 +236,14 @@ impl ConversationNativeState {
             entry.child_degraded_reason.clone()
         };
 
-        let model = entry
-            .child_state
-            .model
-            .clone()
-            .or_else(|| entry.model.clone());
+        let model = normalize_native_model(
+            entry
+                .child_state
+                .model
+                .as_deref()
+                .or(entry.cached_model.as_deref())
+                .or(entry.model.as_deref()),
+        );
         let brand = model
             .as_deref()
             .map(util::classify_brand)
@@ -222,8 +262,9 @@ impl ConversationNativeState {
             .unwrap_or_else(|| entry.subagent_type.clone());
 
         let activity = entry.last_activity.clone().unwrap_or_else(|| match entry.status {
-            NodeStatus::Spawning => LiveActivity::new("thinking", "Launching native subagent…", entry.updated_at),
-            NodeStatus::Running => LiveActivity::new("thinking", "Running natively…", entry.updated_at),
+            NodeStatus::Spawning | NodeStatus::Running => {
+                LiveActivity::new("thinking", "", entry.updated_at)
+            }
             NodeStatus::Error => LiveActivity::new(
                 "error",
                 entry.last_error.clone().unwrap_or_else(|| "Subagent failed".to_string()),
@@ -381,6 +422,7 @@ pub struct NativeManager {
     /// Authoritative set of live non-archived top-level AGY conversation IDs (`None` when
     /// neither direct `ConversationService` nor `live_conversations.json` is available).
     live_authoritative_ids: RwLock<Option<HashSet<String>>>,
+    live_run_states: RwLock<HashMap<String, String>>,
     last_hint_prune_ms: AtomicI64,
 }
 
@@ -501,6 +543,7 @@ impl NativeManager {
             data_dir,
             convs: RwLock::new(HashMap::new()),
             live_authoritative_ids: RwLock::new(None),
+            live_run_states: RwLock::new(HashMap::new()),
             last_hint_prune_ms: AtomicI64::new(0),
         }
     }
@@ -753,6 +796,7 @@ impl NativeManager {
         if let Ok(raw) = fs::read_to_string(self.state_path(conv_id)) {
             if let Ok(saved) = serde_json::from_str::<PersistedNativeState>(&raw) {
                 state.dismissed_keys = saved.dismissed_keys;
+                state.saved_snapshots = saved.snapshots;
                 if state.transcript_path.is_none() {
                     state.transcript_path = saved.transcript_path.filter(|s| !s.trim().is_empty());
                 }
@@ -793,6 +837,7 @@ impl NativeManager {
             transcript_path: state.transcript_path.clone(),
             workspace_cwd: (!state.workspace_cwd.is_empty()).then(|| state.workspace_cwd.clone()),
             dismissed_keys: state.dismissed_keys.clone(),
+            snapshots: state.saved_snapshots.clone(),
         };
         if let Ok(bytes) = serde_json::to_vec_pretty(&persisted) {
             let _ = util::atomic_write_file(&self.state_path(&state.conv_id), &bytes);
@@ -922,6 +967,20 @@ impl NativeManager {
             state.parent_degraded_reason = Some("Parent transcript path not recorded yet".to_string());
         }
 
+        // 2b. Hydrate missing childConvId from persisted snapshot before polling child transcripts.
+        for entry in &mut state.entries {
+            if entry.child_conv_id.is_none() {
+                if let Some(cid) = state
+                    .saved_snapshots
+                    .get(&entry.node_id)
+                    .and_then(|s| s.child_conv_id.clone())
+                {
+                    state.parent_transcript.register_known_child(&cid);
+                    entry.child_conv_id = Some(cid);
+                }
+            }
+        }
+
         // 3. Optional read-only child transcript enhancement.
         for entry in &mut state.entries {
             if !state.parent_available {
@@ -983,12 +1042,160 @@ impl NativeManager {
                     {
                         entry.status = NodeStatus::Idle;
                         entry.finished_at = Some(entry.child_state.last_event_ts);
+                    } else if !entry.killed
+                        && matches!(entry.status, NodeStatus::Idle | NodeStatus::Hibernated)
+                        && !entry.child_state.last_planner_done_no_tools
+                        && entry.child_state.last_event_ts > entry.finished_at.unwrap_or(0)
+                        && util::now_ms().saturating_sub(entry.child_state.last_event_ts)
+                            < CHILD_TRANSCRIPT_STALE_MS
+                    {
+                        entry.status = NodeStatus::Running;
+                        entry.finished_at = None;
                     }
                 }
                 Err(reason) => {
                     entry.child_data_source = "parent_only".to_string();
                     entry.child_degraded_reason = Some(reason);
                 }
+            }
+        }
+
+        // 3a. Hydrate previously observed metadata from persisted snapshot when child transcript
+        // is unavailable (e.g., after daemon restart or brain/ cleanup).
+        for entry in &mut state.entries {
+            let Some(snap) = state.saved_snapshots.get(&entry.node_id) else {
+                continue;
+            };
+            let has_live_child =
+                state.parent_available && entry.child_data_source == "child_transcript";
+            if entry.child_state.model.is_none() && entry.cached_model.is_none() {
+                if let Some(m) = normalize_native_model(snap.model.as_deref()) {
+                    entry.cached_model = Some(m);
+                }
+            }
+            if entry.conclusion_preview.is_none() {
+                if let Some(ref c) = snap.conclusion_preview {
+                    if !c.trim().is_empty() {
+                        entry.conclusion_preview = Some(c.clone());
+                    }
+                }
+            }
+            if entry.finished_at.is_none() {
+                entry.finished_at = snap.finished_at;
+            }
+            if !has_live_child
+                && !entry.killed
+                && entry.status.is_active()
+                && entry.last_sent_ts <= snap.finished_at.unwrap_or(entry.last_sent_ts)
+            {
+                if let Some(st) = snap.status {
+                    if !st.is_active() {
+                        entry.status = st;
+                        if let Some(ft) = snap.finished_at {
+                            entry.updated_at = entry.updated_at.max(ft);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3b. Dual-signal auto-settlement & 60s Idle -> Hibernated transition (syncs with auto-stack).
+        let now_ms = util::now_ms();
+        let parent_run_state = self
+            .live_run_states
+            .read()
+            .ok()
+            .and_then(|m| m.get(conv_id).cloned())
+            .or_else(|| self.read_hint(conv_id).and_then(|h| h.run_state));
+        let parent_is_idle = parent_run_state.as_deref() == Some("RUN_STATE_IDLE");
+        for entry in &mut state.entries {
+            if entry.killed {
+                continue;
+            }
+            if entry.status == NodeStatus::Idle {
+                let settled_ts = entry.finished_at.unwrap_or(entry.updated_at);
+                if settled_ts > 0 && now_ms.saturating_sub(settled_ts) >= NATIVE_IDLE_HIBERNATE_MS {
+                    entry.status = NodeStatus::Hibernated;
+                }
+                continue;
+            }
+            if !entry.status.is_active() {
+                continue;
+            }
+            let last_ts = entry
+                .updated_at
+                .max(entry.last_sent_ts)
+                .max(entry.child_state.last_event_ts);
+            let silent_ms = now_ms.saturating_sub(last_ts);
+            let is_child_stream =
+                state.parent_available && entry.child_data_source == "child_transcript";
+            let parent_stopped =
+                state.last_parent_stop_ts > 0 && state.last_parent_stop_ts >= entry.last_sent_ts;
+            let should_settle = if !is_child_stream {
+                silent_ms >= HOOKS_ONLY_STALE_MS
+                    || (parent_is_idle && silent_ms >= PARENT_IDLE_GRACE_MS)
+                    || parent_stopped
+            } else {
+                silent_ms >= CHILD_TRANSCRIPT_STALE_MS
+                    || ((parent_is_idle || parent_stopped)
+                        && silent_ms >= PARENT_IDLE_CHILD_GRACE_MS)
+            };
+            if should_settle {
+                entry.status = if silent_ms >= NATIVE_IDLE_HIBERNATE_MS {
+                    NodeStatus::Hibernated
+                } else {
+                    NodeStatus::Idle
+                };
+                entry.finished_at = Some(last_ts);
+                entry.updated_at = entry.updated_at.max(last_ts);
+            }
+        }
+
+        // 3c. Persist compact observed metadata snapshots (only marks dirty on meaningful diff).
+        for entry in &state.entries {
+            let prev = state.saved_snapshots.get(&entry.node_id);
+            let observed_model = normalize_native_model(
+                entry
+                    .child_state
+                    .model
+                    .as_deref()
+                    .or(entry.cached_model.as_deref()),
+            )
+            .or_else(|| prev.and_then(|p| p.model.clone()));
+            let conclusion_preview = entry
+                .conclusion_preview
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| util::truncate_chars(s, 280))
+                .or_else(|| prev.and_then(|p| p.conclusion_preview.clone()));
+            let child_conv_id = entry
+                .child_conv_id
+                .clone()
+                .or_else(|| prev.and_then(|p| p.child_conv_id.clone()));
+            let finished_at = entry
+                .finished_at
+                .or_else(|| prev.and_then(|p| p.finished_at));
+            let status = if !entry.status.is_active() {
+                Some(entry.status)
+            } else {
+                prev.and_then(|p| p.status)
+            };
+            let snap = PersistedNativeSnapshot {
+                child_conv_id,
+                model: observed_model,
+                conclusion_preview,
+                finished_at,
+                status,
+            };
+            let has_data = snap.child_conv_id.is_some()
+                || snap.model.is_some()
+                || snap.conclusion_preview.is_some()
+                || snap.finished_at.is_some()
+                || snap.status.is_some();
+            if has_data && prev != Some(&snap) {
+                state.saved_snapshots.insert(entry.node_id.clone(), snap);
+                state.state_dirty = true;
             }
         }
 
@@ -1370,12 +1577,18 @@ impl NativeManager {
         // Populate authoritative allow-list when available (direct API or fresh live cache).
         if let Some(remote_list) = authoritative_list {
             let mut live_ids = HashSet::with_capacity(remote_list.len());
+            let mut next_run_states = HashMap::with_capacity(remote_list.len());
             for rem in remote_list {
                 if rem.parent_conversation_id.is_some() {
                     child_ids.insert(rem.id.to_ascii_lowercase());
                     continue;
                 }
                 live_ids.insert(rem.id.clone());
+                if let Some(ref rs) = rem.run_state {
+                    if !rs.trim().is_empty() {
+                        next_run_states.insert(rem.id.clone(), rs.trim().to_string());
+                    }
+                }
                 let title = rem
                     .title
                     .clone()
@@ -1401,11 +1614,19 @@ impl NativeManager {
             if let Ok(mut guard) = self.live_authoritative_ids.write() {
                 *guard = Some(live_ids.clone());
             }
+            if let Ok(mut guard) = self.live_run_states.write() {
+                *guard = next_run_states;
+            }
             if source_tag == "conversation_service" {
                 self.maybe_prune_stale_hints(&live_ids, boards);
             }
-        } else if let Ok(mut guard) = self.live_authoritative_ids.write() {
-            *guard = None;
+        } else {
+            if let Ok(mut guard) = self.live_authoritative_ids.write() {
+                *guard = None;
+            }
+            if let Ok(mut guard) = self.live_run_states.write() {
+                guard.clear();
+            }
         }
 
         // Read native/*.hint.json:
@@ -2035,12 +2256,7 @@ fn apply_hook_event(state: &mut ConversationNativeState, ev: &Value) {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
-            let model = args
-                .and_then(|a| a.get("Model"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
+            let model = normalize_native_model(args.and_then(|a| a.get("Model")).and_then(Value::as_str));
             let workspace_mode = args
                 .and_then(|a| a.get("Workspace"))
                 .and_then(Value::as_str)
@@ -2061,6 +2277,7 @@ fn apply_hook_event(state: &mut ConversationNativeState, ev: &Value) {
                 subagent_type,
                 role_label,
                 model,
+                cached_model: None,
                 workspace_mode,
                 prompt,
                 child_conv_id: None,
@@ -2071,7 +2288,7 @@ fn apply_hook_event(state: &mut ConversationNativeState, ev: &Value) {
                 updated_at: ts,
                 last_error: None,
                 conclusion_preview: None,
-                last_activity: Some(LiveActivity::new("thinking", "Launching native subagent…", ts)),
+                last_activity: None,
                 last_sent_ts: ts,
                 last_reply_ts: 0,
                 killed: false,
@@ -2096,7 +2313,7 @@ fn apply_hook_event(state: &mut ConversationNativeState, ev: &Value) {
                     entry.last_activity = Some(LiveActivity::new("error", util::truncate_chars(&err, 96), ts));
                 } else if entry.status == NodeStatus::Spawning {
                     entry.status = NodeStatus::Running;
-                    entry.last_activity = Some(LiveActivity::new("thinking", "Running natively…", ts));
+                    entry.last_activity = None;
                 }
             }
         }
@@ -2163,15 +2380,28 @@ fn apply_hook_event(state: &mut ConversationNativeState, ev: &Value) {
             }
         }
         ("stop", _) => {
+            state.last_parent_stop_ts = state.last_parent_stop_ts.max(ts);
             for entry in &mut state.entries {
-                if !entry.killed
-                    && entry.status.is_active()
-                    && entry.child_state.last_planner_done_no_tools
+                if entry.killed || !entry.status.is_active() {
+                    continue;
+                }
+                if entry.child_state.last_planner_done_no_tools
                     && entry.child_state.last_event_ts >= entry.last_sent_ts
                 {
                     entry.status = NodeStatus::Idle;
                     entry.finished_at = Some(entry.child_state.last_event_ts.max(ts));
                     entry.updated_at = entry.updated_at.max(ts);
+                } else if entry.child_data_source != "child_transcript" && ts >= entry.last_sent_ts {
+                    entry.status = NodeStatus::Idle;
+                    entry.finished_at = Some(ts);
+                    entry.updated_at = entry.updated_at.max(ts);
+                } else if entry.child_data_source == "child_transcript"
+                    && ts.saturating_sub(entry.child_state.last_event_ts.max(entry.updated_at))
+                        >= PARENT_IDLE_CHILD_GRACE_MS
+                {
+                    let done_ts = entry.child_state.last_event_ts.max(entry.updated_at);
+                    entry.status = NodeStatus::Idle;
+                    entry.finished_at = Some(done_ts);
                 }
             }
         }
@@ -2308,6 +2538,7 @@ fn reconcile_parent_transcript(state: &mut ConversationNativeState) {
                 subagent_type: inv.subagent_type.unwrap_or_else(|| "subagent".to_string()),
                 role_label: inv.role,
                 model: inv.model,
+                cached_model: None,
                 workspace_mode: inv.workspace,
                 prompt: inv.prompt,
                 child_conv_id: Some(cid),
@@ -2382,7 +2613,7 @@ fn reconcile_parent_transcript(state: &mut ConversationNativeState) {
                 {
                     entry.conclusion_preview = Some(reply.preview.clone());
                 }
-                if !entry.killed && reply.ts >= entry.last_sent_ts && entry.status != NodeStatus::Error {
+                if !entry.killed && reply.ts >= entry.last_sent_ts && entry.status.is_active() {
                     entry.status = NodeStatus::Idle;
                     entry.finished_at = Some(reply.ts);
                     entry.updated_at = entry.updated_at.max(reply.ts);
@@ -2498,7 +2729,7 @@ mod tests {
         assert_eq!(vis.len(), 1);
         assert_eq!(hidden, 0);
         assert_eq!(vis[0].node_id, original_id);
-        assert_eq!(vis[0].status, NodeStatus::Idle);
+        assert_eq!(vis[0].status, NodeStatus::Hibernated);
         assert_eq!(vis[0].native_meta.as_ref().unwrap().data_source, "child_transcript");
         assert_eq!(
             vis[0].native_meta.as_ref().unwrap().child_conversation_id.as_deref(),
@@ -2855,5 +3086,187 @@ mod tests {
         assert_eq!(hidden, 1);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_hooks_only_and_stop_hook_auto_settle_native_entries() {
+        let dir = temp_dir("auto-settle");
+        let conv_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let board_id = "board-settle";
+        let now = util::now_ms();
+        let events_dir = dir.join("native");
+        fs::create_dir_all(&events_dir).unwrap();
+        let events_file = events_dir.join(format!("{conv_id}.events.jsonl"));
+
+        // 1) Active hooks_only invoke with placeholder model "inherit" -> empty activity, model None.
+        let ev1 = json!({
+            "event": "pre_tool_use",
+            "ts": now,
+            "toolName": "invoke_subagent",
+            "toolCallId": "call-live",
+            "args": { "TypeName": "image-generator", "Role": "Icon Illustrator", "Model": "inherit", "Prompt": "Draw icons" }
+        });
+        // 2) Old silent hooks_only invoke (4 min ago) -> auto-settles to Idle on sync.
+        let ev2 = json!({
+            "event": "pre_tool_use",
+            "ts": now - (4 * 60 * 1000),
+            "toolName": "invoke_subagent",
+            "toolCallId": "call-stale",
+            "args": { "TypeName": "research", "Role": "Stale Researcher", "Model": "Gemini Carbon (High)", "Prompt": "Check styles" }
+        });
+        fs::write(&events_file, format!("{ev1}\n{ev2}\n")).unwrap();
+
+        let mgr = NativeManager::open(dir.clone());
+        let _ = mgr.sync_conversation(conv_id, board_id, Some("/repo"));
+        let (vis, _) = mgr.visible_nodes_for_conversation(conv_id, board_id);
+        assert_eq!(vis.len(), 2);
+        let live = vis.iter().find(|n| n.node_id == "agy-native:call-live").unwrap();
+        let stale = vis.iter().find(|n| n.node_id == "agy-native:call-stale").unwrap();
+        assert_eq!(live.status, NodeStatus::Spawning);
+        assert_eq!(live.model, None);
+        assert_eq!(live.activity.summary, "");
+        assert_eq!(stale.status, NodeStatus::Hibernated);
+
+        // 3) Parent "stop" hook immediately settles the remaining active hooks_only entry to Idle (fresh <60s).
+        let stop_ev = json!({ "event": "stop", "ts": now + 1000 });
+        fs::write(&events_file, format!("{ev1}\n{ev2}\n{stop_ev}\n")).unwrap();
+        let _ = mgr.sync_conversation(conv_id, board_id, Some("/repo"));
+        let (vis2, _) = mgr.visible_nodes_for_conversation(conv_id, board_id);
+        let live_after = vis2.iter().find(|n| n.node_id == "agy-native:call-live").unwrap();
+        assert_eq!(live_after.status, NodeStatus::Idle);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persisted_snapshot_survives_brain_removal_and_wakes_from_hibernated() {
+        let dir = temp_dir("snapshot-hibernate");
+        let parent_id = "11111111-1111-1111-1111-111111111111";
+        let child_id = "22222222-2222-2222-2222-222222222222";
+        let board_id = "board-snap";
+        let old_ts = "2020-01-01T00:00:00Z";
+        let old_ts_ms: i64 = 1_577_836_800_000;
+
+        let brain_dir = dir.join("brain");
+        let parent_logs = brain_dir.join(parent_id).join(".system_generated").join("logs");
+        let child_logs = brain_dir.join(child_id).join(".system_generated").join("logs");
+        fs::create_dir_all(&parent_logs).unwrap();
+        fs::create_dir_all(&child_logs).unwrap();
+        let parent_tp = parent_logs.join("transcript.jsonl");
+        let child_tp = child_logs.join("transcript.jsonl");
+
+        let p_lines = [
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "step_index": 1,
+                "status": "DONE",
+                "created_at": old_ts,
+                "tool_calls": [{
+                    "name": "invoke_subagent",
+                    "args": { "TypeName": "research", "Role": "Deep Auditor", "Model": "pro", "Prompt": "Audit system" }
+                }]
+            }),
+            json!({
+                "type": "GENERIC",
+                "step_index": 2,
+                "status": "DONE",
+                "created_at": old_ts,
+                "content": format!("Launched subagent conversationId: {child_id}")
+            }),
+        ];
+        fs::write(&parent_tp, p_lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+
+        let c_lines = [
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "step_index": 1,
+                "status": "DONE",
+                "created_at": old_ts,
+                "model": "gemini-helium-tiered-xhigh",
+                "content": "Found 3 layout bugs and proposed clean fixes."
+            }),
+        ];
+        fs::write(&child_tp, c_lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+
+        let native_dir = dir.join("native");
+        fs::create_dir_all(&native_dir).unwrap();
+        let ev = json!({
+            "event": "pre_tool_use",
+            "ts": old_ts_ms - 5_000,
+            "toolName": "invoke_subagent",
+            "toolCallId": "call-audit",
+            "transcriptPath": parent_tp.to_string_lossy(),
+            "args": { "TypeName": "research", "Role": "Deep Auditor", "Model": "pro", "Prompt": "Audit system" }
+        });
+        fs::write(native_dir.join(format!("{parent_id}.events.jsonl")), format!("{ev}\n")).unwrap();
+
+        // First daemon run observes real model + conclusion + settles >60s -> Hibernated + writes snapshot.
+        let mgr1 = NativeManager::open(dir.clone());
+        let _ = mgr1.sync_conversation(parent_id, board_id, Some("/repo"));
+        let (vis1, _) = mgr1.visible_nodes_for_conversation(parent_id, board_id);
+        assert_eq!(vis1.len(), 1);
+        assert_eq!(vis1[0].model.as_deref(), Some("gemini-helium-tiered-xhigh"));
+        assert_eq!(
+            vis1[0].conclusion_preview.as_deref(),
+            Some("Found 3 layout bugs and proposed clean fixes.")
+        );
+        assert_eq!(vis1[0].status, NodeStatus::Hibernated);
+
+        // Simulate brain/ cleanup + daemon restart: real model, conclusion & Hibernated status survive!
+        let _ = fs::remove_dir_all(&brain_dir);
+        let mgr2 = NativeManager::open(dir.clone());
+        let _ = mgr2.sync_conversation(parent_id, board_id, Some("/repo"));
+        let (vis2, _) = mgr2.visible_nodes_for_conversation(parent_id, board_id);
+        assert_eq!(vis2.len(), 1);
+        assert_eq!(vis2[0].model.as_deref(), Some("gemini-helium-tiered-xhigh"));
+        assert_eq!(
+            vis2[0].conclusion_preview.as_deref(),
+            Some("Found 3 layout bugs and proposed clean fixes.")
+        );
+        assert_eq!(vis2[0].status, NodeStatus::Hibernated);
+
+        // Wake check: when a fresh active child transcript event arrives later, Hibernated wakes to Running.
+        fs::create_dir_all(&parent_logs).unwrap();
+        fs::create_dir_all(&child_logs).unwrap();
+        fs::write(&parent_tp, p_lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+        let fresh_ts = chrono_like_rfc3339_now();
+        let c_wake = json!({
+            "type": "PLANNER_RESPONSE",
+            "step_index": 2,
+            "status": "RUNNING",
+            "created_at": fresh_ts,
+            "model": "gemini-helium-tiered-xhigh",
+            "tool_calls": [{ "name": "read_file", "args": { "Path": "/repo/a.rs" } }]
+        });
+        fs::write(&child_tp, format!("{}\n{}\n", c_lines[0], c_wake)).unwrap();
+        let mgr3 = NativeManager::open(dir.clone());
+        let _ = mgr3.sync_conversation(parent_id, board_id, Some("/repo"));
+        let (vis3, _) = mgr3.visible_nodes_for_conversation(parent_id, board_id);
+        assert_eq!(vis3[0].status, NodeStatus::Running);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn chrono_like_rfc3339_now() -> String {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let days = secs.div_euclid(86_400);
+        let sod = secs.rem_euclid(86_400);
+        let h = sod / 3600;
+        let m = (sod % 3600) / 60;
+        let s = sod % 60;
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = if mo <= 2 { y + 1 } else { y };
+        format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
     }
 }

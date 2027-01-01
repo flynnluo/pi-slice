@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { formatNativeModelMeta } from "../bridge";
 import {
   AntigravityHubIcon,
   BackIcon,
@@ -22,8 +23,13 @@ import type {
   TimelineItem,
 } from "../types";
 import { MarkdownBlock } from "./MarkdownBlock";
+import { cleanPreviewText } from "./previewText";
 import { SmoothCollapse } from "./SmoothCollapse";
-import { sanitizeXmlToolCalls } from "./xmlToolSanitizer";
+import {
+  PromptOriginHeader,
+  UserPromptBody,
+  type PromptOriginKind,
+} from "./UserPromptBody";
 
 export interface HistorySheetProps {
   open: boolean;
@@ -95,55 +101,9 @@ function compactCwd(cwd: string): string {
   return `…/${parts.slice(-2).join("/")}`;
 }
 
-/** Unwraps escaped JSON strings/newlines (including truncated leading quotes), strips markdown chrome. */
+/** Delegates to shared preview sanitizer so History, Overview cards, and decks stay consistent. */
 function cleanMarkdownSnippet(raw: string): string {
-  if (!raw) return "";
-  let text = raw.trim();
-  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
-    try {
-      const parsed = JSON.parse(text);
-      if (typeof parsed === "string") text = parsed;
-    } catch {
-      text = text.slice(1, -1);
-    }
-  } else if (text.startsWith('"')) {
-    // Handle backend-truncated JSON-quoted previews such as `"已核验...` or `"# 对 pro...`
-    text = text.slice(1);
-    if (text.endsWith('"') && !text.endsWith('\\"')) {
-      text = text.slice(0, -1);
-    }
-  }
-  if (text.includes("\\n") || text.includes("\\r\\n")) {
-    text = text
-      .replace(/\\r\\n/g, "\n")
-      .replace(/\\n/g, "\n")
-      .replace(/\\t/g, " ")
-      .replace(/\\"/g, '"');
-  }
-  text = sanitizeXmlToolCalls(text).replace(/```[\s\S]*?```/g, " ");
-  const lines = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
-  if (
-    lines.length > 1 &&
-    /^(yaml|yml|json|toml|markdown|md|sh|bash|text)$/i.test(lines[0])
-  ) {
-    lines.shift();
-  }
-  return lines
-    .join(" ")
-    .replace(/^["“”]\s*(?=[#*\-`>\p{L}\p{N}])/u, "")
-    .replace(/(^|\s)#{1,6}\s+/g, "$1")
-    .replace(/(^|\s)[-*+>]+\s+/g, "$1")
-    .replace(/\*\*/g, "")
-    .replace(/__/g, "")
-    .replace(/~~/g, "")
-    .replace(/`/g, "")
-    .replace(/(^|\s)\*(\S)/g, "$1$2")
-    .replace(/(\S)\*(\s|$)/g, "$1$2")
-    .replace(/\s+/g, " ")
-    .trim();
+  return cleanPreviewText(raw);
 }
 
 function resolveEffectiveStatus(s: HistorySessionMeta): NodeStatus | null {
@@ -391,7 +351,27 @@ function renderPreviewBlock(block: TimelineBlock, idx: number, cwd: string) {
   }
 }
 
-function PreviewItem({ item, cwd }: { item: TimelineItem; cwd: string }) {
+function formatPreviewTimestamp(ts: number): string {
+  if (!ts) return "";
+  try {
+    return new Date(ts).toLocaleTimeString(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
+function PreviewItem({
+  item,
+  cwd,
+  promptOrigin,
+}: {
+  item: TimelineItem;
+  cwd: string;
+  promptOrigin: PromptOriginKind;
+}) {
   const showRoleHeader =
     item.role !== "user" && item.role !== "assistant";
   const roleLabel =
@@ -415,18 +395,40 @@ function PreviewItem({ item, cwd }: { item: TimelineItem; cwd: string }) {
       } else {
         nodes.push(<PreviewExploreGroup key={`exp-${i}`} blocks={run} cwd={cwd} />);
       }
+    } else if (item.role === "user" && item.blocks[i].type === "text") {
+      const blk = item.blocks[i] as Extract<TimelineBlock, { type: "text" }>;
+      nodes.push(<UserPromptBody key={`up-${i}`} text={blk.text} cwd={cwd} />);
+      i += 1;
     } else {
       nodes.push(renderPreviewBlock(item.blocks[i], i, cwd));
       i += 1;
     }
   }
 
+  const formatMsgModel = (raw: string | null | undefined): string => {
+    const trimmed = raw?.trim() || "";
+    if (!trimmed || /^(inherit|default|auto|agy-native)$/i.test(trimmed)) return "";
+    if (/^gemini\s+/i.test(trimmed)) {
+      const info = formatNativeModelMeta(trimmed);
+      if (info.isFallback) return "";
+      return info.thinking ? `${info.model} · ${info.thinking}` : info.model;
+    }
+    return shortModel(trimmed);
+  };
+  const msgModel = formatMsgModel(item.model);
+
   return (
     <div class={`hs-msg hs-msg-${item.role}`}>
+      {item.role === "user" ? (
+        <PromptOriginHeader
+          origin={promptOrigin}
+          timeLabel={formatPreviewTimestamp(item.createdAt)}
+        />
+      ) : null}
       {showRoleHeader ? (
         <div class="hs-msg-role">
           {roleLabel}
-          {item.model && <span class="hs-msg-model">{shortModel(item.model)}</span>}
+          {msgModel ? <span class="hs-msg-model">{msgModel}</span> : null}
         </div>
       ) : null}
       <div class="hs-msg-body">
@@ -435,8 +437,8 @@ function PreviewItem({ item, cwd }: { item: TimelineItem; cwd: string }) {
           <div class="hs-preview-notice is-error">{item.errorMessage}</div>
         )}
       </div>
-      {item.role === "assistant" && item.model ? (
-        <div class="hs-msg-meta-foot">{shortModel(item.model)}</div>
+      {item.role === "assistant" && msgModel ? (
+        <div class="hs-msg-meta-foot">{msgModel}</div>
       ) : null}
     </div>
   );
@@ -636,6 +638,13 @@ export function HistorySheet({
     return groups;
   }, [engineTab, filteredSessions, currentBoundConversationId]);
 
+  const orderedVisibleSessions = useMemo(() => {
+    if (engineTab === "native") {
+      return nativeGroups.flatMap((g) => g.items);
+    }
+    return [...pastPiSessions, ...mountedPiSessions];
+  }, [engineTab, nativeGroups, pastPiSessions, mountedPiSessions]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -651,21 +660,21 @@ export function HistorySheet({
         }
         return;
       }
-      if (filteredSessions.length === 0) return;
+      if (orderedVisibleSessions.length === 0) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         const curIdx = selectedPath
-          ? filteredSessions.findIndex((s) => s.filePath === selectedPath)
+          ? orderedVisibleSessions.findIndex((s) => s.filePath === selectedPath)
           : -1;
         const nextIdx =
           e.key === "ArrowDown"
             ? curIdx < 0
               ? 0
-              : (curIdx + 1) % filteredSessions.length
+              : (curIdx + 1) % orderedVisibleSessions.length
             : curIdx < 0
-              ? filteredSessions.length - 1
-              : (curIdx - 1 + filteredSessions.length) % filteredSessions.length;
-        const target = filteredSessions[nextIdx];
+              ? orderedVisibleSessions.length - 1
+              : (curIdx - 1 + orderedVisibleSessions.length) % orderedVisibleSessions.length;
+        const target = orderedVisibleSessions[nextIdx];
         if (target) {
           setSelectedPath(target.filePath);
           if (isWide) onSelectPreview(target.filePath);
@@ -688,19 +697,21 @@ export function HistorySheet({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, isWide, onClose, selectedPath, confirmDeletePath, filteredSessions, onSelectPreview]);
+  }, [open, isWide, onClose, selectedPath, confirmDeletePath, orderedVisibleSessions, onSelectPreview]);
 
   useEffect(() => {
     if (!open || !isWide) return;
-    if (selectedPath && filteredSessions.some((s) => s.filePath === selectedPath)) {
+    if (selectedPath && orderedVisibleSessions.some((s) => s.filePath === selectedPath)) {
       return;
     }
-    if (filteredSessions.length > 0) {
-      const first = filteredSessions[0].filePath;
+    if (orderedVisibleSessions.length > 0) {
+      const first = orderedVisibleSessions[0].filePath;
       setSelectedPath(first);
       onSelectPreview(first);
+    } else if (selectedPath) {
+      setSelectedPath(null);
     }
-  }, [open, isWide, filteredSessions, selectedPath, onSelectPreview]);
+  }, [open, isWide, orderedVisibleSessions, selectedPath, onSelectPreview]);
 
   const selectedMeta = useMemo(() => {
     if (!selectedPath) return null;
@@ -793,8 +804,9 @@ export function HistorySheet({
       (isLiveRunning || effectiveStatus === "error" || effectiveStatus === "aborted");
     const metaParts: string[] = [];
     if (isNativeRow) {
-      if (session.model) {
-        metaParts.push(shortModel(session.model));
+      const info = formatNativeModelMeta(session.model, session.subagentType);
+      if (!info.isFallback && info.model) {
+        metaParts.push(info.thinking ? `${info.model} · ${info.thinking}` : info.model);
       }
       metaParts.push(
         `${session.messageCount} ${session.messageCount === 1 ? "msg" : "msgs"}`,
@@ -846,6 +858,7 @@ export function HistorySheet({
                 <StatusLed
                   status={effectiveStatus}
                   activityKind={session.liveActivityKind}
+                  isNative={isNativeRow}
                   size="sm"
                 />
               ) : null}
@@ -1267,7 +1280,16 @@ export function HistorySheet({
             <div class="hs-preview-sub">
               <span>
                 {preview.meta.engine === "agy_native"
-                  ? preview.meta.subagentType || "AGY Native"
+                  ? (() => {
+                      const info = formatNativeModelMeta(
+                        preview.meta.model,
+                        preview.meta.subagentType,
+                      );
+                      if (!info.isFallback && info.model) {
+                        return info.thinking ? `${info.model} · ${info.thinking}` : info.model;
+                      }
+                      return preview.meta.subagentType || "AGY Native";
+                    })()
                   : shortModel(preview.meta.model)}
               </span>
               <span>·</span>
@@ -1301,59 +1323,68 @@ export function HistorySheet({
           <div class="hs-preview-scroll">
             {preview.items.length === 0 ? (
               <div class="hs-preview-empty">This session has no messages yet.</div>
-            ) : (() => {
-              const out: ComponentChildren[] = [];
-              let i = 0;
-              while (i < preview.items.length) {
-                const it = preview.items[i];
-                const allExplore =
-                  it.role === "assistant" &&
-                  !it.errorMessage &&
-                  it.blocks.length > 0 &&
-                  it.blocks.every(isPreviewExploreBlock);
-                if (allExplore) {
-                  const collected: TimelineBlock[] = [];
+            ) : (
+              <div class="hs-preview-list">
+                {(() => {
+                  const previewOrigin: PromptOriginKind =
+                    preview.meta.engine === "agy_native" || preview.meta.conversationId
+                      ? "agy"
+                      : "prompt";
+                  const out: ComponentChildren[] = [];
+                  let i = 0;
                   while (i < preview.items.length) {
-                    const c = preview.items[i];
-                    if (
-                      c.role === "assistant" &&
-                      !c.errorMessage &&
-                      c.blocks.length > 0 &&
-                      c.blocks.every(isPreviewExploreBlock)
-                    ) {
-                      collected.push(...c.blocks);
-                      i += 1;
+                    const it = preview.items[i];
+                    const allExplore =
+                      it.role === "assistant" &&
+                      !it.errorMessage &&
+                      it.blocks.length > 0 &&
+                      it.blocks.every(isPreviewExploreBlock);
+                    if (allExplore) {
+                      const collected: TimelineBlock[] = [];
+                      while (i < preview.items.length) {
+                        const c = preview.items[i];
+                        if (
+                          c.role === "assistant" &&
+                          !c.errorMessage &&
+                          c.blocks.length > 0 &&
+                          c.blocks.every(isPreviewExploreBlock)
+                        ) {
+                          collected.push(...c.blocks);
+                          i += 1;
+                        } else {
+                          break;
+                        }
+                      }
+                      if (collected.length === 1 && collected[0].type === "thinking") {
+                        out.push(renderPreviewBlock(collected[0], i, preview.meta.cwd || workspaceCwd));
+                      } else {
+                        out.push(
+                          <PreviewExploreGroup
+                            key={`pexp-${i}`}
+                            blocks={collected}
+                            cwd={preview.meta.cwd || workspaceCwd}
+                          />,
+                        );
+                      }
                     } else {
-                      break;
+                      out.push(
+                        <PreviewItem
+                          key={it.id}
+                          item={it}
+                          cwd={preview.meta.cwd || workspaceCwd}
+                          promptOrigin={previewOrigin}
+                        />,
+                      );
+                      i += 1;
                     }
                   }
-                  if (collected.length === 1 && collected[0].type === "thinking") {
-                    out.push(renderPreviewBlock(collected[0], i, preview.meta.cwd || workspaceCwd));
-                  } else {
-                    out.push(
-                      <PreviewExploreGroup
-                        key={`pexp-${i}`}
-                        blocks={collected}
-                        cwd={preview.meta.cwd || workspaceCwd}
-                      />,
-                    );
-                  }
-                } else {
-                  out.push(
-                    <PreviewItem
-                      key={it.id}
-                      item={it}
-                      cwd={preview.meta.cwd || workspaceCwd}
-                    />,
-                  );
-                  i += 1;
-                }
-              }
-              return out;
-            })()}
-            {preview.truncated && (
-              <div class="hs-preview-notice">
-                Showing most recent turns. Fork or Resume to load full history.
+                  return out;
+                })()}
+                {preview.truncated && (
+                  <div class="hs-preview-notice">
+                    Showing most recent turns. Fork or Resume to load full history.
+                  </div>
+                )}
               </div>
             )}
           </div>

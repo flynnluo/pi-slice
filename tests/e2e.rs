@@ -3077,7 +3077,7 @@ fn gate_12_native_agy_subagent_readonly_observation() {
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0]["nodeId"], "agy-native:call-native-1");
     assert_eq!(nodes[0]["engine"], "agy_native");
-    assert_eq!(nodes[0]["status"], "idle");
+    assert_eq!(nodes[0]["status"], "hibernated");
     assert_eq!(nodes[0]["nativeMeta"]["dataSource"], "child_transcript");
     let boards = boot["boards"].as_array().unwrap();
     assert!(boards.iter().any(|b| b["boardId"] == parent_id));

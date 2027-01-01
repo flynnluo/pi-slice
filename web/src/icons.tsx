@@ -67,7 +67,7 @@ export function resolveLedTone(
   }
 }
 
-export function ledToneLabel(tone: LedTone): string {
+export function ledToneLabel(tone: LedTone, isNative?: boolean): string {
   switch (tone) {
     case "streaming":
       return "Streaming response";
@@ -76,13 +76,13 @@ export function ledToneLabel(tone: LedTone): string {
     case "thinking":
       return "Thinking";
     case "idle":
-      return "Ready";
+      return isNative ? "Recently completed" : "Ready";
     case "aborted":
       return "Aborted";
     case "error":
       return "Error";
     case "hibernated":
-      return "Sleeping (hibernated)";
+      return isNative ? "Idle (read-only transcript)" : "Sleeping (hibernated)";
   }
 }
 
@@ -90,6 +90,7 @@ export interface StatusLedProps {
   status: NodeStatus;
   activityKind?: LiveActivityKind | null;
   size?: "sm" | "md";
+  isNative?: boolean;
   className?: string;
 }
 
@@ -97,10 +98,11 @@ export function StatusLed({
   status,
   activityKind,
   size = "md",
+  isNative = false,
   className,
 }: StatusLedProps): JSX.Element {
   const tone = resolveLedTone(status, activityKind);
-  const label = ledToneLabel(tone);
+  const label = ledToneLabel(tone, isNative);
   return (
     <span
       class={`pi-led pi-led-${size} is-${tone}${className ? ` ${className}` : ""}`}
@@ -233,25 +235,112 @@ export function brandDisplayName(brand: ProviderBrand): string {
   }
 }
 
-/** Official Pi Slice multi-tone emblem matching plugin/assets/logo.svg (tightened viewBox for optical balance) */
-export function PiMark({ size = 16, className }: IconProps): JSX.Element {
+/** Official Pi Slice platform emblem (S3: pixel-grid P+i with sliced amber leg & floating spark pixel) */
+export function PiSliceMark({ size = 16, className }: IconProps): JSX.Element {
+  const gRed = useSvgId("ps-r");
+  const gBlue = useSvgId("ps-b");
+  const gAmber = useSvgId("ps-y");
+  const gSpark = useSvgId("ps-sp");
   return (
     <svg
-      viewBox="125 125 550 550"
+      viewBox="0 0 24 24"
       width={size}
       height={size}
+      fill="none"
       class={className}
       aria-hidden="true"
     >
-      <path fill="#F09082" d="M165.29 165.29H517.36V400H400V282.65H165.29Z" />
-      <path
-        fill="#4D9ABF"
-        d="M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z"
-      />
-      <path fill="#F1BE58" d="M517.36 400H634.72V634.72H517.36Z" />
+      <defs>
+        <linearGradient id={gRed} x1="2" y1="3" x2="15" y2="11" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#FF9B8C" />
+          <stop offset="100%" stop-color="#E76351" />
+        </linearGradient>
+        <linearGradient id={gBlue} x1="2" y1="7.5" x2="11" y2="21" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#5FC0F2" />
+          <stop offset="100%" stop-color="#2880C4" />
+        </linearGradient>
+        <linearGradient id={gAmber} x1="16.8" y1="12.4" x2="21.2" y2="21.4" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#FFD86B" />
+          <stop offset="100%" stop-color="#F09E20" />
+        </linearGradient>
+        <radialGradient id={gSpark} cx="0.5" cy="0.5" r="0.7">
+          <stop offset="0%" stop-color="#FFF5B8" />
+          <stop offset="55%" stop-color="#60EFFF" />
+          <stop offset="100%" stop-color="#3186FF" />
+        </radialGradient>
+      </defs>
+      <path fill={`url(#${gRed})`} d="M2.2 3H15.4V11.8H11V7.4H2.2Z" />
+      <path fill={`url(#${gBlue})`} d="M2.2 7.4H6.6V11.8H11V16.2H6.6V20.6H2.2Z" />
+      <path fill={`url(#${gAmber})`} d="M16.9 12.6H21.3V21.4H16.9Z" />
+      <rect x="17.6" y="4.2" width="3.8" height="3.8" rx="0.8" fill={`url(#${gSpark})`} />
     </svg>
   );
 }
+
+/** Official native pi.dev P+i geometry (P2: dual-core spectral radial glow matching AntigravityHubIcon) */
+export function PiMark({ size = 16, className }: IconProps): JSX.Element {
+  const cP = useSvgId("pi-cp");
+  const cI = useSvgId("pi-ci");
+  const gC1 = useSvgId("pi-c1");
+  const gC2 = useSvgId("pi-c2");
+  const gC3 = useSvgId("pi-c3");
+  const gW1 = useSvgId("pi-w1");
+  const gW2 = useSvgId("pi-w2");
+  const pPath = "M0 0H9V6H6V9H3V12H0ZM3 3V6H6V3Z";
+  const iPath = "M9 6H12V12H9Z";
+  return (
+    <svg
+      viewBox="-1 -1 14 14"
+      width={size}
+      height={size}
+      fill="none"
+      class={className}
+      aria-hidden="true"
+    >
+      <defs>
+        <clipPath id={cP}>
+          <path fill-rule="evenodd" d={pPath} />
+        </clipPath>
+        <clipPath id={cI}>
+          <path d={iPath} />
+        </clipPath>
+        <radialGradient id={gC1} cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#60EFFF" />
+          <stop offset="100%" stop-color="#3186FF" stop-opacity="0" />
+        </radialGradient>
+        <radialGradient id={gC2} cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#00B95C" />
+          <stop offset="100%" stop-color="#00B95C" stop-opacity="0" />
+        </radialGradient>
+        <radialGradient id={gC3} cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#8B72FF" />
+          <stop offset="100%" stop-color="#8B72FF" stop-opacity="0" />
+        </radialGradient>
+        <radialGradient id={gW1} cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#FFE84D" />
+          <stop offset="100%" stop-color="#FBBC04" stop-opacity="0" />
+        </radialGradient>
+        <radialGradient id={gW2} cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#FC5144" />
+          <stop offset="100%" stop-color="#FC5144" stop-opacity="0" />
+        </radialGradient>
+      </defs>
+      <g clip-path={`url(#${cP})`}>
+        <rect x="0" y="0" width="9" height="12" fill="#3186FF" />
+        <circle cx="1.8" cy="1.8" r="6.2" fill={`url(#${gC1})`} />
+        <circle cx="1.2" cy="11" r="5.6" fill={`url(#${gC2})`} />
+        <circle cx="8.5" cy="4" r="5" fill={`url(#${gC3})`} />
+      </g>
+      <g clip-path={`url(#${cI})`}>
+        <rect x="9" y="6" width="3" height="6" fill="#F59E0B" />
+        <circle cx="10.2" cy="6.6" r="4.2" fill={`url(#${gW1})`} />
+        <circle cx="11.6" cy="11.4" r="4.4" fill={`url(#${gW2})`} />
+      </g>
+    </svg>
+  );
+}
+
+export const PiNodeIcon = PiMark;
 
 /** Official Google Antigravity multicolor glowing arch emblem (compact clipPath gradients) */
 export function AntigravityHubIcon({ size = 16, className }: IconProps): JSX.Element {
@@ -304,9 +393,9 @@ export function AntigravityHubIcon({ size = 16, className }: IconProps): JSX.Ele
   );
 }
 
-/** Direct user-initiated standalone pi session hub emblem (3-color PiMark) */
+/** Direct user-initiated standalone pi-slice hub emblem (Scheme A2, peer to AntigravityHubIcon) */
 export function DirectHubIcon({ size = 16, className }: IconProps): JSX.Element {
-  return <PiMark size={size} className={className} />;
+  return <PiSliceMark size={size} className={className} />;
 }
 
 // ============================================================================

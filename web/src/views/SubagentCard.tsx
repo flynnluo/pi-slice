@@ -1,7 +1,7 @@
 import { useComputed, type ReadonlySignal } from "@preact/signals";
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { formatContextPct, shortModelName } from "../bridge";
+import { formatContextPct, formatNativeModelMeta, shortModelName } from "../bridge";
 import {
   AntigravityHubIcon,
   ArchiveIcon,
@@ -29,9 +29,22 @@ import {
   showToast,
 } from "../store/board";
 import type { AgentNodeSummary, BoardListEntry, ModelCatalogEntry } from "../types";
-import { sanitizeXmlToolCalls } from "./xmlToolSanitizer";
+import { cleanPreviewText } from "./previewText";
 
 const STAGGER_MS = [0, 32, 56, 74, 88];
+
+function isGenericNativeActivity(summary: string): boolean {
+  const s = summary.trim().toLowerCase();
+  return (
+    !s ||
+    s === "running natively…" ||
+    s === "running natively..." ||
+    s === "launching native subagent…" ||
+    s === "launching native subagent..." ||
+    s === "thinking…" ||
+    s === "thinking..."
+  );
+}
 
 export interface SubagentCardProps {
   nodeSignal: ReadonlySignal<AgentNodeSummary | null>;
@@ -100,30 +113,6 @@ function compactDiffStat(raw: string | null | undefined): string | null {
     : trimmed;
   if (!summary) return null;
   return summary.length > 36 ? `${summary.slice(0, 35)}…` : summary;
-}
-
-/** Client-side Markdown & leaked XML `<tool_call>` stripper so previews render cleanly. */
-function cleanPreviewText(raw: string): string {
-  const cleaned = sanitizeXmlToolCalls(raw)
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
-    .replace(/^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$/gm, "")
-    .replace(/^[ \t]*[-*>][ \t]+/gm, "")
-    .replace(/\*\*/g, "")
-    .replace(/__/g, "")
-    .replace(/`/g, "");
-  const lines = cleaned
-    .split(/\r?\n+/)
-    .map((l) => l.replace(/[ \t]+/g, " ").trim())
-    .filter(Boolean);
-  if (lines.length === 0) return "";
-  let out = lines[0];
-  for (let i = 1; i < lines.length; i += 1) {
-    const sep = /[.!?。！？:：;；—–-]$/.test(out) ? " " : " — ";
-    out += sep + lines[i];
-  }
-  return out.replace(/\s+/g, " ").trim();
 }
 
 async function copyBranchMergeCmd(branch: string): Promise<void> {
@@ -259,13 +248,15 @@ export function SubagentCard({
     ? (nativeMeta?.roleLabel?.trim() || node.title.trim() || nativeMeta?.subagentType || node.handle)
     : `@${node.handle}`;
   const brandColor = isNative && node.brand === "other" ? "var(--text-secondary)" : brandColorVar(node.brand);
-  const modelText = node.model
-    ? shortModelName(node.model)
-    : isNative
-      ? (nativeMeta?.subagentType || "subagent")
-      : shortModelName(node.model);
-  const thinkingText =
-    node.thinking && node.thinking !== "off" ? node.thinking : null;
+  const nativeModelInfo = isNative
+    ? formatNativeModelMeta(node.model, nativeMeta?.subagentType)
+    : null;
+  const modelText = nativeModelInfo ? nativeModelInfo.model : shortModelName(node.model);
+  const thinkingText = nativeModelInfo
+    ? nativeModelInfo.thinking
+    : node.thinking && node.thinking !== "off"
+      ? node.thinking
+      : null;
 
   const isStreaming =
     node.status === "running" && node.activity.kind === "streaming";
@@ -337,6 +328,7 @@ export function SubagentCard({
           <StatusLed
             status={node.status}
             activityKind={node.activity.kind}
+            isNative={isNative}
             size="sm"
           />
 
@@ -583,7 +575,14 @@ export function SubagentCard({
 
       {/* Row 2: Clean Metadata Strip */}
       <div class="card-meta-row">
-        <span class="card-model" title={node.model ?? "Default model"}>
+        <span
+          class={`card-model${nativeModelInfo?.isFallback ? " is-type-fallback" : ""}`}
+          title={
+            nativeModelInfo?.isFallback
+              ? `Subagent type: ${modelText}`
+              : (node.model ?? "Default model")
+          }
+        >
           {modelText}
         </span>
         {thinkingText ? (
@@ -611,7 +610,7 @@ export function SubagentCard({
           </>
         ) : null}
 
-        {node.status === "hibernated" ? (
+        {!isNative && node.status === "hibernated" ? (
           <>
             <span class="card-meta-dot">·</span>
             <span
@@ -664,23 +663,29 @@ export function SubagentCard({
       </div>
 
       {/* Row 3: Live Activity or Clean 2-Line Summary */}
-      {active ? (
-        <>
-          <div class="card-ticker" aria-live="polite">
-            <span key={node.activity.kind} class="card-ticker-text">
-              {cleanPreviewText(
-                node.activity.summary ||
+      {active ? (() => {
+        const cleanedAct = cleanPreviewText(node.activity.summary || "");
+        const showTicker = isNative
+          ? !isGenericNativeActivity(cleanedAct)
+          : true;
+        return showTicker ? (
+          <>
+            <div class="card-ticker" aria-live="polite">
+              <span key={node.activity.kind} class="card-ticker-text">
+                {cleanedAct ||
                   (node.status === "spawning"
                     ? "Starting pi subprocess…"
                     : node.status === "compacting"
                       ? "Compacting conversation context…"
-                      : "Thinking…"),
-              )}
-            </span>
-          </div>
-          {brief ? <p class="card-brief is-single" title={brief}>{brief}</p> : null}
-        </>
-      ) : node.status === "error" ? (
+                      : "Thinking…")}
+              </span>
+            </div>
+            {brief ? <p class="card-brief is-single" title={brief}>{brief}</p> : null}
+          </>
+        ) : brief ? (
+          <p class="card-brief" title={brief}>{brief}</p>
+        ) : null;
+      })() : node.status === "error" ? (
         <div class="card-error-line">
           {cleanPreviewText(
             node.lastError || node.activity.summary || "Subagent exited with an error.",
@@ -694,26 +699,19 @@ export function SubagentCard({
         <div class="card-aborted-line">Aborted before completion.</div>
       ) : (
         <p class="card-empty-hint">
-          {node.status === "hibernated"
-            ? "Sleeping — send a message to wake"
-            : "Ready — send a message to start"}
+          {isNative
+            ? "Idle — read-only transcript"
+            : node.status === "hibernated"
+              ? "Sleeping — send a message to wake"
+              : "Ready — send a message to start"}
         </p>
       )}
 
       {/* Row 4: Touched Files & Diff Stat Footer */}
       {visibleFiles.length > 0 ||
       diffSummary ||
-      node.interventions.length > 0 ||
-      (isNative && nativeMeta && nativeMeta.dataSource !== "child_transcript") ? (
+      node.interventions.length > 0 ? (
         <div class="card-footer">
-          {isNative && nativeMeta && nativeMeta.dataSource !== "child_transcript" ? (
-            <span
-              class="card-native-source-pill"
-              title={nativeMeta.degradedReason ?? "Child transcript unavailable"}
-            >
-              {nativeMeta.dataSource === "hooks_only" ? "Hooks only" : "Summary only"}
-            </span>
-          ) : null}
           {visibleFiles.map((file) => (
             <button
               key={file}

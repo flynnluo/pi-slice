@@ -142,18 +142,31 @@
   min-width: 0;
   position: relative;
   overflow: hidden;
+}
+
+.dv-siblings-wrap.has-scroll-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 100%);
+}
+
+.dv-siblings-wrap.has-scroll-right {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
+}
+
+.dv-siblings-wrap.has-scroll-left.has-scroll-right {
   -webkit-mask-image: linear-gradient(
     to right,
     transparent 0,
-    #000 10px,
-    #000 calc(100% - 14px),
+    #000 24px,
+    #000 calc(100% - 28px),
     transparent 100%
   );
   mask-image: linear-gradient(
     to right,
     transparent 0,
-    #000 10px,
-    #000 calc(100% - 14px),
+    #000 24px,
+    #000 calc(100% - 28px),
     transparent 100%
   );
 }
@@ -499,9 +512,10 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 14px 20px;
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
+  padding: 12px 14px 36px;
+  scroll-padding-bottom: 36px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 10px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 10px), transparent 100%);
 }
 
 .dv-timeline-list {
@@ -526,14 +540,16 @@
 }
 
 .dv-empty-brief {
-  max-width: 520px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--border-secondary);
-  background: var(--bg-secondary);
+  width: 100%;
+  max-width: 820px;
+  box-sizing: border-box;
+  padding: 9px 13px 10px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--border-secondary) 72%, transparent);
+  background: color-mix(in srgb, var(--bg-tertiary) 60%, var(--bg-secondary));
   color: var(--text-primary);
   text-align: left;
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 .dv-empty-sub {
@@ -564,17 +580,42 @@
 }
 
 .dv-item-user {
-  align-self: flex-end;
-  width: fit-content;
-  max-width: min(88%, 680px);
-  padding: 8px 13px;
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--bg-tertiary) 76%, var(--bg-secondary));
-  border: 1px solid color-mix(in srgb, var(--border-secondary) 55%, transparent);
+  align-self: stretch;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 9px 13px 10px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--bg-tertiary) 60%, var(--bg-secondary));
+  border: 1px solid color-mix(in srgb, var(--border-secondary) 72%, transparent);
 }
 
-.dv-item-user:has(.dv-user-prompt) {
-  max-width: 94%;
+.dv-brief-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  min-height: 16px;
+}
+
+.dv-brief-origin {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text-secondary);
+  line-height: 1;
+}
+
+.dv-brief-time {
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 .dv-item-user.is-arrive-agy {
@@ -1357,21 +1398,28 @@
 }
 
 .dv-user-prompt.is-clamped .dv-user-prompt-inner {
-  max-height: 152px;
+  max-height: 148px;
   -webkit-mask-image: linear-gradient(to bottom, #000 66%, transparent 100%);
   mask-image: linear-gradient(to bottom, #000 66%, transparent 100%);
+}
+
+.dv-user-prompt-bar {
+  display: flex;
+  align-items: center;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--border-secondary) 48%, transparent);
 }
 
 .dv-user-prompt-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  margin-top: 6px;
+  gap: 5px;
   height: 24px;
   padding: 0 9px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--border-secondary);
-  background: color-mix(in srgb, var(--bg-primary) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-secondary) 85%, transparent);
+  background: color-mix(in srgb, var(--bg-primary) 76%, transparent);
   color: var(--text-secondary);
   font-size: var(--fs-xs);
   font-weight: 500;
@@ -1874,17 +1922,27 @@
 
 .md-file-code {
   display: inline;
-  padding: 1.5px 5.5px;
+  padding: 1px 4.5px;
   margin: 0;
-  border-radius: 5px;
+  border-radius: 4.5px;
   border: 1px solid color-mix(in srgb, var(--accent-solid) 20%, transparent);
   background: color-mix(in srgb, var(--accent-solid) 9%, transparent);
   color: var(--text-info);
   font-family: var(--font-code);
   font-size: var(--fs-sm);
-  line-height: inherit;
+  line-height: 1.5;
+  text-align: left;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   cursor: pointer;
   transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.md-file-code:focus-visible {
+  outline: 1.5px solid var(--accent-solid);
+  outline-offset: 1px;
 }
 
 .md-file-code code {
@@ -2944,10 +3002,19 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 14px;
+  padding: 12px 14px 32px;
+  scroll-padding-bottom: 32px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 10px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 10px), transparent 100%);
+}
+
+.hs-preview-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
 }
 
 .hs-msg {
@@ -2957,13 +3024,14 @@
 }
 
 .hs-msg-user {
-  align-self: flex-end;
-  width: fit-content;
-  max-width: min(88%, 680px);
-  padding: 8px 13px;
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--bg-tertiary) 76%, var(--bg-secondary));
-  border: 1px solid color-mix(in srgb, var(--border-secondary) 55%, transparent);
+  align-self: stretch;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 9px 13px 10px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--bg-tertiary) 60%, var(--bg-secondary));
+  border: 1px solid color-mix(in srgb, var(--border-secondary) 72%, transparent);
 }
 
 .hs-msg-meta-foot {

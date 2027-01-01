@@ -1,6 +1,6 @@
 [package]
 name = "pi-slice"
-version = "0.4.0-rc3"
+version = "0.4.0"
 edition = "2021"
 license-file = "LICENSE"
 description = "Standalone Antigravity multi-provider subagent workbench and native pi (--mode rpc) side-pane CLI"

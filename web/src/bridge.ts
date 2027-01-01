@@ -184,7 +184,7 @@ export async function connectApp(
     };
   }
 
-  const app = new McpHostClient({ name: "Pi Slice", version: "0.4.0-rc3" }, {}, { autoResize: false });
+  const app = new McpHostClient({ name: "Pi Slice", version: "0.4.0" }, {}, { autoResize: false });
   appInstance = app;
 
   // Register notification handlers BEFORE connect() so initial host events are never missed.
@@ -362,6 +362,81 @@ export function shortModelName(model: string | null | undefined): string {
   const slashIdx = model.lastIndexOf("/");
   const base = slashIdx >= 0 ? model.slice(slashIdx + 1) : model;
   return base.trim() || "default";
+}
+
+const NATIVE_MODEL_TIER_MAP: Record<string, string> = {
+  pro: "pro tier",
+  flash: "flash tier",
+  flash_lite: "flash-lite tier",
+  "flash-lite": "flash-lite tier",
+};
+
+const KNOWN_NATIVE_SUBAGENT_TYPES = new Set([
+  "research",
+  "image-generator",
+  "browser",
+  "self",
+]);
+
+/** Filters placeholder native model names (`inherit`/`default`/`auto`) and subagent types mistaken as models, and normalizes enum labels like `Gemini Carbon (High)` -> `gemini-carbon · high`. */
+export function formatNativeModelMeta(
+  model: string | null | undefined,
+  fallbackType?: string | null,
+): { model: string; thinking: string | null; isFallback: boolean; isTier?: boolean } {
+  const raw = model?.trim() ?? "";
+  const lower = raw.toLowerCase();
+  const fallbackTrim = fallbackType?.trim() || "";
+  const fallbackLow = fallbackTrim.toLowerCase();
+
+  if (
+    !raw ||
+    lower === "inherit" ||
+    lower === "default" ||
+    lower === "auto" ||
+    lower === "agy-native" ||
+    (fallbackLow.length > 0 && lower === fallbackLow) ||
+    KNOWN_NATIVE_SUBAGENT_TYPES.has(lower)
+  ) {
+    return {
+      model: fallbackTrim || "subagent",
+      thinking: null,
+      isFallback: true,
+    };
+  }
+
+  const tierLabel = NATIVE_MODEL_TIER_MAP[lower];
+  if (tierLabel) {
+    return { model: tierLabel, thinking: null, isFallback: false, isTier: true };
+  }
+
+  const slashIdx = raw.lastIndexOf("/");
+  const base = (slashIdx >= 0 ? raw.slice(slashIdx + 1) : raw).trim();
+  const parenMatch = /^(.+?)\s*\(([^)]+)\)\s*$/.exec(base);
+  if (parenMatch) {
+    const stem = parenMatch[1]
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9.]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    const tier = parenMatch[2].trim().toLowerCase() || null;
+    return {
+      model: stem || fallbackTrim || "subagent",
+      thinking: tier,
+      isFallback: !stem,
+    };
+  }
+  if (/\s/.test(base)) {
+    const slug = base
+      .toLowerCase()
+      .replace(/[^a-z0-9.]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    return {
+      model: slug || fallbackTrim || "subagent",
+      thinking: null,
+      isFallback: !slug,
+    };
+  }
+  return { model: base, thinking: null, isFallback: false };
 }
 
 function collapseWhitespace(text: string): string {

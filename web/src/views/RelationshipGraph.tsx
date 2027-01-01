@@ -1,6 +1,6 @@
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { formatContextPct, shortModelName } from "../bridge";
+import { formatContextPct, formatNativeModelMeta, shortModelName } from "../bridge";
 import {
   AntigravityHubIcon,
   BrandIcon,
@@ -46,7 +46,7 @@ const HUB_CAPTION_H = 0;
 
 const CARD_H = 52;
 const CARD_GAP = 8;
-const DECK_H = 52;
+const DECK_H = 58;
 const CHILD_INDENT = 22;
 const CHILD_H = 48;
 const CHILD_GAP = 6;
@@ -1371,11 +1371,13 @@ export function RelationshipGraph({
         ? layout.directHub
         : layout.agyHub ?? layout.directHub;
     if (!hub) return null;
+    const topPeek = Math.min(2, Math.max(0, deck.nodes.length - 1)) * 4;
+    const anchorY = deck.y + (deck.height + topPeek) / 2;
     const d = compact
-      ? treeElbowPath(hub.bottomAnchor.x, hub.bottomAnchor.y, deck.x, deck.y + deck.height / 2, 9)
+      ? treeElbowPath(hub.bottomAnchor.x, hub.bottomAnchor.y, deck.x, anchorY, 9)
       : horizontalBezier(hub.rightAnchor, {
           x: deck.x,
-          y: deck.y + deck.height / 2,
+          y: anchorY,
         });
     const color =
       deck.leadBrand === "other"
@@ -1612,13 +1614,15 @@ export function RelationshipGraph({
           const timeLabel = active
             ? formatDurationCompact((now - (node.startedAt ?? node.createdAt)) / 1000)
             : formatRelativeTime(node.finishedAt ?? node.updatedAt, now);
-          const modelLabel = node.model
-            ? shortModelName(node.model)
-            : isNative
-              ? (node.nativeMeta?.subagentType || "AGY Native")
-              : shortModelName(node.model);
-          const thinkingLabel =
-            node.thinking && node.thinking !== "off" ? node.thinking : null;
+          const nativeModelInfo = isNative
+            ? formatNativeModelMeta(node.model, node.nativeMeta?.subagentType)
+            : null;
+          const modelLabel = nativeModelInfo ? nativeModelInfo.model : shortModelName(node.model);
+          const thinkingLabel = nativeModelInfo
+            ? nativeModelInfo.thinking
+            : node.thinking && node.thinking !== "off"
+              ? node.thinking
+              : null;
 
           let tailText: string | null = null;
           let tailClass = "";
@@ -1730,12 +1734,15 @@ export function RelationshipGraph({
                   <StatusLed
                     status={node.status}
                     activityKind={node.activity.kind}
+                    isNative={isNative}
                     size="sm"
                   />
                 </div>
                 <div class="rel-card-meta">
                   <span class="rel-card-meta-left">
-                    <span class="rel-card-model">{modelLabel}</span>
+                    <span class={`rel-card-model${nativeModelInfo?.isFallback ? " is-type-fallback" : ""}`}>
+                      {modelLabel}
+                    </span>
                     {thinkingLabel ? (
                       <span class="rel-card-sep">· {thinkingLabel}</span>
                     ) : null}
@@ -1761,9 +1768,15 @@ export function RelationshipGraph({
               "Native subagents"
             : `+${deck.nodes.length} more`;
           const leadSub = deck.isNativeDeck
-            ? leadNode.model
-              ? shortModelName(leadNode.model)
-              : leadNode.nativeMeta?.subagentType || "subagent"
+            ? (() => {
+                const info = formatNativeModelMeta(leadNode.model, leadNode.nativeMeta?.subagentType);
+                return info.thinking ? `${info.model} · ${info.thinking}` : info.model;
+              })()
+            : null;
+          const ledNode = deck.isNativeDeck
+            ? deck.nodes.find((n) => isActiveStatus(n.status)) ??
+              deck.nodes.find((n) => n.status === "idle") ??
+              null
             : null;
           return (
             <CardStackDeck
@@ -1776,8 +1789,9 @@ export function RelationshipGraph({
               leadIsNative={leadIsNative}
               genericOverflow={!deck.isNativeDeck}
               hasActive={deck.hasActive}
-              leadStatus={leadNode.status}
-              leadActivityKind={leadNode.activity.kind}
+              showLed={deck.isNativeDeck ? Boolean(ledNode) : deck.hasActive}
+              leadStatus={ledNode?.status ?? leadNode.status}
+              leadActivityKind={ledNode?.activity.kind ?? leadNode.activity.kind}
               layers={deck.nodes.slice(0, 3).map((n) => ({
                 nodeId: n.nodeId,
                 engine: n.engine ?? "pi",

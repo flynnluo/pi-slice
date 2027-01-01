@@ -18,9 +18,12 @@ export interface CardStackDeckProps {
   leadSub?: string | null;
   leadPreview?: string | null;
   leadType?: string | null;
+  leadTime?: string | null;
   leadBrand?: ProviderBrand;
   leadIsNative?: boolean;
   hasActive?: boolean;
+  /** Controls LED visibility independently of active border highlight (defaults to `hasActive`). */
+  showLed?: boolean;
   leadStatus?: NodeStatus;
   leadActivityKind?: LiveActivityKind | null;
   /** Up to 3 stacked items (layer 0 = front, layers 1..2 = peeking right cards). */
@@ -48,9 +51,11 @@ export function CardStackDeck({
   leadSub = null,
   leadPreview = null,
   leadType = null,
+  leadTime = null,
   leadBrand = "other",
   leadIsNative = true,
   hasActive = false,
+  showLed,
   leadStatus,
   leadActivityKind = null,
   layers = [],
@@ -65,6 +70,7 @@ export function CardStackDeck({
 }: CardStackDeckProps): JSX.Element {
   const layerCount = Math.max(1, Math.min(3, count));
   const extraCount = Math.max(0, count - 1);
+  const renderLed = showLed ?? hasActive;
   const back1 = layerCount >= 2 ? (layers[1] ?? null) : null;
   const back2 = layerCount >= 3 ? (layers[2] ?? null) : null;
 
@@ -83,7 +89,7 @@ export function CardStackDeck({
   return (
     <button
       type="button"
-      class={`pi-deck-stack is-variant-${variant}${hasActive ? " is-active" : ""}${className ? ` ${className}` : ""}`}
+      class={`pi-deck-stack is-variant-${variant}${leadIsNative && !genericOverflow ? " is-native-deck" : ""}${hasActive ? " is-active" : ""}${className ? ` ${className}` : ""}`}
       style={{
         ...style,
         "--deck-layers": String(layerCount),
@@ -121,12 +127,18 @@ export function CardStackDeck({
             <span class="pi-deck-card-row1">
               {renderLeadIcon()}
               <span class="pi-deck-title">{leadTitle}</span>
-              {hasActive && leadStatus ? (
-                <StatusLed status={leadStatus} activityKind={leadActivityKind} size="sm" />
+              {renderLed && leadStatus ? (
+                <StatusLed
+                  status={leadStatus}
+                  activityKind={leadActivityKind}
+                  isNative={leadIsNative}
+                  size="sm"
+                />
               ) : null}
               <span class="pi-deck-badge">{leadIsNative ? `${count}` : `+${count}`}</span>
               {leadType ? <span class="pi-deck-pill">{leadType}</span> : null}
               <span class="pi-deck-spacer" />
+              {leadTime ? <span class="pi-deck-time">{leadTime}</span> : null}
               <ChevronIcon size={12} direction="down" className="pi-deck-chev" />
             </span>
             <span class="pi-deck-card-row2">
@@ -159,9 +171,6 @@ export function CardStackDeck({
               <span class="pi-deck-row1">
                 <span class="pi-deck-title">+{count} more</span>
               </span>
-              <span class="pi-deck-row2">
-                <span class="pi-deck-sub">Click to expand</span>
-              </span>
             </span>
             {hasActive ? (
               <StatusLed status="running" activityKind="thinking" size="sm" />
@@ -185,8 +194,13 @@ export function CardStackDeck({
                 ) : null}
               </span>
             </span>
-            {hasActive && leadStatus ? (
-              <StatusLed status={leadStatus} activityKind={leadActivityKind} size="sm" />
+            {renderLed && leadStatus ? (
+              <StatusLed
+                status={leadStatus}
+                activityKind={leadActivityKind}
+                isNative={leadIsNative}
+                size="sm"
+              />
             ) : null}
             <ChevronIcon size={12} direction="down" className="pi-deck-chev" />
           </>

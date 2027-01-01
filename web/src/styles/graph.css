@@ -492,7 +492,7 @@
 }
 
 .rel-hub-anchor.is-direct .rel-hub-rim::before {
-  background: conic-gradient(from 40deg, #f09082, #4d9abf, #f1be58, #f09082);
+  background: conic-gradient(from 40deg, #ff9b8c, #60efff, #3186ff, #ffd86b, #ff9b8c);
 }
 
 .rel-hub-badge.is-halo-on .rel-hub-rim {
@@ -543,9 +543,10 @@
 
 .rel-hub-anchor.is-direct .rel-hub-halo {
   box-shadow:
-    -5px -3px 16px 2px rgba(240, 144, 130, 0.28),
-    5px -3px 16px 2px rgba(77, 154, 191, 0.24),
-    0 5px 16px 2px rgba(241, 190, 88, 0.22);
+    -5px -3px 16px 2px rgba(255, 155, 140, 0.28),
+    5px -3px 16px 2px rgba(96, 239, 255, 0.24),
+    -4px 5px 16px 2px rgba(49, 134, 255, 0.24),
+    4px 5px 16px 2px rgba(255, 216, 107, 0.22);
 }
 
 .rel-hub-badge.is-halo-on .rel-hub-halo {
@@ -586,9 +587,10 @@
 
 .rel-hub-anchor.is-direct .rel-hub-wave {
   box-shadow:
-    -4px -3px 16px 3px rgba(240, 144, 130, 0.30),
-    4px -3px 16px 3px rgba(77, 154, 191, 0.26),
-    0 4px 16px 3px rgba(241, 190, 88, 0.22);
+    -4px -3px 16px 3px rgba(255, 155, 140, 0.30),
+    4px -3px 16px 3px rgba(96, 239, 255, 0.26),
+    -4px 4px 16px 3px rgba(49, 134, 255, 0.24),
+    4px 4px 16px 3px rgba(255, 216, 107, 0.22);
 }
 
 /* Layer 3: Key-milestone rounded-square mist burst (no hard border outline) */
@@ -1033,6 +1035,11 @@
   min-width: 0;
 }
 
+.rel-card-model.is-type-fallback {
+  font-family: var(--font-ui);
+  color: var(--text-tertiary);
+}
+
 .rel-card-sep {
   flex: 0 0 auto;
   font-size: var(--fs-xs);
@@ -1113,6 +1120,12 @@
 
 .rel-card.is-native {
   background: color-mix(in srgb, var(--bg-secondary) 94%, var(--bg-primary));
+}
+
+.rel-card.is-native .rel-card-handle {
+  font-size: 12px;
+  font-weight: 560;
+  letter-spacing: -0.01em;
 }
 
 .rel-card-mode.is-native-tag {

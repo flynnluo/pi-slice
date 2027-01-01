@@ -132,6 +132,11 @@
   font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
+  animation: pi-popover-in 180ms var(--ease-fluid) both;
+  transition:
+    border-color var(--dur-disclosure) var(--ease-fluid),
+    background-color var(--dur-disclosure) var(--ease-fluid),
+    color var(--dur-disclosure) var(--ease-fluid);
 }
 
 .gb-drag-mode-pill.is-fork {
@@ -247,17 +252,18 @@
   min-width: 0;
   overflow: hidden;
   transition:
-    border-color var(--dur-fast) ease,
-    background-color var(--dur-fast) ease,
-    box-shadow var(--dur-fast) ease,
-    opacity var(--dur-fast) ease;
+    border-color var(--dur-disclosure) var(--ease-fluid),
+    background-color var(--dur-disclosure) var(--ease-fluid),
+    box-shadow var(--dur-disclosure) var(--ease-fluid),
+    opacity var(--dur-disclosure) var(--ease-fluid),
+    transform var(--dur-disclosure) var(--ease-fluid);
 }
 
 .gb-card.is-board-dragging {
-  opacity: 0.36;
+  opacity: 0.42;
   border-style: dashed;
-  border-color: var(--border-primary);
-  background: color-mix(in srgb, var(--bg-secondary) 55%, transparent);
+  border-color: color-mix(in srgb, var(--accent-solid) 38%, var(--border-primary));
+  background: color-mix(in srgb, var(--bg-primary) 52%, transparent);
   transform: scale(0.985);
 }
 
@@ -472,9 +478,18 @@
   white-space: nowrap;
 }
 
-.gb-card-footer {
+.gb-card-bottom-slot {
+  position: relative;
   flex: 0 0 auto;
   margin-top: auto;
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.gb-card-footer {
+  flex: 1 1 auto;
   padding-top: 6px;
   font-family: var(--font-ui);
   font-size: var(--fs-xs);
@@ -484,6 +499,46 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+  transition:
+    opacity 180ms var(--ease-fluid),
+    transform 180ms var(--ease-fluid);
+}
+
+.gb-card-footer.is-hidden-for-dock {
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+}
+
+.gb-native-footer-chip {
+  margin-left: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.gb-native-footer-chip:hover {
+  border-color: var(--border-primary);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.gb-native-footer-extra {
+  color: var(--text-tertiary);
+  font-weight: 500;
 }
 
 .gb-mini-topo {
@@ -493,9 +548,9 @@
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin: 0 -10px;
-  padding: 4px 10px 6px 10px;
+  gap: 10px;
+  margin: 0 -12px;
+  padding: 7px 12px 9px 12px;
   scrollbar-width: thin;
   scrollbar-color: var(--border-primary) transparent;
 }
@@ -543,7 +598,9 @@
   min-width: 0;
   border-radius: 10px;
   overflow: visible;
-  transition: box-shadow 140ms ease, background-color 140ms ease;
+  transition:
+    box-shadow var(--dur-disclosure) var(--ease-fluid),
+    background-color var(--dur-disclosure) var(--ease-fluid);
 }
 
 .gb-mini-topo:not(.is-dual-hub) .gb-mini-list,
@@ -572,14 +629,30 @@
   }
 }
 
-.gb-mini-group.is-branch-move {
-  background: color-mix(in srgb, var(--led-green) 8%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--led-green) 42%, transparent);
+.gb-mini-group::before {
+  content: "";
+  position: absolute;
+  inset: -5px -7px;
+  border-radius: 12px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition:
+    opacity var(--dur-disclosure) var(--ease-fluid),
+    background-color var(--dur-disclosure) var(--ease-fluid),
+    box-shadow var(--dur-disclosure) var(--ease-fluid);
 }
 
-.gb-mini-group.is-branch-fork {
-  background: color-mix(in srgb, var(--accent-solid) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-solid) 48%, transparent);
+.gb-mini-group.is-branch-move::before {
+  opacity: 1;
+  background: color-mix(in srgb, var(--led-green) 7%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--led-green) 48%, transparent);
+}
+
+.gb-mini-group.is-branch-fork::before {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent-solid) 9%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-solid) 52%, transparent);
 }
 
 .gb-mini-svg {
@@ -718,7 +791,7 @@
 }
 
 .gb-mini-hub.is-direct .gb-mini-hub-rim::before {
-  background: conic-gradient(from 40deg, #f09082, #4d9abf, #f1be58, #f09082);
+  background: conic-gradient(from 40deg, #ff9b8c, #60efff, #3186ff, #ffd86b, #ff9b8c);
 }
 
 .gb-mini-hub.is-active .gb-mini-hub-rim {
@@ -768,9 +841,10 @@
 
 .gb-mini-hub.is-direct .gb-mini-hub-halo {
   box-shadow:
-    -4px -2px 13px 1.5px rgba(240, 144, 130, 0.28),
-    4px -2px 13px 1.5px rgba(77, 154, 191, 0.24),
-    0 4px 13px 1.5px rgba(241, 190, 88, 0.22);
+    -4px -2px 13px 1.5px rgba(255, 155, 140, 0.28),
+    4px -2px 13px 1.5px rgba(96, 239, 255, 0.24),
+    -3px 4px 13px 1.5px rgba(49, 134, 255, 0.24),
+    3px 4px 13px 1.5px rgba(255, 216, 107, 0.22);
 }
 
 .gb-mini-hub.is-active .gb-mini-hub-halo {
@@ -810,9 +884,10 @@
 
 .gb-mini-hub.is-direct .gb-mini-hub-wave {
   box-shadow:
-    -3px -2px 13px 2.5px rgba(240, 144, 130, 0.28),
-    3px -2px 13px 2.5px rgba(77, 154, 191, 0.24),
-    0 3px 13px 2.5px rgba(241, 190, 88, 0.20);
+    -3px -2px 13px 2.5px rgba(255, 155, 140, 0.28),
+    3px -2px 13px 2.5px rgba(96, 239, 255, 0.24),
+    -3px 3px 13px 2.5px rgba(49, 134, 255, 0.22),
+    3px 3px 13px 2.5px rgba(255, 216, 107, 0.20);
 }
 
 @keyframes gb-hub-halo-tidal {
@@ -1049,6 +1124,11 @@
   min-width: 0;
 }
 
+.gb-node-model.is-type-fallback {
+  font-family: var(--font-ui);
+  color: var(--text-tertiary);
+}
+
 .gb-node-sep {
   flex: 0 0 auto;
   font-size: var(--fs-xs);
@@ -1081,13 +1161,26 @@
   color: var(--led-orange);
 }
 
-/* Bottom split AGY | Pi drop dock revealed on board drag hover */
+/* Bottom split Move to [icon] drop dock revealed in-place with zero height shift */
 .gb-parent-dock {
-  flex: 0 0 auto;
+  position: absolute;
+  inset: 0;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  padding-top: 2px;
+  align-items: center;
+  opacity: 0;
+  transform: translateY(5px) scale(0.98);
+  pointer-events: none;
+  transition:
+    opacity var(--dur-disclosure) var(--ease-fluid),
+    transform var(--dur-disclosure) var(--ease-fluid);
+}
+
+.gb-parent-dock.is-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
 }
 
 .gb-parent-slot {
@@ -1098,11 +1191,20 @@
   height: 30px;
   border-radius: 8px;
   border: 1px dashed var(--border-primary);
-  background: color-mix(in srgb, var(--bg-primary) 75%, transparent);
+  background: color-mix(in srgb, var(--bg-primary) 82%, transparent);
   color: var(--text-secondary);
   font-size: 11px;
   font-weight: 500;
-  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+  transition:
+    border-color var(--dur-disclosure) var(--ease-fluid),
+    background-color var(--dur-disclosure) var(--ease-fluid),
+    color var(--dur-disclosure) var(--ease-fluid),
+    transform var(--dur-disclosure) var(--ease-fluid),
+    box-shadow var(--dur-disclosure) var(--ease-fluid);
+}
+
+.gb-parent-slot svg {
+  transition: transform var(--dur-disclosure) var(--ease-fluid);
 }
 
 .gb-parent-slot.is-move {
@@ -1110,6 +1212,8 @@
   border-color: var(--led-green);
   background: color-mix(in srgb, var(--led-green) 16%, transparent);
   color: var(--led-green);
+  transform: translateY(-1px) scale(1.012);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--led-green) 18%, transparent);
 }
 
 .gb-parent-slot.is-fork {
@@ -1117,17 +1221,26 @@
   border-color: var(--accent-solid);
   background: color-mix(in srgb, var(--accent-solid) 18%, transparent);
   color: var(--text-info);
+  transform: translateY(-1px) scale(1.012);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--accent-solid) 20%, transparent);
 }
 
-/* Slot 4 Physical Stacked Board Deck Portal (Page 0 -> Page 1) */
+.gb-parent-slot.is-move svg,
+.gb-parent-slot.is-fork svg {
+  transform: scale(1.08);
+}
+
+/* Slot 4 Physical Bottom-Left-Front → Top-Right-Back Board Deck Portal (Page 0 -> Page 1) */
 .gb-deck-card {
   position: relative;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 10px;
-  min-height: 196px;
-  height: 100%;
+  min-height: 186px;
+  width: calc(100% - 14px);
+  height: calc(100% - 10px);
+  margin: 10px 14px 0 0;
   padding: 14px 16px;
   border-radius: 14px;
   border: 1px solid var(--border-primary);
@@ -1136,38 +1249,87 @@
   text-align: left;
   cursor: pointer;
   z-index: 1;
-  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+  box-shadow:
+    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.07)),
+    light-dark(
+      -3px 4px 14px rgba(15, 23, 42, 0.09),
+      -4px 4px 18px rgba(0, 0, 0, 0.44)
+    );
+  transition:
+    transform var(--dur-stack) var(--ease-fluid),
+    border-color var(--dur-fast) ease,
+    background-color var(--dur-fast) ease,
+    box-shadow var(--dur-stack) var(--ease-fluid);
 }
 
 .gb-deck-card::before,
 .gb-deck-card::after {
   content: "";
   position: absolute;
-  height: 100%;
+  inset: 0;
   border-radius: 14px;
-  border: 1px solid var(--border-secondary);
-  background: color-mix(in srgb, var(--bg-secondary) 72%, var(--bg-primary));
+  border: 1px solid var(--border-primary);
   pointer-events: none;
-  z-index: -1;
+  transition:
+    transform var(--dur-stack) var(--ease-fluid),
+    border-color var(--dur-disclosure) ease,
+    opacity var(--dur-disclosure) ease;
 }
 
 .gb-deck-card::before {
-  top: 4px;
-  left: 6px;
-  right: 6px;
+  background: light-dark(
+    color-mix(in srgb, var(--bg-secondary) 90%, #cbd5e1),
+    color-mix(in srgb, var(--bg-secondary) 82%, var(--bg-primary))
+  );
+  border-color: light-dark(
+    var(--border-primary),
+    color-mix(in srgb, var(--text-primary) 16%, var(--border-primary))
+  );
+  box-shadow: light-dark(
+    3px -2px 8px rgba(15, 23, 42, 0.06),
+    3px -2px 10px rgba(0, 0, 0, 0.30)
+  );
+  transform: translate(7px, -5px);
+  z-index: -1;
 }
 
 .gb-deck-card::after {
-  top: 8px;
-  left: 12px;
-  right: 12px;
-  opacity: 0.6;
+  background: light-dark(
+    color-mix(in srgb, var(--bg-secondary) 80%, #94a3b8),
+    color-mix(in srgb, var(--bg-secondary) 64%, var(--bg-primary))
+  );
+  border-color: light-dark(
+    var(--border-primary),
+    color-mix(in srgb, var(--text-primary) 12%, var(--border-primary))
+  );
+  opacity: 0.92;
+  box-shadow: light-dark(
+    4px -3px 10px rgba(15, 23, 42, 0.05),
+    4px -3px 12px rgba(0, 0, 0, 0.26)
+  );
+  transform: translate(14px, -10px);
   z-index: -2;
 }
 
 .gb-deck-card:hover {
+  transform: translate(-1.5px, 1.5px);
   border-color: color-mix(in srgb, var(--accent-solid) 45%, var(--border-primary));
   background: color-mix(in srgb, var(--bg-tertiary) 45%, var(--bg-secondary));
+  box-shadow:
+    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.10)),
+    light-dark(
+      -5px 6px 18px rgba(15, 23, 42, 0.13),
+      -6px 6px 22px rgba(0, 0, 0, 0.52)
+    );
+}
+
+.gb-deck-card:hover::before {
+  transform: translate(10px, -7.5px);
+}
+
+.gb-deck-card:hover::after {
+  transform: translate(20px, -14px);
+  opacity: 0.96;
 }
 
 .gb-deck-thumbs {
@@ -1308,8 +1470,12 @@
   font-size: 12px;
   font-weight: 500;
   box-shadow: var(--shadow-popover);
-  animation: gb-dock-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+  animation: gb-dock-enter var(--dur-disclosure) var(--ease-fluid) both;
+  transition:
+    border-color var(--dur-disclosure) var(--ease-fluid),
+    background-color var(--dur-disclosure) var(--ease-fluid),
+    color var(--dur-disclosure) var(--ease-fluid),
+    transform var(--dur-disclosure) var(--ease-fluid);
 }
 
 .gb-new-drop-bar.is-drop-move {
@@ -1363,7 +1529,11 @@
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+  transition:
+    border-color var(--dur-disclosure) var(--ease-fluid),
+    color var(--dur-disclosure) var(--ease-fluid),
+    background-color var(--dur-disclosure) var(--ease-fluid),
+    transform var(--dur-disclosure) var(--ease-fluid);
 }
 
 .gb-create-menu.is-inline-card {
@@ -1442,6 +1612,12 @@
 .gb-node-card.is-native {
   cursor: pointer;
   background: color-mix(in srgb, var(--bg-secondary) 94%, var(--bg-primary));
+}
+
+.gb-node-card.is-native .gb-node-handle {
+  font-size: 12.5px;
+  font-weight: 560;
+  letter-spacing: -0.01em;
 }
 
 .gb-node-mode.is-native-tag {
@@ -1804,6 +1980,11 @@ body.is-gb-board-dragging {
   animation: gb-top-unfurl 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+.gb-top-bind-drop-panel.is-exiting {
+  pointer-events: none;
+  animation: gb-top-exit 150ms var(--ease-fluid) forwards;
+}
+
 @keyframes gb-top-unfurl {
   from {
     opacity: 0;
@@ -1812,6 +1993,17 @@ body.is-gb-board-dragging {
   to {
     opacity: 1;
     transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+@keyframes gb-top-exit {
+  from {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-6px) scale(0.95);
   }
 }
 
@@ -1860,11 +2052,16 @@ body.is-gb-board-dragging {
   overflow: hidden;
 }
 
+.gb-board-drag-layer.is-exiting {
+  opacity: 0;
+  transition: opacity 150ms var(--ease-fluid);
+}
+
 .gb-board-drag-card-proxy {
   position: fixed;
   left: 0;
   top: 0;
-  transform-origin: center center;
+  transform-origin: 0 0;
   will-change: transform, opacity;
   padding: 12px 14px;
   border: 1px solid color-mix(in srgb, var(--accent-solid) 48%, var(--border-primary));

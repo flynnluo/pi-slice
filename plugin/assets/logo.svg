@@ -1,7 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" role="img" aria-label="Pi Slice">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" role="img" aria-label="Pi Slice">
   <title>Pi Slice</title>
-  <path fill="#F09082" d="M165.29 165.29H517.36V400H400V282.65H165.29Z"/>
-  <path fill="#4D9ABF" d="M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z"/>
-  <path fill="#F1BE58" d="M517.36 400H634.72V634.72H517.36Z"/>
+  <defs>
+    <linearGradient id="ps-r" x1="2" y1="3" x2="15" y2="11" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF9B8C"/>
+      <stop offset="100%" stop-color="#E76351"/>
+    </linearGradient>
+    <linearGradient id="ps-b" x1="2" y1="7.5" x2="11" y2="21" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5FC0F2"/>
+      <stop offset="100%" stop-color="#2880C4"/>
+    </linearGradient>
+    <linearGradient id="ps-y" x1="16.8" y1="12.4" x2="21.2" y2="21.4" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD86B"/>
+      <stop offset="100%" stop-color="#F09E20"/>
+    </linearGradient>
+    <radialGradient id="ps-sp" cx="0.5" cy="0.5" r="0.7">
+      <stop offset="0%" stop-color="#FFF5B8"/>
+      <stop offset="55%" stop-color="#60EFFF"/>
+      <stop offset="100%" stop-color="#3186FF"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#ps-r)" d="M2.2 3H15.4V11.8H11V7.4H2.2Z"/>
+  <path fill="url(#ps-b)" d="M2.2 7.4H6.6V11.8H11V16.2H6.6V20.6H2.2Z"/>
+  <path fill="url(#ps-y)" d="M16.9 12.6H21.3V21.4H16.9Z"/>
+  <rect x="17.6" y="4.2" width="3.8" height="3.8" rx="0.8" fill="url(#ps-sp)"/>
 </svg>

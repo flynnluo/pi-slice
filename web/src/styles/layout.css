@@ -321,6 +321,11 @@ button:focus-visible,
   line-height: 1;
 }
 
+.ov-count-seg > svg {
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
 .ov-count-seg-btn {
   cursor: pointer;
   transition:

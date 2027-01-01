@@ -1,4 +1,5 @@
 import { useComputed } from "@preact/signals";
+import { formatNativeModelMeta } from "../bridge";
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
@@ -10,6 +11,7 @@ import {
   GridOverviewIcon,
   HistoryIcon,
   PiMark,
+  PiSliceMark,
   TrashIcon,
 } from "../icons";
 import {
@@ -37,8 +39,36 @@ import type { AgyConversationSummary, AgentNodeSummary, ModelCatalogEntry } from
 import { AgyBindPopover } from "./AgyBindPopover";
 import { BoardSwitcher } from "./BoardSwitcher";
 import { CardStackDeck } from "./CardStackDeck";
+import { cleanPreviewText } from "./previewText";
 import { RelationshipGraph } from "./RelationshipGraph";
 import { SubagentCard } from "./SubagentCard";
+
+function formatDeckAge(ts: number, now: number): string {
+  if (!ts) return "";
+  const sec = Math.max(0, Math.floor((now - ts) / 1000));
+  if (sec < 10) return "just now";
+  if (sec < 60) return `${sec}s ago`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  return `${Math.floor(hr / 24)}d ago`;
+}
+
+const DECK_PLACEHOLDER_RE =
+  /^(completed|done|idle|finished|settled|ready|ok|running|running natively|launching native subagent|thinking)[.…!]*$/i;
+
+function pickDeckLeadPreview(lead: AgentNodeSummary | undefined): string {
+  if (!lead) return "";
+  for (const raw of [lead.conclusionPreview, lead.taskBrief, lead.activity.summary]) {
+    if (!raw) continue;
+    const cleaned = cleanPreviewText(raw);
+    if (cleaned && !DECK_PLACEHOLDER_RE.test(cleaned.trim())) {
+      return cleaned;
+    }
+  }
+  return "";
+}
 
 export interface OverviewViewProps {
   isWide?: boolean;
@@ -97,7 +127,7 @@ export function BoardStatusCapsule({
     <span class="ov-count-pill" aria-label={`${piCount} Pi, ${nativeCount} Native`}>
       {piCount > 0 ? (
         <span class="ov-count-seg" title={`${piCount} Pi ${piCount === 1 ? "agent" : "agents"}`}>
-          <PiMark size={12} />
+          <PiMark size={13} />
           <span>{piCount}</span>
         </span>
       ) : null}
@@ -392,16 +422,23 @@ export function OverviewView({
 
     const lead = stackedNative[0];
     const anyActive = stackedNative.some((n) => isActiveStatus(n.status));
+    const ledNode =
+      stackedNative.find((n) => isActiveStatus(n.status)) ??
+      stackedNative.find((n) => n.status === "idle") ??
+      null;
     const leadTitle =
       lead?.nativeMeta?.roleLabel?.trim() ||
       lead?.title.trim() ||
       lead?.nativeMeta?.subagentType ||
       "Native subagents";
-    const leadSub = lead?.model
-      ? lead.model.split("/").pop() || lead.model
-      : lead?.nativeMeta?.subagentType || "subagent";
+    const leadSub = (() => {
+      const info = formatNativeModelMeta(lead?.model, lead?.nativeMeta?.subagentType);
+      if (info.isFallback) return "";
+      return info.thinking ? `${info.model} · ${info.thinking}` : info.model;
+    })();
     const leadType = lead?.nativeMeta?.subagentType || "Native";
-    const leadPreview = lead?.conclusionPreview || lead?.activity.summary || lead?.taskBrief || "";
+    const leadPreview = pickDeckLeadPreview(lead);
+    const leadTime = lead ? formatDeckAge(lead.finishedAt ?? lead.updatedAt, liveNow) : "";
 
     return (
       <>
@@ -414,11 +451,13 @@ export function OverviewView({
             leadTitle={leadTitle}
             leadSub={leadSub}
             leadType={leadType}
+            leadTime={leadTime}
             leadPreview={leadPreview}
             leadIsNative={true}
             hasActive={anyActive}
-            leadStatus={lead.status}
-            leadActivityKind={lead.activity.kind}
+            showLed={Boolean(ledNode)}
+            leadStatus={ledNode?.status ?? lead.status}
+            leadActivityKind={ledNode?.activity.kind ?? lead.activity.kind}
             layers={stackedNative.slice(0, 3).map((n) => ({
               nodeId: n.nodeId,
               engine: "agy_native",
@@ -562,7 +601,7 @@ export function OverviewView({
         {allIds.length === 0 ? (
           <div class="pi-empty-state">
             <div class="pi-empty-emblem">
-              <PiMark size={24} />
+              <PiSliceMark size={24} />
             </div>
             <h2 class="pi-empty-title">Ready for subagents</h2>
             <p class="pi-empty-desc">

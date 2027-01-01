@@ -1,6 +1,7 @@
 import type { ReadonlySignal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { formatNativeModelMeta } from "../bridge";
 import type {
   AgentNodeSummary,
   BoardListEntry,
@@ -43,6 +44,11 @@ import {
 import { DiffView } from "./DiffView";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { SmoothCollapse } from "./SmoothCollapse";
+import {
+  PromptOriginHeader,
+  UserPromptBody,
+  type PromptOriginKind,
+} from "./UserPromptBody";
 import { splitXmlToolCalls } from "./xmlToolSanitizer";
 
 export interface DetailViewProps {
@@ -1283,36 +1289,10 @@ function ChangedFilesBar({
   );
 }
 
-function UserPromptBody({ text, cwd }: { text: string; cwd: string }) {
-  const lineCount = text.split("\n").length;
-  const isLong = lineCount > 7 || text.length > 380;
-  const [expanded, setExpanded] = useState(false);
-
-  if (!isLong) {
-    return <MarkdownBlock text={text} cwd={cwd} />;
-  }
-
-  return (
-    <div class={`dv-user-prompt${expanded ? " is-expanded" : " is-clamped"}`}>
-      <div class="dv-user-prompt-inner">
-        <MarkdownBlock text={text} cwd={cwd} />
-      </div>
-      <button
-        type="button"
-        class="dv-user-prompt-toggle"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
-      >
-        <span>{expanded ? "Collapse prompt" : `Show full prompt (${lineCount} lines)`}</span>
-        <ChevronIcon size={12} direction={expanded ? "up" : "down"} />
-      </button>
-    </div>
-  );
-}
-
 function TimelineItemView({
   item,
   cwd,
+  promptOrigin,
   isInterstitial,
   isTurnFinalAssistant,
   isArriveAgy,
@@ -1325,6 +1305,7 @@ function TimelineItemView({
 }: {
   item: TimelineItem;
   cwd: string;
+  promptOrigin: PromptOriginKind;
   isInterstitial: boolean;
   isTurnFinalAssistant: boolean;
   isArriveAgy: boolean;
@@ -1363,8 +1344,10 @@ function TimelineItemView({
   return (
     <article
       class={`dv-item dv-item-${item.role}${item.streaming ? " is-streaming" : ""}${isInterstitial ? " is-interstitial" : ""}${isArriveAgy ? " is-arrive-agy" : ""}`}
-      title={item.role === "user" && timeLabel ? timeLabel : undefined}
     >
+      {item.role === "user" && (
+        <PromptOriginHeader origin={promptOrigin} timeLabel={timeLabel} />
+      )}
       {showMetaHeader && (
         <div class="dv-item-meta">
           <span class="dv-item-role">
@@ -1556,13 +1539,34 @@ function TimelineItemView({
       {showAssistantFooter && (
         <div class="dv-assistant-footer">
           <span class="dv-assistant-meta">
-            {shortModelLabel(effectiveModel)}
-            {allowUsage && effectiveUsage && effectiveUsage.total > 0
-              ? ` · ${formatTokens(effectiveUsage.total)} tok`
-              : ""}
-            {allowUsage && effectiveUsage && effectiveUsage.cacheRead > 0
-              ? ` · ${formatTokens(effectiveUsage.cacheRead)} cached`
-              : ""}
+            {(() => {
+              const raw = effectiveModel?.trim() || "";
+              const isPlaceholder = !raw || /^(inherit|default|auto|agy-native)$/i.test(raw);
+              let modelPart = "";
+              if (!isPlaceholder) {
+                if (/^gemini\s+/i.test(raw)) {
+                  const info = formatNativeModelMeta(raw);
+                  modelPart = info.isFallback
+                    ? ""
+                    : info.thinking
+                      ? `${info.model} · ${info.thinking}`
+                      : info.model;
+                } else {
+                  modelPart = shortModelLabel(raw);
+                }
+              } else if (allowUsage) {
+                modelPart = "default";
+              }
+              const parts: string[] = [];
+              if (modelPart) parts.push(modelPart);
+              if (allowUsage && effectiveUsage && effectiveUsage.total > 0) {
+                parts.push(`${formatTokens(effectiveUsage.total)} tok`);
+              }
+              if (allowUsage && effectiveUsage && effectiveUsage.cacheRead > 0) {
+                parts.push(`${formatTokens(effectiveUsage.cacheRead)} cached`);
+              }
+              return parts.join(" · ");
+            })()}
           </span>
           {assistantText.length > 0 && (
             <button
@@ -1952,6 +1956,15 @@ function DetailTimeline({
           <div class={`dv-empty-state${slideCls}`}>
             {node.taskBrief && (
               <div class="dv-empty-brief">
+                <PromptOriginHeader
+                  origin={
+                    isNative || node.parent.kind === "agy"
+                      ? "agy"
+                      : node.parent.kind === "direct"
+                        ? "direct"
+                        : "node"
+                  }
+                />
                 <UserPromptBody text={node.taskBrief} cwd={node.cwd} />
               </div>
             )}
@@ -1986,6 +1999,13 @@ function DetailTimeline({
                   key={entry.item.id}
                   item={entry.item}
                   cwd={node.cwd}
+                  promptOrigin={
+                    isNative || node.parent.kind === "agy"
+                      ? "agy"
+                      : node.parent.kind === "direct"
+                        ? "direct"
+                        : "node"
+                  }
                   isInterstitial={Boolean(interstitialByIdx.get(entry.index))}
                   isTurnFinalAssistant={finalAssistantByIdx.has(entry.index)}
                   isArriveAgy={
@@ -2007,6 +2027,7 @@ function DetailTimeline({
                 <StatusLed
                   status={node.status}
                   activityKind={node.activity.kind}
+                  isNative={isNative}
                   size="sm"
                 />
                 <span class="dv-live-tail-text dv-shimmer">{liveTailText}</span>
@@ -2050,7 +2071,7 @@ function DetailTimeline({
           class={`dv-recovery-banner is-${node.status}`}
           role="alert"
         >
-          <StatusLed status={node.status} size="sm" />
+          <StatusLed status={node.status} isNative={isNative} size="sm" />
           <span class="dv-recovery-text" title={recoveryText}>
             {recoveryText}
           </span>
@@ -2291,7 +2312,21 @@ export function DetailView({
     }
   }, [renaming]);
 
-  // Smoothly keep active sibling pill centered in the horizontal strip
+  // Smoothly keep active sibling pill centered in the horizontal strip & track scroll fade edges
+  const [sibScrollMask, setSibScrollMask] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  });
+  const updateSibScrollMask = useCallback(() => {
+    const strip = siblingsRef.current;
+    if (!strip) return;
+    const left = strip.scrollLeft > 2;
+    const right = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2;
+    setSibScrollMask((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right },
+    );
+  }, []);
+
   useEffect(() => {
     const strip = siblingsRef.current;
     if (!strip || !node?.nodeId) return;
@@ -2303,7 +2338,20 @@ export function DetailView({
         behavior: "smooth",
       });
     }
-  }, [node?.nodeId, siblings.length]);
+    updateSibScrollMask();
+    const raf = requestAnimationFrame(updateSibScrollMask);
+    const t = window.setTimeout(updateSibScrollMask, 260);
+    const ro =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(updateSibScrollMask)
+        : null;
+    ro?.observe(strip);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+      ro?.disconnect();
+    };
+  }, [node?.nodeId, siblings.length, updateSibScrollMask]);
 
   useEffect(() => {
     if (!sibDropdownOpen) return;
@@ -2398,12 +2446,16 @@ export function DetailView({
     }
   };
 
-  const modelBadge = node.model
-    ? node.thinking && node.thinking !== "off"
-      ? `${shortModelLabel(node.model)} · ${node.thinking}`
-      : shortModelLabel(node.model)
-    : isNative
-      ? null
+  const modelBadge = isNative
+    ? (() => {
+        const info = formatNativeModelMeta(node.model, node.nativeMeta?.subagentType);
+        if (info.isFallback || !info.model) return null;
+        return info.thinking ? `${info.model} · ${info.thinking}` : info.model;
+      })()
+    : node.model
+      ? node.thinking && node.thinking !== "off"
+        ? `${shortModelLabel(node.model)} · ${node.thinking}`
+        : shortModelLabel(node.model)
       : shortModelLabel(node.model);
 
   const identityBadgesEl = (
@@ -2701,6 +2753,7 @@ export function DetailView({
               <StatusLed
                 status={node.status}
                 activityKind={node.activity.kind}
+                isNative={isNative}
                 size="sm"
               />
               {isNative ? (
@@ -2767,17 +2820,21 @@ export function DetailView({
               <BackIcon size={16} />
             </button>
 
-            <div class="dv-siblings-wrap">
+            <div
+              class={`dv-siblings-wrap${sibScrollMask.left ? " has-scroll-left" : ""}${sibScrollMask.right ? " has-scroll-right" : ""}`}
+            >
               <div
                 ref={siblingsRef}
                 class="dv-siblings"
                 role="tablist"
                 aria-label="Board subagents"
+                onScroll={updateSibScrollMask}
                 onWheel={(e) => {
                   const strip = siblingsRef.current;
                   if (!strip) return;
                   if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
                     strip.scrollLeft += e.deltaY;
+                    updateSibScrollMask();
                     e.preventDefault();
                   }
                 }}
@@ -2792,6 +2849,7 @@ export function DetailView({
                         <StatusLed
                           status={sib.status}
                           activityKind={sib.activity.kind}
+                          isNative={sibIsNative}
                           size="sm"
                         />
                         {renderBrandIcon && (
@@ -2845,6 +2903,7 @@ export function DetailView({
                       <StatusLed
                         status={sib.status}
                         activityKind={sib.activity.kind}
+                        isNative={sibIsNative}
                         size="sm"
                       />
                       {sibIsNative ? (
@@ -2897,6 +2956,7 @@ export function DetailView({
                           <StatusLed
                             status={sib.status}
                             activityKind={sib.activity.kind}
+                            isNative={sibIsNative}
                             size="sm"
                           />
                           {sibIsNative

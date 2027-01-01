@@ -186,7 +186,22 @@ function safeDecodeUri(raw: string): string {
   }
 }
 
-function renderInline(raw: string): string {
+function shortenFileDisplayLabel(raw: string, cwd?: string): string {
+  const norm = raw.replace(/\\/g, "/");
+  if (cwd) {
+    const normCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (normCwd && normCwd !== "/" && norm.startsWith(`${normCwd}/`)) {
+      return norm.slice(normCwd.length + 1);
+    }
+  }
+  const homeMatch = /^\/(?:Users|home)\/[^/]+\/(.+)$/.exec(norm);
+  if (homeMatch) {
+    return `~/${homeMatch[1]}`;
+  }
+  return raw;
+}
+
+function renderInline(raw: string, cwd?: string): string {
   const htmlTokens: string[] = [];
   const codeTokens: InlineCodeToken[] = [];
 
@@ -228,13 +243,13 @@ function renderInline(raw: string): string {
     if (target.startsWith("file://")) {
       const localPath = safeDecodeUri(target.slice("file://".length));
       return stashHtml(
-        `<button type="button" class="md-file-code md-file-link" data-file-ref="${escapeAttr(localPath)}" title="Open ${escapeAttr(localPath)}">${formattedLabel}</button>`,
+        `<span role="button" tabindex="0" class="md-file-code md-file-link" data-file-ref="${escapeAttr(localPath)}" title="Open ${escapeAttr(localPath)}">${formattedLabel}</span>`,
       );
     }
     const fileRef = detectFileReference(target);
     if (fileRef) {
       return stashHtml(
-        `<button type="button" class="md-file-code md-file-link" data-file-ref="${escapeAttr(fileRef)}" title="Open ${escapeAttr(fileRef)}">${formattedLabel}</button>`,
+        `<span role="button" tabindex="0" class="md-file-code md-file-link" data-file-ref="${escapeAttr(fileRef)}" title="Open ${escapeAttr(fileRef)}">${formattedLabel}</span>`,
       );
     }
     return formattedLabel;
@@ -278,7 +293,8 @@ function renderInline(raw: string): string {
     const tok = codeTokens[Number.parseInt(idxStr, 10)];
     if (!tok) return "";
     if (tok.fileRef) {
-      return `<button type="button" class="md-file-code" data-file-ref="${escapeAttr(tok.fileRef)}" title="Open ${escapeAttr(tok.fileRef)}"><code>${escapeHtml(tok.content)}</code></button>`;
+      const displayLabel = shortenFileDisplayLabel(tok.content, cwd);
+      return `<span role="button" tabindex="0" class="md-file-code" data-file-ref="${escapeAttr(tok.fileRef)}" title="Open ${escapeAttr(tok.fileRef)}"><code>${escapeHtml(displayLabel)}</code></span>`;
     }
     return `<code class="md-inline-code">${escapeHtml(tok.content)}</code>`;
   });
@@ -506,10 +522,10 @@ function parseListBlock(
     if (taskMatch) {
       const checked = taskMatch[1].toLowerCase() === "x";
       items.push(
-        `<li class="md-task-item"><span class="md-checkbox${checked ? " is-checked" : ""}" aria-hidden="true">${checked ? "✓" : ""}</span><span>${renderInline(taskMatch[2])}${nestedHtml}</span></li>`,
+        `<li class="md-task-item"><span class="md-checkbox${checked ? " is-checked" : ""}" aria-hidden="true">${checked ? "✓" : ""}</span><span>${renderInline(taskMatch[2], options?.cwd)}${nestedHtml}</span></li>`,
       );
     } else {
-      items.push(`<li>${renderInline(itemBody)}${nestedHtml}</li>`);
+      items.push(`<li>${renderInline(itemBody, options?.cwd)}${nestedHtml}</li>`);
     }
   }
 
@@ -581,7 +597,7 @@ export function renderMarkdownToHtml(
       const tagLevel = Math.min(rawLevel, 4);
       const headingText = headingMatch[2].replace(/\s+#+\s*$/, "");
       out.push(
-        `<h${tagLevel} class="md-heading md-h${rawLevel}">${renderInline(headingText)}</h${tagLevel}>`,
+        `<h${tagLevel} class="md-heading md-h${rawLevel}">${renderInline(headingText, options?.cwd)}</h${tagLevel}>`,
       );
       i++;
       continue;
@@ -622,7 +638,7 @@ export function renderMarkdownToHtml(
         headers
           .map((cell, idx) => {
             const align = aligns[idx] ?? "left";
-            return `<th style="text-align:${align}">${renderInline(cell)}</th>`;
+            return `<th style="text-align:${align}">${renderInline(cell, options?.cwd)}</th>`;
           })
           .join("") +
         "</tr></thead>";
@@ -636,7 +652,7 @@ export function renderMarkdownToHtml(
               headers
                 .map((_, idx) => {
                   const align = aligns[idx] ?? "left";
-                  return `<td style="text-align:${align}">${renderInline(cells[idx] ?? "")}</td>`;
+                  return `<td style="text-align:${align}">${renderInline(cells[idx] ?? "", options?.cwd)}</td>`;
                 })
                 .join("") +
               "</tr>",
@@ -672,9 +688,9 @@ export function renderMarkdownToHtml(
       .map((pl, idx) => {
         const isLast = idx === paraLines.length - 1;
         if (!isLast && (pl.endsWith("  ") || pl.endsWith("\\"))) {
-          return renderInline(pl.replace(/(?:  |\\)$/, "")) + "<br />";
+          return renderInline(pl.replace(/(?:  |\\)$/, ""), options?.cwd) + "<br />";
         }
-        return renderInline(pl.trimEnd()) + (isLast ? "" : "<br />");
+        return renderInline(pl.trimEnd(), options?.cwd) + (isLast ? "" : "<br />");
       })
       .join("");
 
