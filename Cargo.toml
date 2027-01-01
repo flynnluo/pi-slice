@@ -2,7 +2,7 @@
 name = "pi-slice"
 version = "0.4.0"
 edition = "2021"
-license-file = "LICENSE"
+license = "MIT"
 description = "Standalone Antigravity multi-provider subagent workbench and native pi (--mode rpc) side-pane CLI"
 
 [[bin]]

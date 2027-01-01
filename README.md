@@ -6,7 +6,7 @@
 
 <p>
   <a href="https://github.com/flynnluo/pi-slice/tags"><img alt="Release v0.4.0" src="https://img.shields.io/badge/release-v0.4.0-0f172a?style=flat-square" /></a>
-  <a href="LICENSE"><img alt="License MITNC-1.1" src="https://img.shields.io/badge/license-MITNC--1.1-dc2626?style=flat-square" /></a>
+  <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-2563eb?style=flat-square" /></a>
   <img alt="Rust 2021" src="https://img.shields.io/badge/rust-edition%202021-334155?style=flat-square" />
 </p>
 
@@ -63,7 +63,7 @@ App-only MCP tools (`ui_bootstrap`, `ui_events`, `ui_dispatch`) drive the two SE
 
 ```text
 pi-slice/
-├── LICENSE             # MIT + No Capture License (MITNC-1.1)
+├── LICENSE             # MIT License
 ├── Cargo.toml          # Standalone Rust crate & release profile
 ├── Makefile            # web, build, check, install, clean targets
 ├── plugin/             # Antigravity manifest, mcp_config, hooks, rules, skill, logo
@@ -79,6 +79,4 @@ pi-slice/
 
 ### License
 
-Licensed under [**MITNC-1.1**](LICENSE) (`SPDX-License-Identifier: LicenseRef-MITNC-1.1`), derived from [`the-shop/mitnc`](https://github.com/the-shop/mitnc).
-
-> Section 2 excludes foundation AI model providers engaging in asymmetric research restrictions or asymmetric VIP gating (and their Controlled Groups, pipelines, models, and covered hosting intermediaries); accordingly, MITNC-1.1 is a source-available license rather than an OSI-approved open-source license. Third-party dependencies retain their upstream licenses.
+Licensed under the [**MIT License**](LICENSE). Third-party dependencies retain their upstream licenses.
