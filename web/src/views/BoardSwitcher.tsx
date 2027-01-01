@@ -1,6 +1,7 @@
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
+  ArchiveIcon,
   CheckIcon,
   ChevronIcon,
   CloseIcon,
@@ -17,6 +18,7 @@ export interface BoardSwitcherProps {
   fallbackTitle?: string;
   onSwitchBoard: (boardId: string) => void;
   onDeleteBoard?: (boardId: string) => void;
+  onArchiveBoard?: (boardId: string) => void;
   onCreateBoard?: () => void;
   onRenameBoard?: (boardId: string, title: string) => void;
   onPruneEmptyBoards?: () => void;
@@ -57,6 +59,7 @@ export function BoardSwitcher({
   fallbackTitle,
   onSwitchBoard,
   onDeleteBoard,
+  onArchiveBoard,
   onCreateBoard,
   onRenameBoard,
   onPruneEmptyBoards,
@@ -107,7 +110,9 @@ export function BoardSwitcher({
     }
   }, [renamingId]);
 
-  const sortedBoards = [...boards].sort((a, b) => b.updatedAt - a.updatedAt);
+  const sortedBoards = [...boards]
+    .filter((b) => !b.archived)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
   const activeBoard =
     sortedBoards.find((b) => b.boardId === currentBoardId) ?? sortedBoards[0];
   const triggerLabel = activeBoard
@@ -244,11 +249,28 @@ export function BoardSwitcher({
                           <span class="board-switcher-item-right">
                             {entry.boundConversationId ? (
                               <span
-                                class="board-switcher-bound-chip"
-                                title={`Bound to AGY: ${entry.boundConversationTitle || entry.boundConversationId}`}
+                                class={`board-switcher-bound-chip${
+                                  entry.boundConversationState === "deleted"
+                                    ? " is-deleted"
+                                    : entry.boundConversationState === "archived" ||
+                                        entry.boundConversationStale
+                                      ? " is-archived"
+                                      : ""
+                                }`}
+                                title={
+                                  entry.boundConversationState === "deleted"
+                                    ? `AGY deleted: ${entry.boundConversationTitle || entry.boundConversationId}`
+                                    : entry.boundConversationState === "archived" ||
+                                        entry.boundConversationStale
+                                      ? `AGY archived: ${entry.boundConversationTitle || entry.boundConversationId}`
+                                      : `Bound to AGY: ${entry.boundConversationTitle || entry.boundConversationId}`
+                                }
                               >
                                 <DynamicLinkIcon linked={true} size={11} />
-                                <span>{entry.boundConversationTitle || entry.boundConversationId.slice(0, 8)}</span>
+                                <span>
+                                  {entry.boundConversationTitle ||
+                                    entry.boundConversationId.slice(0, 8)}
+                                </span>
                               </span>
                             ) : null}
                             {entry.runningCount > 0 ? (
@@ -327,6 +349,21 @@ export function BoardSwitcher({
                               }}
                             >
                               <PencilIcon size={15} />
+                            </button>
+                          ) : null}
+                          {onArchiveBoard ? (
+                            <button
+                              type="button"
+                              class="board-switcher-act-btn"
+                              title={`Archive board "${label}"`}
+                              aria-label={`Archive board ${label}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpen(false);
+                                onArchiveBoard(entry.boardId);
+                              }}
+                            >
+                              <ArchiveIcon size={14} />
                             </button>
                           ) : null}
                           {onDeleteBoard ? (

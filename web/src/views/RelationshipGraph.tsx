@@ -1707,14 +1707,7 @@ export function RelationshipGraph({
                 <div class="rel-card-top">
                   <span class="rel-card-handle">{displayName}</span>
                   {compact ? (
-                    isNative ? (
-                      <span
-                        class="rel-card-mode is-native-tag is-compact-tag"
-                        title="Native AGY subagent (read-only)"
-                      >
-                        N
-                      </span>
-                    ) : node.mode === "write" ? (
+                    !isNative && node.mode === "write" ? (
                       <span
                         class="rel-card-mode is-write is-compact-tag"
                         title="Write mode"
@@ -1807,7 +1800,7 @@ export function RelationshipGraph({
                 width: `${deck.width}px`,
                 height: `${deck.height}px`,
               }}
-              title={
+              ariaLabel={
                 deck.isNativeDeck
                   ? `Expand ${deck.nodes.length} idle native subagents`
                   : `Expand ${deck.nodes.length} stacked agents`

@@ -108,8 +108,12 @@ function attachBoardId(
     case "list_history":
     case "preview_history":
     case "delete_history":
+    case "clear_native_history":
+    case "restore_native_history":
     case "switch_board":
     case "delete_board":
+    case "archive_board":
+    case "restore_board":
     case "create_board":
     case "rename_board":
     case "prune_empty_boards":
@@ -356,15 +360,22 @@ function App() {
             const stayInGlobal =
               activeView.peek() === "global" &&
               (payload.action === "delete_board" ||
+                payload.action === "archive_board" ||
+                payload.action === "restore_board" ||
                 payload.action === "create_board");
             applyBoardSnapshot(
               res.board,
               payload.action !== "switch_board" &&
                 payload.action !== "delete_board" &&
+                payload.action !== "archive_board" &&
+                payload.action !== "restore_board" &&
                 payload.action !== "create_board",
               stayInGlobal,
             );
-          } else if (payload.action === "delete_board") {
+          } else if (
+            payload.action === "delete_board" ||
+            payload.action === "archive_board"
+          ) {
             clearActiveBoard(activeView.peek() === "global");
           }
           if (res.boards) {
@@ -723,6 +734,36 @@ function App() {
     [handleDispatch],
   );
 
+  const handleArchiveBoard = useCallback(
+    (boardId: string) => {
+      loadedDetailIdsRef.current.clear();
+      void handleDispatch({ action: "archive_board", boardId }).then((res) => {
+        if (!res.ok && res.error) {
+          showToast("error", res.error);
+        } else if (res.message) {
+          showToast("info", res.message);
+        }
+      });
+    },
+    [handleDispatch],
+  );
+
+  const handleRestoreBoard = useCallback(
+    (boardId: string, unbind = false) => {
+      loadedDetailIdsRef.current.clear();
+      void handleDispatch({ action: "restore_board", boardId, unbind }).then(
+        (res) => {
+          if (!res.ok && res.error) {
+            showToast("error", res.error);
+          } else if (res.message) {
+            showToast("info", res.message);
+          }
+        },
+      );
+    },
+    [handleDispatch],
+  );
+
   const handleCreateBoard = useCallback(() => {
     const ws = boardMeta.peek()?.workspaceCwd || lastWorkspaceCwdRef.current;
     loadedDetailIdsRef.current.clear();
@@ -1000,6 +1041,79 @@ function App() {
     [handleDispatch, historyPreview?.meta.filePath],
   );
 
+  const handleRestoreNativeHistory = useCallback(
+    async (target: {
+      conversationIds?: string[];
+      conversationId?: string;
+      nodeId?: string;
+    }) => {
+      const res = await handleDispatch({
+        action: "restore_native_history",
+        ...(target.conversationIds?.length
+          ? { conversationIds: target.conversationIds }
+          : {}),
+        ...(target.conversationId ? { conversationId: target.conversationId } : {}),
+        ...(target.nodeId ? { nodeId: target.nodeId } : {}),
+      });
+      if (!res.ok) {
+        showToast("error", res.error || "Failed to restore history");
+        return;
+      }
+      if (res.history) {
+        setHistorySessions(res.history);
+      }
+      showToast("info", res.message || "Restored to history");
+    },
+    [handleDispatch],
+  );
+
+  const handleClearNativeHistory = useCallback(
+    async (target: {
+      conversationIds?: string[];
+      conversationId?: string;
+      nodeId?: string;
+    }) => {
+      const res = await handleDispatch({
+        action: "clear_native_history",
+        ...(target.conversationIds?.length
+          ? { conversationIds: target.conversationIds }
+          : {}),
+        ...(target.conversationId ? { conversationId: target.conversationId } : {}),
+        ...(target.nodeId ? { nodeId: target.nodeId } : {}),
+      });
+      if (!res.ok) {
+        showToast("error", res.error || "Failed to clear history");
+        return;
+      }
+      if (res.history) {
+        setHistorySessions(res.history);
+      }
+      const sel = historyPreview?.meta;
+      if (
+        sel &&
+        ((target.nodeId && sel.nodeId === target.nodeId && sel.conversationId === target.conversationId) ||
+          (!target.nodeId &&
+            sel.conversationId &&
+            (sel.conversationId === target.conversationId ||
+              target.conversationIds?.includes(sel.conversationId))))
+      ) {
+        setHistoryPreview(null);
+      }
+      showToast(
+        "info",
+        res.message || "Cleared from history",
+        5200,
+        {
+          actionLabel: "Undo",
+          onAction: () => {
+            void handleRestoreNativeHistory(target);
+          },
+        },
+      );
+    },
+    [handleDispatch, handleRestoreNativeHistory, historyPreview?.meta],
+  );
+
   const handleOpenFile = useCallback((filePath: string, cwd?: string) => {
     const baseCwd = cwd || boardMeta.peek()?.workspaceCwd;
     void openFileInSidePane(filePath, baseCwd);
@@ -1118,7 +1232,14 @@ function App() {
   const allNodes = getAllNodes();
   const orderedNodes = orderNodesVisually(allNodes);
   const railBoundId = meta?.boundConversationId ?? null;
-  const railBoundStale = Boolean(meta?.boundConversationStale && railBoundId);
+  const railBoundState = meta?.boundConversationState ?? "unknown";
+  const railBoundStale = Boolean(
+    railBoundId &&
+      (railBoundState === "archived" ||
+        railBoundState === "deleted" ||
+        meta?.boundConversationStale),
+  );
+  const railBoundDeleted = Boolean(railBoundId && railBoundState === "deleted");
   const railBoundTitle =
     meta?.boundConversationTitle || (railBoundId ? railBoundId.slice(0, 8) : null);
   const hasUnboundActiveNative = agyConversations.value.some(
@@ -1207,6 +1328,8 @@ function App() {
               onCreateBoard={handleCreateBoardFromGlobal}
               onRenameBoard={handleRenameBoard}
               onDeleteBoard={handleDeleteBoard}
+              onArchiveBoard={handleArchiveBoard}
+              onRestoreBoard={handleRestoreBoard}
               onPruneEmptyBoards={handlePruneEmptyBoards}
               onBindBoard={handleBindBoard}
               onUnbindBoard={handleUnbindBoard}
@@ -1238,6 +1361,7 @@ function App() {
                     fallbackTitle={meta?.title}
                     onSwitchBoard={handleSwitchBoard}
                     onDeleteBoard={handleDeleteBoard}
+                    onArchiveBoard={handleArchiveBoard}
                     onCreateBoard={handleCreateBoard}
                     onRenameBoard={handleRenameBoard}
                     onPruneEmptyBoards={handlePruneEmptyBoards}
@@ -1246,19 +1370,23 @@ function App() {
                     <div class="ov-bind-wrap">
                       <button
                         type="button"
-                        class={`ov-bind-btn${railBoundId ? " is-linked" : " is-unlinked"}${railBoundStale ? " is-stale" : ""}${railJustBound ? " is-just-bound" : ""}`}
+                        class={`ov-bind-btn${railBoundId ? " is-linked" : " is-unlinked"}${railBoundDeleted ? " is-deleted" : railBoundStale ? " is-stale" : ""}${railJustBound ? " is-just-bound" : ""}`}
                         title={
                           railBoundId
-                            ? railBoundStale
-                              ? `Bound AGY conversation "${railBoundTitle}" was archived or deleted — click to rebind or unbind`
-                              : `Bound to AGY: ${railBoundTitle} (${railBoundId.slice(0, 8)}) — click to manage`
+                            ? railBoundDeleted
+                              ? `Bound AGY conversation "${railBoundTitle}" was deleted — click to rebind or unbind`
+                              : railBoundStale
+                                ? `Bound AGY conversation "${railBoundTitle}" is archived — click to rebind or unbind`
+                                : `Bound to AGY: ${railBoundTitle} (${railBoundId.slice(0, 8)}) — click to manage`
                             : "Standalone Pi board — click to bind an AGY conversation"
                         }
                         aria-label={
                           railBoundId
-                            ? railBoundStale
-                              ? `Archived AGY binding ${railBoundTitle}`
-                              : `Bound to AGY ${railBoundTitle}`
+                            ? railBoundDeleted
+                              ? `Deleted AGY binding ${railBoundTitle}`
+                              : railBoundStale
+                                ? `Archived AGY binding ${railBoundTitle}`
+                                : `Bound to AGY ${railBoundTitle}`
                             : "Bind to AGY conversation"
                         }
                         aria-haspopup="dialog"
@@ -1275,6 +1403,7 @@ function App() {
                           conversations={agyConversations.value}
                           currentBoundConversationId={railBoundId}
                           currentBoundStale={railBoundStale}
+                          currentBoundState={railBoundState}
                           currentBoardId={meta.boardId}
                           align="left"
                           onSelectConversation={(conv) => handleBindBoard(meta.boardId, conv)}
@@ -1382,6 +1511,7 @@ function App() {
               onOpenHistory={handleOpenHistory}
               onSwitchBoard={handleSwitchBoard}
               onDeleteBoard={handleDeleteBoard}
+              onArchiveBoard={handleArchiveBoard}
               onCreateBoard={handleCreateBoard}
               onRenameBoard={handleRenameBoard}
               onPruneEmptyBoards={handlePruneEmptyBoards}
@@ -1415,6 +1545,8 @@ function App() {
         onSelectPreview={handleSelectHistoryPreview}
         onPull={handlePullHistory}
         onRestoreNative={handleRestoreNativeItem}
+        onClearNativeHistory={(target) => void handleClearNativeHistory(target)}
+        onRestoreNativeHistory={(target) => void handleRestoreNativeHistory(target)}
         onJumpToNode={handleJumpToNodeFromHistory}
         onDeleteSession={handleDeleteHistory}
         renderBrandIcon={renderBrandGlyph}
@@ -1432,6 +1564,20 @@ function App() {
         >
           <span class="pi-toast-dot" aria-hidden="true" />
           <span class="pi-toast-text">{toast.message}</span>
+          {toast.actionLabel && toast.onAction ? (
+            <button
+              type="button"
+              class="pi-toast-action"
+              onClick={(e) => {
+                e.stopPropagation();
+                const fn = toast.onAction;
+                dismissToast();
+                fn?.();
+              }}
+            >
+              {toast.actionLabel}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>

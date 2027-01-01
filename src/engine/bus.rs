@@ -640,6 +640,10 @@ mod tests {
             bound_conversation_id: None,
             bound_conversation_title: None,
             bound_conversation_stale: false,
+            bound_conversation_state: crate::domain::BoundConversationState::Unknown,
+            archived: false,
+            archived_at: None,
+            archive_reason: None,
         };
         hub.publish(BoardEvent::BoardRebound {
             old_board_id: "pending-1".to_string(),

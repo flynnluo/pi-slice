@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { formatContextPct, formatNativeModelMeta, shortModelName } from "../bridge";
 import {
   AntigravityHubIcon,
+  ArchiveIcon,
   BrandIcon,
   CheckIcon,
   ChevronIcon,
@@ -15,6 +16,7 @@ import {
   PinIcon,
   PlusIcon,
   RefreshIcon,
+  RetryIcon,
   StatusLed,
   TrashIcon,
   statusOpticColor,
@@ -39,6 +41,8 @@ export interface GlobalBoardsViewProps {
   onCreateBoard: (bindConv?: AgyConversationSummary) => Promise<string | null> | void;
   onRenameBoard: (boardId: string, title: string) => void;
   onDeleteBoard: (boardId: string) => void;
+  onArchiveBoard?: (boardId: string) => void;
+  onRestoreBoard?: (boardId: string, unbind?: boolean) => void;
   onPruneEmptyBoards: () => void;
   onBindBoard: (boardId: string, conv: AgyConversationSummary) => void;
   onUnbindBoard: (boardId: string) => void;
@@ -702,7 +706,7 @@ function MiniGroup({
                 status: n.status,
                 activityKind: n.activityKind,
               }))}
-              title={`Expand ${nativeStack.length} idle native subagents`}
+              ariaLabel={`Expand ${nativeStack.length} idle native subagents`}
               onClick={(e) => {
                 e.stopPropagation();
                 onExpandNative?.();
@@ -725,6 +729,8 @@ export function GlobalBoardsView({
   onCreateBoard,
   onRenameBoard,
   onDeleteBoard,
+  onArchiveBoard,
+  onRestoreBoard,
   onPruneEmptyBoards,
   onBindBoard,
   onUnbindBoard,
@@ -738,6 +744,7 @@ export function GlobalBoardsView({
   const convs = agyConversations.value;
   const [boardOrder, setBoardOrder] = useState<string[]>(() => readSavedOrder());
   const [boardFilter, setBoardFilter] = useState<"all" | "linked" | "standalone">("all");
+  const [showArchived, setShowArchived] = useState(false);
   const [activePage, setActivePage] = useState(0);
   const [hoverBoardId, setHoverBoardId] = useState<string | null>(null);
 
@@ -789,13 +796,28 @@ export function GlobalBoardsView({
     }, 520);
   };
 
+  const activeBoards = useMemo(() => boards.filter((b) => !b.archived), [boards]);
+  const archivedBoards = useMemo(
+    () =>
+      boards
+        .filter((b) => Boolean(b.archived))
+        .sort((a, b) => (b.archivedAt ?? b.updatedAt) - (a.archivedAt ?? a.updatedAt)),
+    [boards],
+  );
+
+  useEffect(() => {
+    if (showArchived && archivedBoards.length === 0) {
+      setShowArchived(false);
+    }
+  }, [showArchived, archivedBoards.length]);
+
   const orderedBoards = useMemo(() => {
     const filtered =
       boardFilter === "all"
-        ? boards
+        ? activeBoards
         : boardFilter === "linked"
-          ? boards.filter((b) => Boolean(b.boundConversationId))
-          : boards.filter((b) => !b.boundConversationId);
+          ? activeBoards.filter((b) => Boolean(b.boundConversationId))
+          : activeBoards.filter((b) => !b.boundConversationId);
     if (boardOrder.length === 0) return filtered;
     const rank = new Map<string, number>();
     boardOrder.forEach((id, idx) => rank.set(id, idx));
@@ -807,7 +829,7 @@ export function GlobalBoardsView({
       if (rb !== undefined) return 1;
       return 0;
     });
-  }, [boards, boardOrder, boardFilter]);
+  }, [activeBoards, boardOrder, boardFilter]);
 
   const pages = useMemo(
     () => buildPages(orderedBoards, boardFilter === "all"),
@@ -1071,7 +1093,7 @@ export function GlobalBoardsView({
     return () => document.removeEventListener("mousedown", onDown);
   }, [createMenuOpen, inlineCreateMenuOpen]);
 
-  const emptyCount = boards.filter((b) => b.nodeCount === 0).length;
+  const emptyCount = activeBoards.filter((b) => b.nodeCount === 0).length;
   const showInlineNewCard = boardFilter === "all" && orderedBoards.length === 0;
 
   const commitRename = (boardId: string) => {
@@ -1598,7 +1620,11 @@ export function GlobalBoardsView({
     const showAgyGroup = agy.length > 0 || agyHasNativeStack;
     const updatedLabel = formatRelativeTime(board.updatedAt, now);
     const boundId = board.boundConversationId ?? null;
-    const boundStale = Boolean(board.boundConversationStale && boundId);
+    const boundState = board.boundConversationState ?? "unknown";
+    const boundStale = Boolean(
+      boundId && (boundState === "archived" || boundState === "deleted" || board.boundConversationStale),
+    );
+    const boundDeleted = Boolean(boundId && boundState === "deleted");
     const boundTitle = board.boundConversationTitle || (boundId ? boundId.slice(0, 8) : null);
     const isBindPopOpen = bindPopoverBoardId === board.boardId;
     const isJustBound = justBoundId === board.boardId;
@@ -1680,6 +1706,21 @@ export function GlobalBoardsView({
                 {updatedLabel ? (
                   <span class="gb-card-updated">{updatedLabel}</span>
                 ) : null}
+                {boundDeleted ? (
+                  <span
+                    class="gb-parent-warn-pill is-deleted"
+                    title="Bound AGY conversation was deleted — will archive after active tasks finish"
+                  >
+                    Deleted
+                  </span>
+                ) : boundStale ? (
+                  <span
+                    class="gb-parent-warn-pill is-archived"
+                    title="Bound AGY conversation is archived — will archive after active tasks finish"
+                  >
+                    Archived
+                  </span>
+                ) : null}
               </>
             )}
           </div>
@@ -1742,6 +1783,21 @@ export function GlobalBoardsView({
                   >
                     <PencilIcon size={13} />
                   </button>
+                  {onArchiveBoard ? (
+                    <button
+                      type="button"
+                      class="gb-card-act-btn"
+                      title="Archive board"
+                      aria-label={`Archive ${board.title}`}
+                      onClick={() => {
+                        setRenamingId(null);
+                        setConfirmDeleteId(null);
+                        onArchiveBoard(board.boardId);
+                      }}
+                    >
+                      <ArchiveIcon size={13} />
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     class="gb-card-act-btn is-del"
@@ -1941,19 +1997,23 @@ export function GlobalBoardsView({
             <div class="gb-card-bind-wrap">
               <button
                 type="button"
-                class={`gb-bind-icon-btn${boundId ? " is-linked" : " is-unlinked"}${boundStale ? " is-stale" : ""}${isJustBound ? " is-just-bound" : ""}`}
+                class={`gb-bind-icon-btn${boundId ? " is-linked" : " is-unlinked"}${boundDeleted ? " is-deleted" : boundStale ? " is-stale" : ""}${isJustBound ? " is-just-bound" : ""}`}
                 title={
                   boundId
-                    ? boundStale
-                      ? `Archived/deleted AGY conversation: ${boundTitle} — click to rebind or unbind`
-                      : `Bound to AGY: ${boundTitle} (${boundId.slice(0, 8)}) — click to manage`
+                    ? boundDeleted
+                      ? `Deleted AGY conversation: ${boundTitle} — click to rebind or unbind`
+                      : boundStale
+                        ? `Archived AGY conversation: ${boundTitle} — click to rebind or unbind`
+                        : `Bound to AGY: ${boundTitle} (${boundId.slice(0, 8)}) — click to manage`
                     : "Standalone board — click to bind an AGY conversation"
                 }
                 aria-label={
                   boundId
-                    ? boundStale
-                      ? `Archived AGY binding ${boundTitle}`
-                      : `Bound to AGY ${boundTitle}`
+                    ? boundDeleted
+                      ? `Deleted AGY binding ${boundTitle}`
+                      : boundStale
+                        ? `Archived AGY binding ${boundTitle}`
+                        : `Bound to AGY ${boundTitle}`
                     : `Bind ${board.title} to AGY conversation`
                 }
                 onClick={() =>
@@ -1969,6 +2029,7 @@ export function GlobalBoardsView({
                   conversations={convs}
                   currentBoundConversationId={boundId}
                   currentBoundStale={boundStale}
+                  currentBoundState={boundState}
                   currentBoardId={board.boardId}
                   align="left"
                   direction="up"
@@ -1993,7 +2054,7 @@ export function GlobalBoardsView({
               <button
                 type="button"
                 class="gb-native-footer-chip"
-                title={`Expand ${stackedNative.length} stacked native subagents`}
+                aria-label={`Expand ${stackedNative.length} stacked native subagents`}
                 onClick={(e) => {
                   e.stopPropagation();
                   setExpandedNativeCardIds((prev) => ({
@@ -2053,10 +2114,17 @@ export function GlobalBoardsView({
     );
   };
 
-  const activeBoardObj = boards.find((b) => b.boardId === currentBoardId) ?? null;
+  const activeBoardObj = activeBoards.find((b) => b.boardId === currentBoardId) ?? null;
   const activeBoardBoundId = activeBoardObj?.boundConversationId ?? null;
+  const activeBoardBoundState = activeBoardObj?.boundConversationState ?? "unknown";
   const activeBoardBoundStale = Boolean(
-    activeBoardObj?.boundConversationStale && activeBoardBoundId,
+    activeBoardBoundId &&
+      (activeBoardBoundState === "archived" ||
+        activeBoardBoundState === "deleted" ||
+        activeBoardObj?.boundConversationStale),
+  );
+  const activeBoardBoundDeleted = Boolean(
+    activeBoardBoundId && activeBoardBoundState === "deleted",
   );
   const hasUnboundActiveNative = convs.some(
     (c) => !c.boundBoardId && c.activeNativeCount > 0,
@@ -2081,22 +2149,26 @@ export function GlobalBoardsView({
             <GridOverviewIcon size={15} />
           </button>
           <span class="gb-header-count">
-            {boards.length} {boards.length === 1 ? "board" : "boards"}
+            {showArchived
+              ? `${archivedBoards.length} archived`
+              : `${activeBoards.length} ${activeBoards.length === 1 ? "board" : "boards"}`}
           </span>
-          <div class="gb-filter-pills" role="tablist" aria-label="Filter boards">
-            {(["all", "linked", "standalone"] as const).map((f) => (
-              <button
-                key={f}
-                type="button"
-                role="tab"
-                aria-selected={boardFilter === f}
-                class={`gb-filter-pill${boardFilter === f ? " is-active" : ""}`}
-                onClick={() => setBoardFilter(f)}
-              >
-                {f === "all" ? "All" : f === "linked" ? "Linked" : "Standalone"}
-              </button>
-            ))}
-          </div>
+          {!showArchived ? (
+            <div class="gb-filter-pills" role="tablist" aria-label="Filter boards">
+              {(["all", "linked", "standalone"] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  role="tab"
+                  aria-selected={boardFilter === f}
+                  class={`gb-filter-pill${boardFilter === f ? " is-active" : ""}`}
+                  onClick={() => setBoardFilter(f)}
+                >
+                  {f === "all" ? "All" : f === "linked" ? "Linked" : "Standalone"}
+                </button>
+              ))}
+            </div>
+          ) : null}
           {drag ? (
             <span class={`gb-drag-mode-pill${altPressed ? " is-fork" : ""}`}>
               {altPressed ? `Fork @${drag.handle}` : `Move @${drag.handle} · ⌥ Fork`}
@@ -2115,17 +2187,21 @@ export function GlobalBoardsView({
                     ? " is-drag-engaged"
                     : " is-drag-ready"
                   : activeBoardBoundId
-                    ? activeBoardBoundStale
-                      ? " is-stale"
-                      : " is-linked"
+                    ? activeBoardBoundDeleted
+                      ? " is-deleted"
+                      : activeBoardBoundStale
+                        ? " is-stale"
+                        : " is-linked"
                     : " is-unlinked"
               }${justBoundId && justBoundId === currentBoardId ? " is-just-bound" : ""}`}
               title={
                 activeBoardObj
                   ? activeBoardBoundId
-                    ? activeBoardBoundStale
-                      ? `Current board binding archived — click or drag any card here to rebind/unlink`
-                      : `Bound to AGY: ${activeBoardObj.boundConversationTitle || activeBoardBoundId.slice(0, 8)} — click or drag any card here`
+                    ? activeBoardBoundDeleted
+                      ? `Current board binding deleted — click or drag any card here to rebind/unlink`
+                      : activeBoardBoundStale
+                        ? `Current board binding archived — click or drag any card here to rebind/unlink`
+                        : `Bound to AGY: ${activeBoardObj.boundConversationTitle || activeBoardBoundId.slice(0, 8)} — click or drag any card here`
                     : "Click to bind current board, or drag any board card up here"
                   : "Bind a board to an AGY conversation"
               }
@@ -2162,6 +2238,7 @@ export function GlobalBoardsView({
                 conversations={convs}
                 currentBoundConversationId={activeBoardBoundId}
                 currentBoundStale={activeBoardBoundStale}
+                currentBoundState={activeBoardBoundState}
                 currentBoardId={activeBoardObj.boardId}
                 align="center"
                 direction="down"
@@ -2273,7 +2350,23 @@ export function GlobalBoardsView({
         </div>
 
         <div class="gb-header-actions">
-          {emptyCount > 0 ? (
+          {archivedBoards.length > 0 ? (
+            <button
+              type="button"
+              class={`gb-archived-toggle${showArchived ? " is-active" : ""}`}
+              aria-pressed={showArchived}
+              title={showArchived ? "Back to active boards" : "View archived boards"}
+              onClick={() => {
+                setConfirmDeleteId(null);
+                setConfirmPrune(false);
+                setShowArchived((v) => !v);
+              }}
+            >
+              <ArchiveIcon size={12} />
+              <span>Archived {archivedBoards.length}</span>
+            </button>
+          ) : null}
+          {!showArchived && emptyCount > 0 ? (
             confirmPrune ? (
               <div class="pi-del-confirm-icons">
                 <button
@@ -2406,7 +2499,175 @@ export function GlobalBoardsView({
           ref={viewportRef}
           onScroll={handleViewportScroll}
         >
-          {isFilterEmpty ? (
+          {showArchived ? (
+            <section class="gb-page" aria-label="Archived boards">
+              <div class="gb-grid">
+                {archivedBoards.map((board) => {
+                  const isConfirming = confirmDeleteId === board.boardId;
+                  const reason = board.archiveReason ?? "manual";
+                  const needsUnbind =
+                    reason === "agy_archived" || reason === "agy_deleted";
+                  const reasonLabel =
+                    reason === "agy_deleted"
+                      ? "Deleted"
+                      : reason === "agy_archived"
+                        ? "Archived"
+                        : "Manual";
+                  const reasonCls =
+                    reason === "agy_deleted"
+                      ? "is-agy-deleted"
+                      : reason === "agy_archived"
+                        ? "is-agy-archived"
+                        : "is-manual";
+                  const archNodes = board.nodes ?? [];
+                  const archTime = formatRelativeTime(
+                    board.archivedAt ?? board.updatedAt,
+                    now,
+                  );
+                  return (
+                    <div
+                      key={board.boardId}
+                      data-board-id={board.boardId}
+                      class="gb-card is-archived"
+                    >
+                      <div class="gb-card-header">
+                        <div class="gb-card-title-wrap">
+                          <span class="gb-card-title">{board.title}</span>
+                          <span class={`gb-archive-reason-pill ${reasonCls}`}>
+                            {reasonLabel}
+                          </span>
+                          {archTime ? (
+                            <span class="gb-card-updated">{archTime}</span>
+                          ) : null}
+                        </div>
+                        <div
+                          class="gb-card-right-slot"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div class="gb-card-status">
+                            {archNodes.length > 0 ? (
+                              <BoardStatusCapsule
+                                items={archNodes.map((n) => ({
+                                  status: n.status,
+                                  activityKind: n.activityKind,
+                                  engine: n.engine ?? "pi",
+                                }))}
+                                compact={true}
+                              />
+                            ) : (
+                              <span class="gb-card-empty-badge">Empty</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="gb-archived-body">
+                        {archNodes.length > 0 ? (
+                          <div class="gb-archived-nodes">
+                            {archNodes.slice(0, 4).map((n) => (
+                              <div key={n.nodeId} class="gb-archived-node-row">
+                                {n.engine === "agy_native" ? (
+                                  <AntigravityHubIcon size={12} />
+                                ) : (
+                                  <BrandIcon brand={n.brand} size={12} />
+                                )}
+                                <span class="gb-archived-node-name">
+                                  {n.displayName?.trim() || `@${n.handle}`}
+                                </span>
+                                <span class="gb-archived-node-model">
+                                  {n.engine === "agy_native"
+                                    ? formatNativeModelMeta(n.model, n.subagentType).model
+                                    : shortModelName(n.model)}
+                                </span>
+                              </div>
+                            ))}
+                            {archNodes.length > 4 ? (
+                              <div class="gb-archived-node-more">
+                                +{archNodes.length - 4} more
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <span class="gb-archived-empty-copy">
+                            No saved Pi nodes on this board.
+                          </span>
+                        )}
+                      </div>
+
+                      <div
+                        class="gb-card-footer gb-archived-footer"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span class="gb-card-path" title={board.workspaceCwd}>
+                          {board.workspaceCwd
+                            ? shortenWorkspacePath(board.workspaceCwd)
+                            : ""}
+                        </span>
+                        <div class="gb-archived-actions">
+                          {isConfirming ? (
+                            <div class="pi-del-confirm-icons">
+                              <button
+                                type="button"
+                                class="pi-del-cancel-btn"
+                                title="Cancel"
+                                aria-label="Cancel delete"
+                                onClick={() => setConfirmDeleteId(null)}
+                              >
+                                <CloseIcon size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                class="pi-del-confirm-pill"
+                                title="Confirm delete board"
+                                aria-label={`Confirm delete ${board.title}`}
+                                onClick={() => {
+                                  setConfirmDeleteId(null);
+                                  onDeleteBoard(board.boardId);
+                                }}
+                              >
+                                Confirm
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              {onRestoreBoard ? (
+                                <button
+                                  type="button"
+                                  class="gb-restore-btn"
+                                  title={
+                                    needsUnbind
+                                      ? "Unbind from AGY and restore as a standalone board"
+                                      : "Restore board"
+                                  }
+                                  onClick={() =>
+                                    onRestoreBoard(board.boardId, needsUnbind)
+                                  }
+                                >
+                                  <RetryIcon size={11} />
+                                  <span>
+                                    {needsUnbind ? "Unbind & Restore" : "Restore"}
+                                  </span>
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                class="gb-card-act-btn is-del"
+                                title="Delete board permanently (Pi .jsonl history is kept)"
+                                aria-label={`Delete ${board.title}`}
+                                onClick={() => setConfirmDeleteId(board.boardId)}
+                              >
+                                <TrashIcon size={13} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ) : isFilterEmpty ? (
             <section class="gb-page" aria-label="Filtered boards empty state">
               <div class="gb-filter-empty">
                 <span class="gb-filter-empty-title">
@@ -2424,7 +2685,7 @@ export function GlobalBoardsView({
                   class="gb-filter-empty-btn"
                   onClick={() => setBoardFilter("all")}
                 >
-                  Show all ({boards.length})
+                  Show all ({activeBoards.length})
                 </button>
               </div>
             </section>

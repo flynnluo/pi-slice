@@ -15,9 +15,10 @@ use tokio::task::JoinHandle;
 
 use crate::board::BoardManager;
 use crate::domain::{
-    AgentNodeSummary, AgyConversationSummary, BoardEvent, BoardListEntry, ExecMode,
-    HistorySessionMeta, LiveActivity, NativeNodeMeta, NodeDetailStream, NodeEngine, NodeStatus,
-    ParentKind, ProviderBrand, TimelineBlock, TimelineItem, TimelineRole,
+    AgentNodeSummary, AgyConversationSummary, BoardArchiveReason, BoardEvent, BoardListEntry,
+    BoundConversationState, ExecMode, HistorySessionMeta, LiveActivity, NativeNodeMeta,
+    NodeDetailStream, NodeEngine, NodeStatus, ParentKind, ProviderBrand, TimelineBlock,
+    TimelineItem, TimelineRole,
 };
 use crate::engine::EventHub;
 use crate::native::transcript::{
@@ -36,6 +37,8 @@ const CHILD_TRANSCRIPT_STALE_MS: i64 = 10 * 60 * 1000;
 const PARENT_IDLE_GRACE_MS: i64 = 15 * 1000;
 const PARENT_IDLE_CHILD_GRACE_MS: i64 = 30 * 1000;
 const NATIVE_IDLE_HIBERNATE_MS: i64 = 60 * 1000;
+const HIDDEN_DELETED_GC_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const HIDDEN_DELETED_GC_INTERVAL_MS: i64 = 60 * 60 * 1000;
 const MAX_HANDOFF_CHARS: usize = 8000;
 
 fn normalize_native_model(raw: Option<&str>) -> Option<String> {
@@ -414,6 +417,36 @@ pub struct NativeSyncDelta {
     pub board_changed: bool,
 }
 
+/// Lightweight display-visibility record persisted in `${PLUGIN_DATA}/native/history_visibility.json`.
+/// Decouples History UI visibility from local sidecar files (`.events.jsonl`, `.hint.json`, `.state.json`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HiddenConversationRecord {
+    hidden_at: i64,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    cwd: String,
+    #[serde(default)]
+    item_count: usize,
+    #[serde(default)]
+    latest_updated_at: i64,
+    #[serde(default)]
+    conversation_state: Option<BoundConversationState>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryVisibilityState {
+    #[serde(default)]
+    hidden_conversations: HashMap<String, HiddenConversationRecord>,
+    #[serde(default)]
+    hidden_nodes: HashMap<String, HashSet<String>>,
+    /// First observed timestamp (ms) when an authoritative complete snapshot reported `Deleted`.
+    #[serde(default)]
+    deleted_since: HashMap<String, i64>,
+}
+
 /// Manages read-only projections of AGY native `invoke_subagent` calls backed by
 /// `${PLUGIN_DATA}/native/` sidecar files without polluting `boards/*.json`.
 pub struct NativeManager {
@@ -422,8 +455,16 @@ pub struct NativeManager {
     /// Authoritative set of live non-archived top-level AGY conversation IDs (`None` when
     /// neither direct `ConversationService` nor `live_conversations.json` is available).
     live_authoritative_ids: RwLock<Option<HashSet<String>>>,
+    /// Authoritative set of archived top-level AGY conversation IDs (when `has_archived_snapshot` is true).
+    archived_authoritative_ids: RwLock<HashSet<String>>,
+    /// Authoritative AGY conversation titles for both live and archived conversations.
+    authoritative_titles: RwLock<HashMap<String, String>>,
+    /// True when the current authoritative snapshot included `includeArchived: true` (`schemaVersion >= 2`).
+    has_archived_snapshot: RwLock<bool>,
     live_run_states: RwLock<HashMap<String, String>>,
+    history_visibility: RwLock<Option<HistoryVisibilityState>>,
     last_hint_prune_ms: AtomicI64,
+    last_sidecar_gc_ms: AtomicI64,
 }
 
 fn brain_root_dirs() -> Vec<PathBuf> {
@@ -543,14 +584,497 @@ impl NativeManager {
             data_dir,
             convs: RwLock::new(HashMap::new()),
             live_authoritative_ids: RwLock::new(None),
+            archived_authoritative_ids: RwLock::new(HashSet::new()),
+            authoritative_titles: RwLock::new(HashMap::new()),
+            has_archived_snapshot: RwLock::new(false),
             live_run_states: RwLock::new(HashMap::new()),
+            history_visibility: RwLock::new(None),
             last_hint_prune_ms: AtomicI64::new(0),
+            last_sidecar_gc_ms: AtomicI64::new(0),
+        }
+    }
+
+    fn history_visibility_path(&self) -> PathBuf {
+        self.native_dir().join("history_visibility.json")
+    }
+
+    fn with_history_visibility<R>(&self, f: impl FnOnce(&HistoryVisibilityState) -> R) -> R {
+        {
+            let guard = self
+                .history_visibility
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(ref st) = *guard {
+                return f(st);
+            }
+        }
+        let loaded = fs::read_to_string(self.history_visibility_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<HistoryVisibilityState>(&raw).ok())
+            .unwrap_or_default();
+        let mut guard = self
+            .history_visibility
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(loaded);
+        }
+        f(guard.as_ref().unwrap())
+    }
+
+    fn with_history_visibility_mut<R>(
+        &self,
+        f: impl FnOnce(&mut HistoryVisibilityState) -> (bool, R),
+    ) -> R {
+        let mut guard = self
+            .history_visibility
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            let loaded = fs::read_to_string(self.history_visibility_path())
+                .ok()
+                .and_then(|raw| serde_json::from_str::<HistoryVisibilityState>(&raw).ok())
+                .unwrap_or_default();
+            *guard = Some(loaded);
+        }
+        let st = guard.as_mut().unwrap();
+        let (dirty, res) = f(st);
+        if dirty {
+            let dir = self.native_dir();
+            if util::ensure_private_dir(&dir).is_ok() {
+                if let Ok(bytes) = serde_json::to_vec_pretty(st) {
+                    let _ = util::atomic_write_file(&self.history_visibility_path(), &bytes);
+                }
+            }
+        }
+        res
+    }
+
+    fn ensure_authoritative_titles_seeded(&self) {
+        let empty = self
+            .authoritative_titles
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
+        if !empty {
+            return;
+        }
+        let Some((_synced_at, schema_v2, list)) = self.read_live_conversations_cache() else {
+            return;
+        };
+        let remote_len = list.len();
+        let mut titles = HashMap::with_capacity(remote_len);
+        let mut live_ids = HashSet::with_capacity(remote_len);
+        let mut archived_ids = HashSet::new();
+        for rem in list {
+            if rem.parent_conversation_id.is_some() {
+                continue;
+            }
+            if let Some(t) = rem.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                titles.insert(rem.id.clone(), t.to_string());
+            }
+            if rem.archived {
+                archived_ids.insert(rem.id);
+            } else {
+                live_ids.insert(rem.id);
+            }
+        }
+        if let Ok(mut guard) = self.authoritative_titles.write() {
+            if guard.is_empty() {
+                *guard = titles;
+            }
+        }
+        let needs_ids = self
+            .live_authoritative_ids
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none();
+        if needs_ids {
+            if let Ok(mut guard) = self.live_authoritative_ids.write() {
+                *guard = Some(live_ids);
+            }
+            if let Ok(mut guard) = self.archived_authoritative_ids.write() {
+                *guard = archived_ids;
+            }
+            if let Ok(mut guard) = self.has_archived_snapshot.write() {
+                *guard = schema_v2 && remote_len < 100;
+            }
+        }
+    }
+
+    fn resolve_conv_title(
+        &self,
+        cid: &str,
+        btitle: Option<&str>,
+        bound_title: Option<&str>,
+        workspace_cwd: &str,
+    ) -> Option<String> {
+        let auth_title = self
+            .authoritative_titles
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(cid)
+            .cloned()
+            .filter(|t| !t.trim().is_empty());
+        auth_title
+            .or_else(|| {
+                bound_title
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty() && !transcript::is_low_signal_title(t))
+                    .map(ToString::to_string)
+            })
+            .or_else(|| {
+                btitle
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(ToString::to_string)
+            })
+            .or_else(|| {
+                self.read_hint(cid).and_then(|h| {
+                    h.title
+                        .filter(|s| !s.trim().is_empty() && !transcript::is_low_signal_title(s))
+                        .or_else(|| {
+                            h.fallback_title.filter(|s| {
+                                !s.trim().is_empty() && !transcript::is_low_signal_title(s)
+                            })
+                        })
+                })
+            })
+            .or_else(|| {
+                (!workspace_cwd.is_empty()).then(|| {
+                    Path::new(workspace_cwd)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(ToString::to_string)
+                }).flatten()
+            })
+            .map(|t| util::truncate_chars(t.trim(), 48))
+    }
+
+    /// Hides one native subagent node or one/more whole conversation groups from History UI
+    /// without deleting local sidecar files or touching AGY data.
+    pub fn clear_native_history(
+        &self,
+        conversation_ids: &[String],
+        conversation_id: Option<&str>,
+        node_id: Option<&str>,
+        boards: &[BoardListEntry],
+    ) -> usize {
+        self.ensure_authoritative_titles_seeded();
+        let now = util::now_ms();
+        let single_cid = conversation_id.map(str::trim).filter(|s| !s.is_empty());
+        let single_nid = node_id.map(str::trim).filter(|s| !s.is_empty());
+
+        if let (Some(cid), Some(nid)) = (single_cid, single_nid) {
+            let keys = {
+                let guard = self.convs.read().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .get(cid)
+                    .and_then(|st| st.entries.iter().find(|e| e.node_id == nid))
+                    .map(|e| e.dismiss_keys())
+                    .unwrap_or_else(|| vec![nid.to_string()])
+            };
+            return self.with_history_visibility_mut(|vis| {
+                if vis.hidden_conversations.contains_key(cid) {
+                    return (false, 0);
+                }
+                let set = vis.hidden_nodes.entry(cid.to_string()).or_default();
+                let mut added = false;
+                for k in keys {
+                    if set.insert(k) {
+                        added = true;
+                    }
+                }
+                (added, usize::from(added))
+            });
+        }
+
+        let mut target_cids: Vec<String> = conversation_ids
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if let Some(cid) = single_cid {
+            if !target_cids.iter().any(|c| c == cid) {
+                target_cids.push(cid.to_string());
+            }
+        }
+        if target_cids.is_empty() {
+            return 0;
+        }
+
+        let mut board_by_conv: HashMap<&str, &BoardListEntry> = HashMap::new();
+        for b in boards {
+            if let Some(ref cid) = b.bound_conversation_id {
+                board_by_conv.insert(cid.as_str(), b);
+            }
+        }
+
+        let mut records: Vec<(String, HiddenConversationRecord)> = Vec::new();
+        for cid in target_cids {
+            let b_opt = board_by_conv.get(cid.as_str()).copied();
+            let (cwd, item_count, latest_updated_at) = {
+                let guard = self.convs.read().unwrap_or_else(|e| e.into_inner());
+                if let Some(st) = guard.get(&cid) {
+                    let count = st.entries.len();
+                    let latest = st
+                        .entries
+                        .iter()
+                        .map(|e| e.finished_at.unwrap_or(e.updated_at))
+                        .max()
+                        .unwrap_or(0);
+                    (st.workspace_cwd.clone(), count, latest)
+                } else {
+                    (
+                        b_opt.map(|b| b.workspace_cwd.clone()).unwrap_or_default(),
+                        0,
+                        b_opt.map(|b| b.updated_at).unwrap_or(now),
+                    )
+                }
+            };
+            let title = self
+                .resolve_conv_title(
+                    &cid,
+                    b_opt.map(|b| b.title.as_str()),
+                    b_opt.and_then(|b| b.bound_conversation_title.as_deref()),
+                    &cwd,
+                )
+                .unwrap_or_else(|| format!("AGY {}", util::truncate_chars(&cid, 8)));
+            let cs = self.conversation_state(&cid);
+            let conv_state = matches!(
+                cs,
+                BoundConversationState::Archived | BoundConversationState::Deleted
+            )
+            .then_some(cs);
+            records.push((
+                cid,
+                HiddenConversationRecord {
+                    hidden_at: now,
+                    title,
+                    cwd,
+                    item_count,
+                    latest_updated_at,
+                    conversation_state: conv_state,
+                },
+            ));
+        }
+
+        self.with_history_visibility_mut(|vis| {
+            let mut count = 0usize;
+            let mut dirty = false;
+            for (cid, rec) in records {
+                if rec.conversation_state == Some(BoundConversationState::Deleted) {
+                    vis.deleted_since.entry(cid.clone()).or_insert(now);
+                }
+                if !vis.hidden_conversations.contains_key(&cid) {
+                    count += 1;
+                }
+                vis.hidden_conversations.insert(cid.clone(), rec);
+                vis.hidden_nodes.remove(&cid);
+                dirty = true;
+            }
+            (dirty, count)
+        })
+    }
+
+    /// Restores one hidden native subagent node or one/more hidden conversation groups back into History UI.
+    pub fn restore_native_history(
+        &self,
+        conversation_ids: &[String],
+        conversation_id: Option<&str>,
+        node_id: Option<&str>,
+    ) -> usize {
+        let single_cid = conversation_id.map(str::trim).filter(|s| !s.is_empty());
+        let single_nid = node_id.map(str::trim).filter(|s| !s.is_empty());
+
+        if let (Some(cid), Some(nid)) = (single_cid, single_nid) {
+            let keys = {
+                let guard = self.convs.read().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .get(cid)
+                    .and_then(|st| st.entries.iter().find(|e| e.node_id == nid))
+                    .map(|e| e.dismiss_keys())
+                    .unwrap_or_else(|| vec![nid.to_string()])
+            };
+            return self.with_history_visibility_mut(|vis| {
+                let mut removed = false;
+                if let Some(set) = vis.hidden_nodes.get_mut(cid) {
+                    for k in keys {
+                        if set.remove(&k) {
+                            removed = true;
+                        }
+                    }
+                    if set.is_empty() {
+                        vis.hidden_nodes.remove(cid);
+                    }
+                }
+                (removed, usize::from(removed))
+            });
+        }
+
+        let mut target_cids: Vec<String> = conversation_ids
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if let Some(cid) = single_cid {
+            if !target_cids.iter().any(|c| c == cid) {
+                target_cids.push(cid.to_string());
+            }
+        }
+
+        self.with_history_visibility_mut(|vis| {
+            let mut count = 0usize;
+            if target_cids.is_empty() {
+                count = vis.hidden_conversations.len()
+                    + vis.hidden_nodes.values().map(HashSet::len).sum::<usize>();
+                let dirty = count > 0;
+                vis.hidden_conversations.clear();
+                vis.hidden_nodes.clear();
+                return (dirty, count);
+            }
+            for cid in target_cids {
+                if vis.hidden_conversations.remove(&cid).is_some() {
+                    count += 1;
+                }
+            }
+            (count > 0, count)
+        })
+    }
+
+    /// Tracks first-observed `Deleted` timestamps for hidden conversations and quietly removes
+    /// Pi Slice's own sidecar files ONLY when a conversation is both explicitly hidden from History
+    /// AND authoritatively `Deleted` in AGY for >= 30 days (and unbound, with no active nodes).
+    fn gc_hidden_deleted_sidecars_at(&self, now_ms: i64, boards: &[BoardListEntry]) -> usize {
+        if !self.has_authoritative_snapshot() {
+            return 0;
+        }
+        let bound_ids: HashSet<&str> = boards
+            .iter()
+            .filter_map(|b| b.bound_conversation_id.as_deref())
+            .collect();
+        let active_ids: HashSet<String> = {
+            let guard = self.convs.read().unwrap_or_else(|e| e.into_inner());
+            guard
+                .iter()
+                .filter(|(_, st)| st.entries.iter().any(|e| e.status.is_active()))
+                .map(|(cid, _)| cid.clone())
+                .collect()
+        };
+
+        let to_purge: Vec<String> = self.with_history_visibility_mut(|vis| {
+            let mut dirty = false;
+            let mut purge = Vec::new();
+            let hidden_keys: Vec<String> = vis.hidden_conversations.keys().cloned().collect();
+            for cid in hidden_keys {
+                match self.conversation_state(&cid) {
+                    BoundConversationState::Deleted => {
+                        let first_del = *vis.deleted_since.entry(cid.clone()).or_insert_with(|| {
+                            dirty = true;
+                            now_ms
+                        });
+                        if let Some(rec) = vis.hidden_conversations.get(&cid) {
+                            let hidden_long_enough =
+                                now_ms.saturating_sub(rec.hidden_at) >= HIDDEN_DELETED_GC_AGE_MS;
+                            let deleted_long_enough =
+                                now_ms.saturating_sub(first_del) >= HIDDEN_DELETED_GC_AGE_MS;
+                            if hidden_long_enough
+                                && deleted_long_enough
+                                && !bound_ids.contains(cid.as_str())
+                                && !active_ids.contains(&cid)
+                            {
+                                purge.push(cid);
+                            }
+                        }
+                    }
+                    BoundConversationState::Live | BoundConversationState::Archived => {
+                        if vis.deleted_since.remove(&cid).is_some() {
+                            dirty = true;
+                        }
+                    }
+                    BoundConversationState::Unknown => {}
+                }
+            }
+            for cid in &purge {
+                vis.hidden_conversations.remove(cid);
+                vis.hidden_nodes.remove(cid);
+                vis.deleted_since.remove(cid);
+                dirty = true;
+            }
+            (dirty, purge)
+        });
+
+        for cid in &to_purge {
+            let safe = util::sanitize_id(cid);
+            for suffix in [".events.jsonl", ".hint.json", ".state.json"] {
+                let _ = fs::remove_file(self.native_dir().join(format!("{safe}{suffix}")));
+            }
+            if let Ok(mut guard) = self.convs.write() {
+                guard.remove(cid);
+            }
+        }
+        to_purge.len()
+    }
+
+    /// Returns whether an authoritative live snapshot including archived flags is currently loaded.
+    pub fn has_authoritative_snapshot(&self) -> bool {
+        let has_live = self
+            .live_authoritative_ids
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        let has_arch = *self
+            .has_archived_snapshot
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        has_live && has_arch
+    }
+
+    /// Returns the authoritative lifecycle state of top-level AGY conversation `conv_id`:
+    /// - `Unknown` when no authoritative snapshot (with archived flags) is loaded (strict fail-open)
+    /// - `Live` when present in the live non-archived set
+    /// - `Archived` when present in the archived set
+    /// - `Deleted` when absent from both sets in a complete `includeArchived: true` snapshot.
+    pub fn conversation_state(&self, conv_id: &str) -> BoundConversationState {
+        let trimmed = conv_id.trim();
+        if trimmed.is_empty() {
+            return BoundConversationState::Unknown;
+        }
+        let live_guard = self
+            .live_authoritative_ids
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(live_set) = live_guard.as_ref() else {
+            return BoundConversationState::Unknown;
+        };
+        if live_set.contains(trimmed) {
+            return BoundConversationState::Live;
+        }
+        let archived_guard = self
+            .archived_authoritative_ids
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        if archived_guard.contains(trimmed) {
+            return BoundConversationState::Archived;
+        }
+        let has_arch = *self
+            .has_archived_snapshot
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        if has_arch {
+            BoundConversationState::Deleted
+        } else {
+            BoundConversationState::Unknown
         }
     }
 
     /// Returns `true` when an authoritative live AGY conversation list is loaded AND
     /// `conv_id` is absent from it (archived or deleted in AGY).
     pub fn is_conversation_stale(&self, conv_id: &str) -> bool {
+        let state = self.conversation_state(conv_id);
+        if matches!(state, BoundConversationState::Archived | BoundConversationState::Deleted) {
+            return true;
+        }
         let trimmed = conv_id.trim();
         if trimmed.is_empty() {
             return false;
@@ -619,12 +1143,14 @@ impl NativeManager {
                     "id": c.id,
                     "title": c.title,
                     "pinned": c.pinned,
+                    "archived": c.archived,
                     "runState": c.run_state,
                     "updatedAt": c.updated_at,
                 })
             })
             .collect();
         let payload = serde_json::json!({
+            "schemaVersion": 2,
             "syncedAt": util::now_ms(),
             "conversations": items,
         });
@@ -635,7 +1161,7 @@ impl NativeManager {
 
     fn read_live_conversations_cache(
         &self,
-    ) -> Option<(i64, Vec<conversation_service::RemoteConversationMeta>)> {
+    ) -> Option<(i64, bool, Vec<conversation_service::RemoteConversationMeta>)> {
         let raw = fs::read_to_string(self.live_cache_path()).ok()?;
         let val = serde_json::from_str::<Value>(&raw).ok()?;
         let synced_at = val.get("syncedAt").and_then(Value::as_i64).unwrap_or(0);
@@ -648,6 +1174,11 @@ impl NativeManager {
         if now.saturating_sub(synced_at) > 24 * 60 * 60 * 1000 {
             return None;
         }
+        let schema_v2 = val
+            .get("schemaVersion")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            >= 2;
         let arr = val.get("conversations").and_then(Value::as_array)?;
         let list = arr
             .iter()
@@ -672,6 +1203,7 @@ impl NativeManager {
                     .map(ToString::to_string);
                 let updated_at = item.get("updatedAt").and_then(Value::as_i64).unwrap_or(0);
                 let pinned = item.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+                let archived = item.get("archived").and_then(Value::as_bool).unwrap_or(false);
                 Some(conversation_service::RemoteConversationMeta {
                     id,
                     title,
@@ -679,10 +1211,11 @@ impl NativeManager {
                     run_state,
                     updated_at,
                     pinned,
+                    archived,
                 })
             })
             .collect();
-        Some((synced_at, list))
+        Some((synced_at, schema_v2, list))
     }
 
     fn maybe_prune_stale_hints(&self, live_ids: &HashSet<String>, boards: &[BoardListEntry]) {
@@ -1536,17 +2069,22 @@ impl NativeManager {
         let boards_owned = boards.to_vec();
         let this = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
-            let (source_tag, authoritative) = match direct_remote {
+            let (source_tag, authoritative, includes_archived) = match direct_remote {
                 Some(list) => {
                     this.write_live_conversations_cache(&list);
-                    ("conversation_service", Some(list))
+                    ("conversation_service", Some(list), true)
                 }
                 None => match this.read_live_conversations_cache() {
-                    Some((_synced_at, list)) => ("live_cache", Some(list)),
-                    None => ("hint", None),
+                    Some((_synced_at, schema_v2, list)) => ("live_cache", Some(list), schema_v2),
+                    None => ("hint", None, false),
                 },
             };
-            this.merge_discovered_conversations(authoritative, source_tag, &boards_owned)
+            this.merge_discovered_conversations(
+                authoritative,
+                source_tag,
+                includes_archived,
+                &boards_owned,
+            )
         })
         .await
         .unwrap_or_default()
@@ -1556,6 +2094,7 @@ impl NativeManager {
         &self,
         authoritative_list: Option<Vec<conversation_service::RemoteConversationMeta>>,
         source_tag: &str,
+        includes_archived: bool,
         boards: &[BoardListEntry],
     ) -> Vec<AgyConversationSummary> {
         let mut by_id: HashMap<String, AgyConversationSummary> = HashMap::new();
@@ -1576,11 +2115,21 @@ impl NativeManager {
 
         // Populate authoritative allow-list when available (direct API or fresh live cache).
         if let Some(remote_list) = authoritative_list {
-            let mut live_ids = HashSet::with_capacity(remote_list.len());
-            let mut next_run_states = HashMap::with_capacity(remote_list.len());
+            let remote_len = remote_list.len();
+            let mut live_ids = HashSet::with_capacity(remote_len);
+            let mut archived_ids = HashSet::new();
+            let mut next_titles = HashMap::with_capacity(remote_len);
+            let mut next_run_states = HashMap::with_capacity(remote_len);
             for rem in remote_list {
                 if rem.parent_conversation_id.is_some() {
                     child_ids.insert(rem.id.to_ascii_lowercase());
+                    continue;
+                }
+                if let Some(t) = rem.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    next_titles.insert(rem.id.clone(), t.to_string());
+                }
+                if rem.archived {
+                    archived_ids.insert(rem.id);
                     continue;
                 }
                 live_ids.insert(rem.id.clone());
@@ -1614,15 +2163,41 @@ impl NativeManager {
             if let Ok(mut guard) = self.live_authoritative_ids.write() {
                 *guard = Some(live_ids.clone());
             }
+            if let Ok(mut guard) = self.archived_authoritative_ids.write() {
+                *guard = archived_ids.clone();
+            }
+            if let Ok(mut guard) = self.authoritative_titles.write() {
+                *guard = next_titles;
+            }
+            if let Ok(mut guard) = self.has_archived_snapshot.write() {
+                // Only mark the snapshot complete for `Deleted` inference when not truncated at page limit.
+                *guard = includes_archived && remote_len < 100;
+            }
             if let Ok(mut guard) = self.live_run_states.write() {
                 *guard = next_run_states;
             }
             if source_tag == "conversation_service" {
-                self.maybe_prune_stale_hints(&live_ids, boards);
+                let mut keep_hints = live_ids;
+                keep_hints.extend(archived_ids);
+                self.maybe_prune_stale_hints(&keep_hints, boards);
+            }
+            if includes_archived && remote_len < 100 {
+                let now_ms = util::now_ms();
+                let prev_gc = self.last_sidecar_gc_ms.load(Ordering::Relaxed);
+                if prev_gc == 0 || now_ms.saturating_sub(prev_gc) >= HIDDEN_DELETED_GC_INTERVAL_MS {
+                    self.last_sidecar_gc_ms.store(now_ms, Ordering::Relaxed);
+                    let _ = self.gc_hidden_deleted_sidecars_at(now_ms, boards);
+                }
             }
         } else {
             if let Ok(mut guard) = self.live_authoritative_ids.write() {
                 *guard = None;
+            }
+            if let Ok(mut guard) = self.archived_authoritative_ids.write() {
+                guard.clear();
+            }
+            if let Ok(mut guard) = self.has_archived_snapshot.write() {
+                *guard = false;
             }
             if let Ok(mut guard) = self.live_run_states.write() {
                 guard.clear();
@@ -1718,9 +2293,22 @@ impl NativeManager {
                     });
                 let bound_board_title_override = board_by_conv
                     .get(cid.as_str())
-                    .map(|b| b.title.trim())
-                    .filter(|t| !t.is_empty() && !transcript::is_low_signal_title(t))
-                    .map(ToString::to_string);
+                    .and_then(|b| {
+                        let t = b.title.trim();
+                        let ws_base = Path::new(&b.workspace_cwd)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if t.is_empty()
+                            || transcript::is_low_signal_title(t)
+                            || (!ws_base.is_empty() && t.eq_ignore_ascii_case(ws_base))
+                        {
+                            None
+                        } else {
+                            Some(t.to_string())
+                        }
+                    });
 
                 let resolved_title = if is_bound {
                     bound_board_title_override
@@ -1803,12 +2391,14 @@ impl NativeManager {
         list
     }
 
-    /// Lists all observed native subagents (live + archived) for `HistorySheet` Native tab.
+    /// Lists all observed native subagents (live + archived + cleared stubs) for `HistorySheet` Native tab.
+    /// Conversations explicitly hidden in `history_visibility.json` are skipped without reading sidecars.
     pub fn list_native_history(
         &self,
         boards: &[BoardListEntry],
         query: Option<&str>,
     ) -> Vec<HistorySessionMeta> {
+        self.ensure_authoritative_titles_seeded();
         let q_lower = query
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1825,67 +2415,118 @@ impl NativeManager {
             }
         }
 
-        // Ensure any conversation present in native/*.state.json or *.events.jsonl is loaded.
+        let (hidden_convs, hidden_nodes) = self.with_history_visibility(|vis| {
+            (vis.hidden_conversations.clone(), vis.hidden_nodes.clone())
+        });
+
+        // Ensure visible conversations present in native/*.state.json or *.events.jsonl are loaded.
+        // Hidden conversations are intentionally skipped so cleared history incurs zero disk scan cost.
         let mut candidate_cids: HashSet<String> = HashSet::new();
         if let Ok(read) = fs::read_dir(self.native_dir()) {
             for entry in read.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if let Some(cid) = name.strip_suffix(".state.json") {
-                    candidate_cids.insert(cid.to_string());
+                    if !hidden_convs.contains_key(cid) {
+                        candidate_cids.insert(cid.to_string());
+                    }
                 } else if let Some(cid) = name.strip_suffix(".events.jsonl") {
-                    candidate_cids.insert(cid.to_string());
+                    if !hidden_convs.contains_key(cid) {
+                        candidate_cids.insert(cid.to_string());
+                    }
                 }
             }
         }
         for cid in board_by_conv.keys() {
-            candidate_cids.insert(cid.clone());
+            if !hidden_convs.contains_key(cid) {
+                candidate_cids.insert(cid.clone());
+            }
         }
-        for cid in candidate_cids {
+        for cid in &candidate_cids {
             let target_bid = board_by_conv
-                .get(&cid)
+                .get(cid)
                 .map(|(bid, _, _)| bid.as_str())
                 .unwrap_or(cid.as_str());
-            let _ = self.sync_conversation(&cid, target_bid, None);
+            let _ = self.sync_conversation(cid, target_bid, None);
+        }
+
+        let mut out = Vec::new();
+
+        // Emit lightweight stubs for cleared conversation groups (no sidecar reads).
+        if q_lower.is_none() {
+            for (cid, rec) in &hidden_convs {
+                let live_cs = self.conversation_state(cid);
+                let conv_state = match live_cs {
+                    BoundConversationState::Archived | BoundConversationState::Deleted => {
+                        Some(live_cs)
+                    }
+                    BoundConversationState::Live => None,
+                    BoundConversationState::Unknown => rec.conversation_state,
+                };
+                let title = self
+                    .authoritative_titles
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(cid)
+                    .cloned()
+                    .filter(|t| !t.trim().is_empty())
+                    .map(|t| util::truncate_chars(t.trim(), 48))
+                    .unwrap_or_else(|| rec.title.clone());
+                out.push(HistorySessionMeta {
+                    session_id: cid.clone(),
+                    file_path: format!("native-group://{cid}"),
+                    title,
+                    cwd: rec.cwd.clone(),
+                    model: None,
+                    brand: ProviderBrand::Other,
+                    message_count: rec.item_count,
+                    preview: String::new(),
+                    created_at: rec.hidden_at,
+                    updated_at: rec.latest_updated_at.max(rec.hidden_at),
+                    file_size: 0,
+                    live_status: None,
+                    live_activity_kind: None,
+                    terminal_status: None,
+                    last_error: None,
+                    board_only: Some(true),
+                    board_id: None,
+                    board_title: None,
+                    node_id: None,
+                    engine: Some(NodeEngine::AgyNative),
+                    archived: Some(false),
+                    subagent_type: None,
+                    conversation_id: Some(cid.clone()),
+                    conversation_title: None,
+                    conversation_state: conv_state,
+                    history_hidden: Some(true),
+                });
+            }
         }
 
         let guard = self.convs.read().unwrap_or_else(|e| e.into_inner());
-        let mut out = Vec::new();
         for (cid, state) in guard.iter() {
+            if hidden_convs.contains_key(cid) {
+                continue;
+            }
             let (bid, btitle, bound_title) = match board_by_conv.get(cid) {
                 Some((id, t, bt)) => (Some(id.clone()), Some(t.clone()), bt.clone()),
                 None => (None, None, None),
             };
-            let hint_title = btitle
-                .as_deref()
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .map(ToString::to_string)
-                .or_else(|| {
-                    bound_title
-                        .filter(|t| !t.trim().is_empty() && !transcript::is_low_signal_title(t))
-                })
-                .or_else(|| {
-                    self.read_hint(cid).and_then(|h| {
-                        h.title
-                            .filter(|s| !s.trim().is_empty() && !transcript::is_low_signal_title(s))
-                            .or_else(|| {
-                                h.fallback_title.filter(|s| {
-                                    !s.trim().is_empty() && !transcript::is_low_signal_title(s)
-                                })
-                            })
-                    })
-                })
-                .or_else(|| {
-                    (!state.workspace_cwd.is_empty()).then(|| {
-                        Path::new(&state.workspace_cwd)
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .map(ToString::to_string)
-                    }).flatten()
-                })
-                .map(|t| util::truncate_chars(t.trim(), 48));
+            let hint_title = self.resolve_conv_title(
+                cid,
+                btitle.as_deref(),
+                bound_title.as_deref(),
+                &state.workspace_cwd,
+            );
+            let conv_hidden_nodes = hidden_nodes.get(cid);
             let handles = state.ensure_unique_handles();
             for entry in &state.entries {
+                let is_history_hidden = conv_hidden_nodes.is_some_and(|set| {
+                    set.contains(&entry.node_id)
+                        || entry
+                            .child_conv_id
+                            .as_deref()
+                            .is_some_and(|child| set.contains(child))
+                });
                 let archived = entry.is_dismissed(&state.dismissed_keys);
                 let handle = handles
                     .get(&entry.node_id)
@@ -1899,6 +2540,9 @@ impl NativeManager {
                     .unwrap_or_else(|| summary.task_brief.clone());
 
                 if let Some(ref q) = q_lower {
+                    if is_history_hidden {
+                        continue;
+                    }
                     let hit = summary.title.to_ascii_lowercase().contains(q)
                         || preview.to_ascii_lowercase().contains(q)
                         || entry.subagent_type.to_ascii_lowercase().contains(q)
@@ -1948,6 +2592,15 @@ impl NativeManager {
                     subagent_type: Some(entry.subagent_type.clone()),
                     conversation_id: Some(cid.clone()),
                     conversation_title: hint_title.clone(),
+                    conversation_state: {
+                        let cs = self.conversation_state(cid);
+                        matches!(
+                            cs,
+                            BoundConversationState::Archived | BoundConversationState::Deleted
+                        )
+                        .then_some(cs)
+                    },
+                    history_hidden: is_history_hidden.then_some(true),
                 });
             }
         }
@@ -1971,7 +2624,7 @@ impl NativeManager {
             let mut last_live_cache_mtime: u128 = 0;
             let mut last_conv_refresh: Option<Instant> = None;
             let mut last_emitted_convs: Vec<AgyConversationSummary> = Vec::new();
-            let mut last_emitted_stale: Vec<(String, bool)> = Vec::new();
+            let mut last_emitted_states: Vec<(String, BoundConversationState, bool)> = Vec::new();
             let mut fast_until: Option<Instant> = None;
             loop {
                 let is_fast = fast_until.is_some_and(|t| Instant::now() < t);
@@ -2068,9 +2721,15 @@ impl NativeManager {
                             if let Some(ref cid) = entry.bound_conversation_id {
                                 let (native_nodes, _) =
                                     n_mgr.visible_nodes_for_conversation(cid, &entry.board_id);
-                                entry.bound_conversation_stale = n_mgr.is_conversation_stale(cid);
+                                let conv_state = n_mgr.conversation_state(cid);
+                                entry.bound_conversation_state = conv_state;
+                                entry.bound_conversation_stale = matches!(
+                                    conv_state,
+                                    BoundConversationState::Archived | BoundConversationState::Deleted
+                                ) || n_mgr.is_conversation_stale(cid);
                                 merge_native_into_board_entry(entry, &native_nodes);
                             } else {
+                                entry.bound_conversation_state = BoundConversationState::Unknown;
                                 entry.bound_conversation_stale = false;
                             }
                         }
@@ -2086,23 +2745,26 @@ impl NativeManager {
                     let conversations = this.discover_agy_conversations(&boards).await;
                     let mut titles_updated = false;
                     for conv in &conversations {
+                        if conv.source == "hint" {
+                            continue;
+                        }
                         if let Some(ref bid) = conv.bound_board_id {
                             if board.update_bound_conversation_title(bid, &conv.title) {
                                 titles_updated = true;
                             }
                         }
                     }
+                    let lifecycle_changed = reconcile_board_lifecycles(&board, &this);
 
                     let refreshed = build_boards(&board, &this);
-                    let cur_stale: Vec<(String, bool)> = refreshed
+                    let cur_states: Vec<(String, BoundConversationState, bool)> = refreshed
                         .iter()
-                        .filter(|b| b.bound_conversation_id.is_some())
-                        .map(|b| (b.board_id.clone(), b.bound_conversation_stale))
+                        .map(|b| (b.board_id.clone(), b.bound_conversation_state, b.archived))
                         .collect();
-                    let stale_changed = cur_stale != last_emitted_stale;
+                    let state_changed = cur_states != last_emitted_states;
 
-                    if any_board_changed || titles_updated || stale_changed {
-                        last_emitted_stale = cur_stale;
+                    if any_board_changed || titles_updated || lifecycle_changed || state_changed {
+                        last_emitted_states = cur_states;
                         event_hub.publish(BoardEvent::BoardsUpdated {
                             boards: refreshed,
                             active_board_id: None,
@@ -2118,6 +2780,99 @@ impl NativeManager {
             }
         })
     }
+}
+
+const DELETED_BOARD_GRACE_MS: i64 = 30_000;
+
+/// Synchronizes board archive/delete lifecycle states against the authoritative
+/// AGY conversation snapshot (strict fail-open when unavailable):
+/// - `AgyArchived` + `Live` => auto-restore board
+/// - `AgyArchived` + `Deleted` => upgrade reason to `AgyDeleted` (or delete if empty & past grace)
+/// - unarchived + `Archived` => soft-archive if no active Pi nodes remain
+/// - unarchived + `Deleted` => delete if no Pi nodes exist & past grace; else soft-archive if no active Pi nodes remain
+/// Never interrupts active Pi subagents, never deletes freshly-bound boards, and never touches `Manual` archived boards.
+pub fn reconcile_board_lifecycles(board: &BoardManager, native: &NativeManager) -> bool {
+    reconcile_board_lifecycles_at(board, native, util::now_ms())
+}
+
+fn reconcile_board_lifecycles_at(board: &BoardManager, native: &NativeManager, now_ms: i64) -> bool {
+    if !native.has_authoritative_snapshot() {
+        return false;
+    }
+    let boards = board.list_boards();
+    let mut changed = false;
+    for entry in boards {
+        if entry.pending {
+            continue;
+        }
+        let Some(ref conv_id) = entry.bound_conversation_id else {
+            continue;
+        };
+        let state = native.conversation_state(conv_id);
+        let has_pi_nodes = entry.node_count > 0;
+        let has_active_pi = entry
+            .nodes
+            .iter()
+            .any(|n| n.engine == NodeEngine::Pi && n.status.is_active());
+        let past_delete_grace = now_ms.saturating_sub(entry.updated_at) >= DELETED_BOARD_GRACE_MS;
+
+        if entry.archived {
+            if entry.archive_reason == Some(BoardArchiveReason::AgyArchived) {
+                match state {
+                    BoundConversationState::Live => {
+                        if board.restore_board(&entry.board_id, false).is_ok() {
+                            changed = true;
+                        }
+                    }
+                    BoundConversationState::Deleted => {
+                        if !has_pi_nodes && past_delete_grace {
+                            native.clear_board_summary_cache(conv_id);
+                            if board.delete_board(&entry.board_id).is_ok() {
+                                changed = true;
+                            }
+                        } else if board
+                            .update_archive_reason(&entry.board_id, BoardArchiveReason::AgyDeleted)
+                        {
+                            changed = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+
+        match state {
+            BoundConversationState::Archived => {
+                if !has_active_pi
+                    && board
+                        .archive_board(&entry.board_id, BoardArchiveReason::AgyArchived)
+                        .is_ok()
+                {
+                    changed = true;
+                }
+            }
+            BoundConversationState::Deleted => {
+                if !has_pi_nodes && !has_active_pi {
+                    if past_delete_grace {
+                        native.clear_board_summary_cache(conv_id);
+                        if board.delete_board(&entry.board_id).is_ok() {
+                            changed = true;
+                        }
+                    }
+                } else if !has_active_pi
+                    && past_delete_grace
+                    && board
+                        .archive_board(&entry.board_id, BoardArchiveReason::AgyDeleted)
+                        .is_ok()
+                {
+                    changed = true;
+                }
+            }
+            BoundConversationState::Live | BoundConversationState::Unknown => {}
+        }
+    }
+    changed
 }
 
 /// Canonical cross-view ordering: Pi nodes always come first, Native AGY nodes always below.
@@ -2980,6 +3735,10 @@ mod tests {
             bound_conversation_id: None,
             bound_conversation_title: None,
             bound_conversation_stale: false,
+            bound_conversation_state: BoundConversationState::Unknown,
+            archived: false,
+            archived_at: None,
+            archive_reason: None,
         };
         let native_only = vec![make_node("agy-native:1", "cold-joke-teller", NodeEngine::AgyNative, NodeStatus::Running, 900)];
         merge_native_into_board_entry(&mut entry, &native_only);
@@ -3008,22 +3767,187 @@ mod tests {
         fs::write(native_dir.join("live-conv.hint.json"), live_hint.to_string()).unwrap();
 
         let mgr = NativeManager::open(dir.clone());
-        let remote = vec![conversation_service::RemoteConversationMeta {
-            id: "live-conv".to_string(),
-            title: Some("Authoritative Title".to_string()),
-            parent_conversation_id: None,
-            run_state: Some("RUN_STATE_RUNNING".to_string()),
-            updated_at: util::now_ms(),
-            pinned: true,
-        }];
-        let list = mgr.merge_discovered_conversations(Some(remote), "conversation_service", &[]);
+        let remote = vec![
+            conversation_service::RemoteConversationMeta {
+                id: "live-conv".to_string(),
+                title: Some("Authoritative Title".to_string()),
+                parent_conversation_id: None,
+                run_state: Some("RUN_STATE_RUNNING".to_string()),
+                updated_at: util::now_ms(),
+                pinned: true,
+                archived: false,
+            },
+            conversation_service::RemoteConversationMeta {
+                id: "archived-conv".to_string(),
+                title: Some("Old Archived".to_string()),
+                parent_conversation_id: None,
+                run_state: Some("RUN_STATE_IDLE".to_string()),
+                updated_at: util::now_ms(),
+                pinned: false,
+                archived: true,
+            },
+        ];
+        let list = mgr.merge_discovered_conversations(Some(remote), "conversation_service", true, &[]);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].conversation_id, "live-conv");
         assert_eq!(list[0].title, "Authoritative Title");
         assert_eq!(list[0].workspace_cwd, "/repo/live");
         assert!(list[0].pinned);
+        assert_eq!(mgr.conversation_state("live-conv"), BoundConversationState::Live);
+        assert_eq!(mgr.conversation_state("archived-conv"), BoundConversationState::Archived);
+        assert_eq!(mgr.conversation_state("deleted-conv"), BoundConversationState::Deleted);
         assert!(!mgr.is_conversation_stale("live-conv"));
         assert!(mgr.is_conversation_stale("archived-conv"));
+        assert!(mgr.is_conversation_stale("deleted-conv"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconcile_board_lifecycles_handles_archive_restore_delete_active_guard_and_fail_open() {
+        let dir = temp_dir("lifecycle");
+        let bm = BoardManager::open(dir.clone()).unwrap();
+        let nm = NativeManager::open(dir.clone());
+
+        let (b_arch, _) = bm.open_or_claim_board("conv-arch", "/repo").unwrap();
+        let (b_arch_busy, _) = bm.open_or_claim_board("conv-arch-busy", "/repo").unwrap();
+        let (b_del_empty, _) = bm.open_or_claim_board("conv-del-empty", "/repo").unwrap();
+        let (b_del_full, _) = bm.open_or_claim_board("conv-del-full", "/repo").unwrap();
+        let (b_manual, _) = bm.open_or_claim_board("conv-manual", "/repo").unwrap();
+
+        let make_pi_node = |bid: &str, nid: &str, status: NodeStatus| AgentNodeSummary {
+            node_id: nid.to_string(),
+            board_id: bid.to_string(),
+            handle: nid.to_string(),
+            handle_locked: false,
+            title: "Task".to_string(),
+            task_brief: "Brief".to_string(),
+            parent: ParentKind::Agy,
+            depth: 0,
+            role: Some(crate::domain::AgentRole::Reviewer),
+            mode: ExecMode::Readonly,
+            brand: ProviderBrand::Xiaomi,
+            model: Some("mimo".to_string()),
+            thinking: None,
+            cwd: "/repo".to_string(),
+            worktree: None,
+            session_id: nid.to_string(),
+            session_file: None,
+            status,
+            docked_to_agy: false,
+            activity: LiveActivity::settled("done", 100),
+            conclusion_preview: None,
+            touched_files: vec![],
+            diff_stat: None,
+            interventions: vec![],
+            context_from: vec![],
+            started_at: Some(100),
+            finished_at: None,
+            created_at: 100,
+            updated_at: 100,
+            token_total: 0,
+            context_pct: None,
+            decode_tps: None,
+            last_error: None,
+            engine: NodeEngine::Pi,
+            native_meta: None,
+            handoff_context: None,
+        };
+        bm.add_node(&b_arch_busy.board_id, make_pi_node(&b_arch_busy.board_id, "pi-busy", NodeStatus::Running)).unwrap();
+        bm.add_node(&b_del_full.board_id, make_pi_node(&b_del_full.board_id, "pi-done", NodeStatus::Idle)).unwrap();
+        bm.archive_board(&b_manual.board_id, BoardArchiveReason::Manual).unwrap();
+
+        // Fail-open when no authoritative snapshot is loaded.
+        assert!(!reconcile_board_lifecycles(&bm, &nm));
+        assert!(bm.get_snapshot(&b_del_empty.board_id).is_some());
+
+        // Authoritative snapshot: conv-arch & conv-arch-busy archived, conv-manual live, conv-del-* deleted.
+        let remote = vec![
+            conversation_service::RemoteConversationMeta {
+                id: "conv-arch".to_string(),
+                title: Some("A".to_string()),
+                parent_conversation_id: None,
+                run_state: None,
+                updated_at: 1,
+                pinned: false,
+                archived: true,
+            },
+            conversation_service::RemoteConversationMeta {
+                id: "conv-arch-busy".to_string(),
+                title: Some("AB".to_string()),
+                parent_conversation_id: None,
+                run_state: None,
+                updated_at: 1,
+                pinned: false,
+                archived: true,
+            },
+            conversation_service::RemoteConversationMeta {
+                id: "conv-manual".to_string(),
+                title: Some("M".to_string()),
+                parent_conversation_id: None,
+                run_state: None,
+                updated_at: 1,
+                pinned: false,
+                archived: false,
+            },
+        ];
+        let _ = nm.merge_discovered_conversations(Some(remote), "conversation_service", true, &bm.list_boards());
+        // Within 30s grace window, freshly-bound boards are NOT treated as deleted.
+        let future_now = util::now_ms() + DELETED_BOARD_GRACE_MS + 1_000;
+        assert!(reconcile_board_lifecycles(&bm, &nm));
+        assert!(bm.get_snapshot(&b_arch.board_id).unwrap().archived);
+        assert!(bm.get_snapshot(&b_del_empty.board_id).is_some());
+        assert!(!bm.get_snapshot(&b_del_full.board_id).unwrap().archived);
+
+        // Once past the 30s grace window, deleted empty board cleans up and non-empty archives as AgyDeleted.
+        assert!(reconcile_board_lifecycles_at(&bm, &nm, future_now));
+
+        // conv-arch archived automatically; conv-arch-busy stays visible while Running;
+        // conv-del-empty deleted; conv-del-full archived as AgyDeleted; conv-manual stays Manual archived.
+        let s_arch = bm.get_snapshot(&b_arch.board_id).unwrap();
+        assert!(s_arch.archived);
+        assert_eq!(s_arch.archive_reason, Some(BoardArchiveReason::AgyArchived));
+        assert!(!bm.get_snapshot(&b_arch_busy.board_id).unwrap().archived);
+        assert!(bm.get_snapshot(&b_del_empty.board_id).is_none());
+        let s_del_full = bm.get_snapshot(&b_del_full.board_id).unwrap();
+        assert!(s_del_full.archived);
+        assert_eq!(s_del_full.archive_reason, Some(BoardArchiveReason::AgyDeleted));
+        let s_manual = bm.get_snapshot(&b_manual.board_id).unwrap();
+        assert!(s_manual.archived);
+        assert_eq!(s_manual.archive_reason, Some(BoardArchiveReason::Manual));
+
+        // Once conv-arch unarchives in AGY and pi-busy settles:
+        bm.update_node(&b_arch_busy.board_id, "pi-busy", |n| { n.status = NodeStatus::Idle; }).unwrap();
+        let remote2 = vec![
+            conversation_service::RemoteConversationMeta {
+                id: "conv-arch".to_string(),
+                title: Some("A".to_string()),
+                parent_conversation_id: None,
+                run_state: None,
+                updated_at: 2,
+                pinned: false,
+                archived: false,
+            },
+            conversation_service::RemoteConversationMeta {
+                id: "conv-arch-busy".to_string(),
+                title: Some("AB".to_string()),
+                parent_conversation_id: None,
+                run_state: None,
+                updated_at: 2,
+                pinned: false,
+                archived: true,
+            },
+        ];
+        let _ = nm.merge_discovered_conversations(Some(remote2), "conversation_service", true, &bm.list_boards());
+        assert!(reconcile_board_lifecycles_at(&bm, &nm, future_now + 1_000));
+        assert!(!bm.get_snapshot(&b_arch.board_id).unwrap().archived);
+        assert!(bm.get_snapshot(&b_arch_busy.board_id).unwrap().archived);
+
+        // Unbind & restore prevents ping-ponging back into archived.
+        let restored = bm.restore_board(&b_del_full.board_id, true).unwrap();
+        assert!(!restored.archived);
+        assert!(restored.bound_conversation_id.is_none());
+        assert!(!reconcile_board_lifecycles(&bm, &nm));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3243,6 +4167,114 @@ mod tests {
         let _ = mgr3.sync_conversation(parent_id, board_id, Some("/repo"));
         let (vis3, _) = mgr3.visible_nodes_for_conversation(parent_id, board_id);
         assert_eq!(vis3[0].status, NodeStatus::Running);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_history_visibility_titles_and_gc_behave_safely() {
+        let dir = std::env::temp_dir().join(format!("pi-slice-hist-vis-{}", util::now_ms()));
+        let native_dir = dir.join("native");
+        fs::create_dir_all(&native_dir).unwrap();
+
+        // Seed authoritative live_conversations.json (schema v2, live + archived, del-conv absent).
+        let cache = json!({
+            "schemaVersion": 2,
+            "syncedAt": util::now_ms(),
+            "conversations": [
+                { "id": "live-conv", "title": "paper1 catch up", "pinned": false, "archived": false, "updatedAt": util::now_ms() },
+                { "id": "arch-conv", "title": "pi-slice v0.3.0-rc1", "pinned": false, "archived": true, "updatedAt": util::now_ms() - 10_000 }
+            ]
+        });
+        fs::write(native_dir.join("live_conversations.json"), cache.to_string()).unwrap();
+
+        // Write hints with stale fallback titles + minimal state.json files for live/arch/del.
+        for (cid, fb) in [
+            ("live-conv", "进入 Stage 4b 过期标题"),
+            ("arch-conv", ""),
+            ("del-conv", "nudge"),
+        ] {
+            let hint = json!({
+                "conversationId": cid,
+                "workspaceCwd": "/Users/hfluo/MCP",
+                "fallbackTitle": if fb.is_empty() { Value::Null } else { Value::String(fb.to_string()) },
+                "updatedAt": util::now_ms()
+            });
+            fs::write(native_dir.join(format!("{cid}.hint.json")), hint.to_string()).unwrap();
+            let ev = json!({
+                "ts": util::now_ms() - 10 * 60 * 1000,
+                "event": "pre_tool_use",
+                "convId": cid,
+                "workspace": "/Users/hfluo/MCP",
+                "toolCallId": format!("tc-{cid}"),
+                "toolName": "invoke_subagent",
+                "args": { "TypeName": "research", "Role": "Tester", "Prompt": "check" }
+            });
+            let ev_stop = json!({
+                "ts": util::now_ms() - 9 * 60 * 1000,
+                "event": "stop",
+                "convId": cid,
+                "workspace": "/Users/hfluo/MCP"
+            });
+            fs::write(
+                native_dir.join(format!("{cid}.events.jsonl")),
+                format!("{ev}\n{ev_stop}\n"),
+            )
+            .unwrap();
+        }
+
+        let mgr = NativeManager::open(dir.clone());
+        let initial = mgr.list_native_history(&[], None);
+        assert_eq!(initial.len(), 3);
+
+        // Authoritative titles beat stale fallback_title and workspace basename.
+        let live_item = initial.iter().find(|m| m.conversation_id.as_deref() == Some("live-conv")).unwrap();
+        assert_eq!(live_item.conversation_title.as_deref(), Some("paper1 catch up"));
+        assert_eq!(live_item.conversation_state, None);
+
+        let arch_item = initial.iter().find(|m| m.conversation_id.as_deref() == Some("arch-conv")).unwrap();
+        assert_eq!(arch_item.conversation_title.as_deref(), Some("pi-slice v0.3.0-rc1"));
+        assert_eq!(arch_item.conversation_state, Some(BoundConversationState::Archived));
+
+        let del_item = initial.iter().find(|m| m.conversation_id.as_deref() == Some("del-conv")).unwrap();
+        assert_eq!(del_item.conversation_title.as_deref(), Some("nudge"));
+        assert_eq!(del_item.conversation_state, Some(BoundConversationState::Deleted));
+
+        // Single-node clear hides only that subagent without deleting files.
+        let live_nid = live_item.node_id.clone().unwrap();
+        assert_eq!(mgr.clear_native_history(&[], Some("live-conv"), Some(&live_nid), &[]), 1);
+        assert!(native_dir.join("live-conv.events.jsonl").exists());
+        let after_single = mgr.list_native_history(&[], None);
+        let live_after = after_single.iter().find(|m| m.node_id.as_deref() == Some(&live_nid)).unwrap();
+        assert_eq!(live_after.history_hidden, Some(true));
+        assert_eq!(mgr.restore_native_history(&[], Some("live-conv"), Some(&live_nid)), 1);
+
+        // Group clear decouples display from storage and emits stub without reading sidecar.
+        assert_eq!(
+            mgr.clear_native_history(&["arch-conv".into(), "del-conv".into()], None, None, &[]),
+            2
+        );
+        assert!(native_dir.join("arch-conv.events.jsonl").exists());
+        assert!(native_dir.join("del-conv.events.jsonl").exists());
+        let after_group = mgr.list_native_history(&[], None);
+        let stubs: Vec<_> = after_group.iter().filter(|m| m.history_hidden == Some(true)).collect();
+        assert_eq!(stubs.len(), 2);
+        assert!(stubs.iter().any(|m| m.file_path == "native-group://del-conv" && m.title == "nudge"));
+
+        // GC must NOT remove files before 30 days, and must NOT remove archived conv even after 31 days.
+        let now = util::now_ms();
+        assert_eq!(mgr.gc_hidden_deleted_sidecars_at(now + 29 * 86_400_000, &[]), 0);
+        assert!(native_dir.join("del-conv.events.jsonl").exists());
+        assert_eq!(mgr.gc_hidden_deleted_sidecars_at(now + 31 * 86_400_000, &[]), 1);
+        assert!(!native_dir.join("del-conv.events.jsonl").exists());
+        assert!(!native_dir.join("del-conv.hint.json").exists());
+        assert!(native_dir.join("arch-conv.events.jsonl").exists());
+
+        // Restoring archived group returns it cleanly.
+        assert_eq!(mgr.restore_native_history(&["arch-conv".into()], None, None), 1);
+        let final_list = mgr.list_native_history(&[], None);
+        let arch_restored = final_list.iter().find(|m| m.conversation_id.as_deref() == Some("arch-conv")).unwrap();
+        assert_eq!(arch_restored.history_hidden, None);
 
         let _ = fs::remove_dir_all(&dir);
     }

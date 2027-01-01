@@ -374,6 +374,28 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardArchiveReason {
+    Manual,
+    AgyArchived,
+    AgyDeleted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BoundConversationState {
+    #[default]
+    Unknown,
+    Live,
+    Archived,
+    Deleted,
+}
+
+fn is_unknown_conv_state(s: &BoundConversationState) -> bool {
+    *s == BoundConversationState::Unknown
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardSnapshot {
@@ -394,6 +416,14 @@ pub struct BoardSnapshot {
     pub bound_conversation_title: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub bound_conversation_stale: bool,
+    #[serde(default, skip_serializing_if = "is_unknown_conv_state")]
+    pub bound_conversation_state: BoundConversationState,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_reason: Option<BoardArchiveReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -445,6 +475,14 @@ pub struct BoardListEntry {
     pub bound_conversation_title: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub bound_conversation_stale: bool,
+    #[serde(default, skip_serializing_if = "is_unknown_conv_state")]
+    pub bound_conversation_state: BoundConversationState,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_reason: Option<BoardArchiveReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -552,6 +590,10 @@ pub struct HistorySessionMeta {
     pub conversation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_state: Option<BoundConversationState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1165,6 +1207,14 @@ pub enum UiDispatchRequest {
     DeleteBoard {
         board_id: String,
     },
+    ArchiveBoard {
+        board_id: String,
+    },
+    RestoreBoard {
+        board_id: String,
+        #[serde(default)]
+        unbind: bool,
+    },
     CreateBoard {
         #[serde(default)]
         workspace_cwd: Option<String>,
@@ -1186,6 +1236,22 @@ pub enum UiDispatchRequest {
     },
     DeleteHistory {
         file_path: String,
+    },
+    ClearNativeHistory {
+        #[serde(default)]
+        conversation_ids: Vec<String>,
+        #[serde(default)]
+        conversation_id: Option<String>,
+        #[serde(default)]
+        node_id: Option<String>,
+    },
+    RestoreNativeHistory {
+        #[serde(default)]
+        conversation_ids: Vec<String>,
+        #[serde(default)]
+        conversation_id: Option<String>,
+        #[serde(default)]
+        node_id: Option<String>,
     },
     ForkNode {
         #[serde(default)]

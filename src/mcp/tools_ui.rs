@@ -125,12 +125,25 @@ async fn handle_ui_bootstrap(runtime: &Arc<AppRuntime>, args: Value) -> ToolResu
         .unwrap_or(board);
     let mut boards = runtime.list_ui_boards();
     let agy_conversations = runtime.native.discover_agy_conversations(&boards).await;
-    if runtime.backfill_bound_conversation_titles(&agy_conversations) {
+    let titles_changed = runtime.backfill_bound_conversation_titles(&agy_conversations);
+    let lifecycle_changed = runtime.reconcile_board_lifecycles();
+    if titles_changed || lifecycle_changed {
         boards = runtime.list_ui_boards();
     }
     let merged_board = runtime
         .get_ui_board_snapshot(&merged_board.board_id)
+        .filter(|b| !b.archived)
+        .or_else(|| {
+            boards
+                .iter()
+                .find(|b| !b.archived)
+                .and_then(|b| runtime.get_ui_board_snapshot(&b.board_id))
+        })
+        .or_else(|| runtime.get_ui_board_snapshot(&merged_board.board_id))
         .unwrap_or(merged_board);
+    if !merged_board.archived {
+        runtime.set_active_board_hint(&merged_board.board_id);
+    }
 
     let response = UiBootstrapResponse {
         board: merged_board,
@@ -936,7 +949,9 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             }
             let mut boards = runtime.list_ui_boards();
             let agy_conversations = runtime.native.discover_agy_conversations(&boards).await;
-            if runtime.backfill_bound_conversation_titles(&agy_conversations) {
+            let titles_changed = runtime.backfill_bound_conversation_titles(&agy_conversations);
+            let lifecycle_changed = runtime.reconcile_board_lifecycles();
+            if titles_changed || lifecycle_changed {
                 boards = runtime.list_ui_boards();
             }
             let active_board = runtime
@@ -1401,6 +1416,8 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                             subagent_type: None,
                             conversation_id: Some(cid),
                             conversation_title: None,
+                            conversation_state: None,
+                            history_hidden: None,
                         });
                         UiDispatchResponse {
                             ok: true,
@@ -1678,6 +1695,97 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             }
         }
 
+        UiDispatchRequest::ArchiveBoard { board_id } => {
+            let target_id = board_id.trim().to_string();
+            let archived = match runtime
+                .board
+                .archive_board(&target_id, crate::domain::BoardArchiveReason::Manual)
+            {
+                Ok(b) => b,
+                Err(e) => return UiDispatchResponse::err(e),
+            };
+            let was_active =
+                runtime.get_active_board_hint().as_deref() == Some(target_id.as_str());
+            runtime.publish_boards_updated(None, None);
+            let remaining = runtime.list_ui_boards();
+            let next_board = if was_active {
+                let first_active = remaining
+                    .iter()
+                    .find(|b| !b.archived)
+                    .and_then(|b| runtime.get_ui_board_snapshot(&b.board_id));
+                if let Some(ref nb) = first_active {
+                    runtime.set_active_board_hint(&nb.board_id);
+                } else {
+                    runtime.clear_active_board_hint();
+                }
+                first_active
+            } else {
+                runtime
+                    .get_active_board_hint()
+                    .and_then(|id| runtime.get_ui_board_snapshot(&id))
+            };
+            UiDispatchResponse {
+                ok: true,
+                message: Some(format!("Archived board \"{}\"", archived.title)),
+                board: next_board,
+                boards: Some(remaining),
+                event_cursor: Some(runtime.event_hub.current_cursor()),
+                ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::RestoreBoard { board_id, unbind } => {
+            let target_id = board_id.trim().to_string();
+            let Some(existing) = runtime.board.get_snapshot(&target_id) else {
+                return UiDispatchResponse::err(format!("Board `{target_id}` not found"));
+            };
+            let old_conv = existing.bound_conversation_id.clone();
+            let auto_unbind = unbind
+                || (existing.archive_reason
+                    != Some(crate::domain::BoardArchiveReason::Manual)
+                    && old_conv
+                        .as_deref()
+                        .is_some_and(|cid| {
+                            matches!(
+                                runtime.native.conversation_state(cid),
+                                crate::domain::BoundConversationState::Archived
+                                    | crate::domain::BoundConversationState::Deleted
+                            )
+                        }));
+            let restored = match runtime.board.restore_board(&target_id, auto_unbind) {
+                Ok(b) => b,
+                Err(e) => return UiDispatchResponse::err(e),
+            };
+            if auto_unbind {
+                if let Some(ref cid) = old_conv {
+                    runtime.native.clear_board_summary_cache(cid);
+                }
+            }
+            let merged = runtime
+                .get_ui_board_snapshot(&restored.board_id)
+                .unwrap_or(restored);
+            runtime.set_active_board_hint(&merged.board_id);
+            runtime.event_hub.publish(BoardEvent::BoardSnapshot {
+                snapshot: merged.clone(),
+            });
+            runtime.publish_boards_updated(None, None);
+            let agy_conversations = runtime.publish_agy_conversations_updated().await;
+            let msg = if auto_unbind {
+                format!("Restored \"{}\" as standalone board", merged.title)
+            } else {
+                format!("Restored board \"{}\"", merged.title)
+            };
+            UiDispatchResponse {
+                ok: true,
+                message: Some(msg),
+                board: Some(merged),
+                boards: Some(runtime.list_ui_boards()),
+                event_cursor: Some(runtime.event_hub.current_cursor()),
+                agy_conversations: Some(agy_conversations),
+                ..Default::default()
+            }
+        }
+
         UiDispatchRequest::DeleteBoard { board_id } => {
             let target_id = board_id.trim().to_string();
             let Some(existing) = runtime.board.get_snapshot(&target_id) else {
@@ -1706,7 +1814,11 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
             };
             let next_board = if let Some(active) = current_active {
                 Some(active)
-            } else if let Some(first) = remaining.first() {
+            } else if let Some(first) = remaining
+                .iter()
+                .find(|b| !b.archived)
+                .or_else(|| remaining.first())
+            {
                 let snap = runtime.get_ui_board_snapshot(&first.board_id);
                 if let Some(ref nb) = snap {
                     runtime.set_active_board_hint(&nb.board_id);
@@ -1850,6 +1962,62 @@ async fn execute_dispatch(runtime: &Arc<AppRuntime>, req: UiDispatchRequest) -> 
                 }
                 Ok(Err(e)) => UiDispatchResponse::err(e),
                 Err(e) => UiDispatchResponse::err(format!("Delete history task failed: {e}")),
+            }
+        }
+
+        UiDispatchRequest::ClearNativeHistory {
+            conversation_ids,
+            conversation_id,
+            node_id,
+        } => {
+            let ui_boards = runtime.list_ui_boards();
+            let count = runtime.native.clear_native_history(
+                &conversation_ids,
+                conversation_id.as_deref(),
+                node_id.as_deref(),
+                &ui_boards,
+            );
+            let history = build_merged_history(runtime, None, None, 50).await.ok();
+            let message = if count == 0 {
+                "Nothing to clear".to_string()
+            } else if node_id.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                "Removed subagent from history".to_string()
+            } else if count == 1 {
+                "Cleared 1 group from history".to_string()
+            } else {
+                format!("Cleared {count} groups from history")
+            };
+            UiDispatchResponse {
+                ok: true,
+                message: Some(message),
+                history,
+                ..Default::default()
+            }
+        }
+
+        UiDispatchRequest::RestoreNativeHistory {
+            conversation_ids,
+            conversation_id,
+            node_id,
+        } => {
+            let count = runtime.native.restore_native_history(
+                &conversation_ids,
+                conversation_id.as_deref(),
+                node_id.as_deref(),
+            );
+            let history = build_merged_history(runtime, None, None, 50).await.ok();
+            let message = if count == 0 {
+                "Nothing to restore".to_string()
+            } else if count == 1 {
+                "Restored to history".to_string()
+            } else {
+                format!("Restored {count} groups to history")
+            };
+            UiDispatchResponse {
+                ok: true,
+                message: Some(message),
+                history,
+                ..Default::default()
             }
         }
 
@@ -2430,6 +2598,8 @@ fn synthesize_board_history_meta(
         subagent_type: None,
         conversation_id: None,
         conversation_title: None,
+        conversation_state: None,
+        history_hidden: None,
     }
 }
 

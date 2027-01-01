@@ -363,6 +363,8 @@ fn scan_session_meta(path: &Path) -> Option<HistorySessionMeta> {
         subagent_type: None,
         conversation_id: None,
         conversation_title: None,
+        conversation_state: None,
+        history_hidden: None,
     })
 }
 
@@ -742,6 +744,8 @@ pub fn load_session_timeline(file_path: &Path, max_items: usize) -> Result<Histo
         subagent_type: None,
         conversation_id: None,
         conversation_title: None,
+        conversation_state: None,
+        history_hidden: None,
     };
 
     Ok(HistoryPreview {

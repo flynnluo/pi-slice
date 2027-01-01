@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use crate::domain::{
-    AgentNodeSummary, BoardEvent, BoardListEntry, BoardNodePreview, BoardSnapshot, LiveActivity,
-    NodeStatus, ParentKind, PeerEdge, WorktreeInfo,
+    AgentNodeSummary, BoardArchiveReason, BoardEvent, BoardListEntry, BoardNodePreview,
+    BoardSnapshot, BoundConversationState, LiveActivity, NodeStatus, ParentKind, PeerEdge,
+    WorktreeInfo,
 };
 use crate::util;
 
@@ -267,6 +268,10 @@ impl BoardManager {
                     bound_conversation_id: b.bound_conversation_id.clone(),
                     bound_conversation_title: b.bound_conversation_title.clone(),
                     bound_conversation_stale: false,
+                    bound_conversation_state: BoundConversationState::Unknown,
+                    archived: b.archived,
+                    archived_at: b.archived_at,
+                    archive_reason: b.archive_reason,
                 }
             })
             .collect();
@@ -361,6 +366,16 @@ impl BoardManager {
         }
         target.bound_conversation_title = cleaned_title;
         target.pending = false;
+        if target.archived
+            && matches!(
+                target.archive_reason,
+                Some(BoardArchiveReason::AgyArchived | BoardArchiveReason::AgyDeleted)
+            )
+        {
+            target.archived = false;
+            target.archived_at = None;
+            target.archive_reason = None;
+        }
         if let Some(ws) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) {
             target.workspace_cwd = normalize_workspace_cwd(ws);
         }
@@ -423,6 +438,80 @@ impl BoardManager {
         true
     }
 
+    /// Marks a board as softly archived (preserving all Pi nodes, edges, and `.jsonl` files).
+    pub fn archive_board(
+        &self,
+        board_id: &str,
+        reason: BoardArchiveReason,
+    ) -> Result<BoardSnapshot, String> {
+        let bid = board_id.trim();
+        let now = util::now_ms();
+        let mut guard = self.boards.write().unwrap_or_else(|e| e.into_inner());
+        let board = guard
+            .get_mut(bid)
+            .ok_or_else(|| format!("board not found: {bid}"))?;
+        if !board.archived || board.archive_reason != Some(reason) {
+            board.archived = true;
+            board.archived_at.get_or_insert(now);
+            board.archive_reason = Some(reason);
+            board.revision = board.revision.saturating_add(1);
+            board.updated_at = now;
+            storage::save_board(&self.data_dir, board)?;
+        }
+        Ok(board.clone())
+    }
+
+    /// Restores an archived board back to the default Global/Switcher lists.
+    /// When `unbind` is `true`, also removes its AGY conversation binding (turning it into a
+    /// standalone board so it won't be re-archived by a deleted/archived AGY parent).
+    pub fn restore_board(
+        &self,
+        board_id: &str,
+        unbind: bool,
+    ) -> Result<BoardSnapshot, String> {
+        let bid = board_id.trim();
+        let now = util::now_ms();
+        let mut guard = self.boards.write().unwrap_or_else(|e| e.into_inner());
+        let board = guard
+            .get_mut(bid)
+            .ok_or_else(|| format!("board not found: {bid}"))?;
+        let mut changed = false;
+        if board.archived || board.archived_at.is_some() || board.archive_reason.is_some() {
+            board.archived = false;
+            board.archived_at = None;
+            board.archive_reason = None;
+            changed = true;
+        }
+        if unbind && (board.bound_conversation_id.is_some() || board.bound_conversation_title.is_some())
+        {
+            board.bound_conversation_id = None;
+            board.bound_conversation_title = None;
+            changed = true;
+        }
+        if changed {
+            board.revision = board.revision.saturating_add(1);
+            board.updated_at = now;
+            storage::save_board(&self.data_dir, board)?;
+        }
+        Ok(board.clone())
+    }
+
+    /// Updates only the `archive_reason` on an already-archived board (e.g. `AgyArchived` -> `AgyDeleted`).
+    pub fn update_archive_reason(&self, board_id: &str, reason: BoardArchiveReason) -> bool {
+        let bid = board_id.trim();
+        let mut guard = self.boards.write().unwrap_or_else(|e| e.into_inner());
+        let Some(board) = guard.get_mut(bid) else {
+            return false;
+        };
+        if !board.archived || board.archive_reason == Some(reason) {
+            return false;
+        }
+        board.archive_reason = Some(reason);
+        board.revision = board.revision.saturating_add(1);
+        let _ = storage::save_board(&self.data_dir, board);
+        true
+    }
+
     /// Opens or creates a `pending: true` board keyed by the workspace hash when `AuxPane`
     /// launches before AGY binds a `conversation_id`.
     pub fn open_or_create_pending(&self, workspace_cwd: &str) -> Result<BoardSnapshot, String> {
@@ -450,6 +539,10 @@ impl BoardManager {
             bound_conversation_id: None,
             bound_conversation_title: None,
             bound_conversation_stale: false,
+            bound_conversation_state: BoundConversationState::Unknown,
+            archived: false,
+            archived_at: None,
+            archive_reason: None,
         };
         storage::save_board(&self.data_dir, &board)?;
         guard.insert(board_id, board.clone());
@@ -585,6 +678,10 @@ impl BoardManager {
             bound_conversation_id: Some(conv_id.to_string()),
             bound_conversation_title: None,
             bound_conversation_stale: false,
+            bound_conversation_state: BoundConversationState::Unknown,
+            archived: false,
+            archived_at: None,
+            archive_reason: None,
         };
         storage::save_board(&self.data_dir, &board)?;
         guard.insert(conv_id.to_string(), board.clone());
@@ -634,6 +731,10 @@ impl BoardManager {
             bound_conversation_id: bound_conv,
             bound_conversation_title: None,
             bound_conversation_stale: false,
+            bound_conversation_state: BoundConversationState::Unknown,
+            archived: false,
+            archived_at: None,
+            archive_reason: None,
         };
         storage::save_board(&self.data_dir, &board)?;
         guard.insert(trimmed.to_string(), board.clone());
@@ -992,6 +1093,10 @@ impl BoardManager {
             bound_conversation_id: None,
             bound_conversation_title: None,
             bound_conversation_stale: false,
+            bound_conversation_state: BoundConversationState::Unknown,
+            archived: false,
+            archived_at: None,
+            archive_reason: None,
         };
         storage::save_board(&self.data_dir, &board)?;
         guard.insert(board_id, board.clone());
@@ -1046,6 +1151,7 @@ impl BoardManager {
             .values()
             .filter(|b| {
                 b.nodes.is_empty()
+                    && !b.archived
                     && keep_board_id != Some(b.board_id.as_str())
                     && !protected_ids.contains(&b.board_id)
             })

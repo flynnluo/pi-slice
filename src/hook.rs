@@ -267,9 +267,15 @@ fn write_hint_if_absent(val: &Value, data_dir: &Path) {
 
 const LIVE_CACHE_THROTTLE_MS: i64 = 2_000;
 
-/// Atomically caches the authoritative live non-archived top-level AGY conversation list
-/// to `${PLUGIN_DATA}/native/live_conversations.json` (never persists CSRF tokens or secrets).
-fn sync_live_conversations_cache(data_dir: &Path, force: bool) {
+/// Immediately refreshes `${PLUGIN_DATA}/native/live_conversations.json` (schema v2, with
+/// `archived` flags; never persists CSRF tokens or secrets). Returns `true` when written.
+pub fn sync_live_conversations_cache_now(data_dir: &Path) -> bool {
+    sync_live_conversations_cache(data_dir, true)
+}
+
+/// Atomically caches the authoritative top-level AGY conversation list (including `archived`
+/// flags so live/archived/deleted states stay distinct) to `${PLUGIN_DATA}/native/live_conversations.json`.
+fn sync_live_conversations_cache(data_dir: &Path, force: bool) -> bool {
     let dir = native_dir(data_dir);
     let cache_path = dir.join("live_conversations.json");
     let now = util::now_ms();
@@ -278,17 +284,17 @@ fn sync_live_conversations_cache(data_dir: &Path, force: bool) {
             if let Ok(v) = serde_json::from_str::<Value>(&raw) {
                 let synced_at = v.get("syncedAt").and_then(Value::as_i64).unwrap_or(0);
                 if synced_at > 0 && now.saturating_sub(synced_at) < LIVE_CACHE_THROTTLE_MS {
-                    return;
+                    return false;
                 }
             }
         }
     }
     let Some(list) = crate::native::conversation_service::list_top_level_conversations_sync(100)
     else {
-        return;
+        return false;
     };
     if util::ensure_private_dir(&dir).is_err() {
-        return;
+        return false;
     }
     let items: Vec<Value> = list
         .into_iter()
@@ -297,18 +303,21 @@ fn sync_live_conversations_cache(data_dir: &Path, force: bool) {
                 "id": c.id,
                 "title": c.title,
                 "pinned": c.pinned,
+                "archived": c.archived,
                 "runState": c.run_state,
                 "updatedAt": c.updated_at,
             })
         })
         .collect();
     let payload = json!({
+        "schemaVersion": 2,
         "syncedAt": now,
         "conversations": items,
     });
     if let Ok(bytes) = serde_json::to_vec(&payload) {
-        let _ = util::atomic_write_file(&cache_path, &bytes);
+        return util::atomic_write_file(&cache_path, &bytes).is_ok();
     }
+    false
 }
 
 fn record_session_hint_event(val: &Value, data_dir: &Path) {

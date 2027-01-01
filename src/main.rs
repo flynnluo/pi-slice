@@ -77,6 +77,25 @@ fn main() {
         Some("hook") => {
             std::process::exit(hook::run_hook_stdio());
         }
+        Some("sync-conversations") => {
+            let flags = match parse_mcp_flags(&args[1..]) {
+                Ok(f) => f,
+                Err(err) => {
+                    eprintln!("{err}");
+                    std::process::exit(2);
+                }
+            };
+            if let Some(dir) = flags.data_dir {
+                util::set_override_data_dir(dir);
+            }
+            let data_dir = util::resolve_plugin_data_dir();
+            if hook::sync_live_conversations_cache_now(&data_dir) {
+                println!("Synced live_conversations.json to {}", data_dir.display());
+            } else {
+                eprintln!("ConversationService unreachable or env missing (no changes written)");
+                std::process::exit(1);
+            }
+        }
         Some("--version") | Some("-V") | Some("version") => {
             println!("pi-slice {}", env!("CARGO_PKG_VERSION"));
         }
@@ -84,9 +103,10 @@ fn main() {
             println!(
                 "pi-slice {} — Multi-provider pi subagent orchestrator for Antigravity\n\n\
                  Usage:\n  \
-                   pi-slice [mcp] [--data-dir=<path>]  Run the async MCP stdio server (default)\n  \
-                   pi-slice hook                       Run the stateless lifecycle micro-hook\n  \
-                   pi-slice --version                  Print version",
+                   pi-slice [mcp] [--data-dir=<path>]              Run the async MCP stdio server (default)\n  \
+                   pi-slice hook                                   Run the stateless lifecycle micro-hook\n  \
+                   pi-slice sync-conversations [--data-dir=<path>] Refresh AGY conversation cache\n  \
+                   pi-slice --version                              Print version",
                 env!("CARGO_PKG_VERSION")
             );
         }

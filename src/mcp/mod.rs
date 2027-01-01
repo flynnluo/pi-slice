@@ -328,12 +328,19 @@ impl AppRuntime {
             let (native_nodes, hidden_count) =
                 self.native.visible_nodes_for_conversation(conv_id, &snap.board_id);
             snap.hidden_native_count = hidden_count;
-            snap.bound_conversation_stale = self.native.is_conversation_stale(conv_id);
+            let state = self.native.conversation_state(conv_id);
+            snap.bound_conversation_state = state;
+            snap.bound_conversation_stale = matches!(
+                state,
+                crate::domain::BoundConversationState::Archived
+                    | crate::domain::BoundConversationState::Deleted
+            ) || self.native.is_conversation_stale(conv_id);
             if !native_nodes.is_empty() {
                 snap.nodes.extend(native_nodes);
             }
         } else {
             snap.hidden_native_count = 0;
+            snap.bound_conversation_state = crate::domain::BoundConversationState::Unknown;
             snap.bound_conversation_stale = false;
         }
         native::sort_summaries_pi_first(&mut snap.nodes);
@@ -348,9 +355,16 @@ impl AppRuntime {
             if let Some(ref conv_id) = entry.bound_conversation_id {
                 let (native_nodes, _) =
                     self.native.visible_nodes_for_conversation(conv_id, &entry.board_id);
-                entry.bound_conversation_stale = self.native.is_conversation_stale(conv_id);
+                let state = self.native.conversation_state(conv_id);
+                entry.bound_conversation_state = state;
+                entry.bound_conversation_stale = matches!(
+                    state,
+                    crate::domain::BoundConversationState::Archived
+                        | crate::domain::BoundConversationState::Deleted
+                ) || self.native.is_conversation_stale(conv_id);
                 native::merge_native_into_board_entry(entry, &native_nodes);
             } else {
+                entry.bound_conversation_state = crate::domain::BoundConversationState::Unknown;
                 entry.bound_conversation_stale = false;
             }
         }
@@ -419,13 +433,17 @@ impl AppRuntime {
             .prune_empty_boards_except(keep_board_id, &protected)
     }
 
-    /// Backfills `bound_conversation_title` on any bound board whose title is missing or stale.
+    /// Backfills `bound_conversation_title` on any bound board from authoritative conversation
+    /// sources only (`conversation_service` / `live_cache`), avoiding workspace-basename pollution.
     pub fn backfill_bound_conversation_titles(
         &self,
         convs: &[crate::domain::AgyConversationSummary],
     ) -> bool {
         let mut changed = false;
         for conv in convs {
+            if conv.source == "hint" {
+                continue;
+            }
             if let Some(ref bid) = conv.bound_board_id {
                 if self.board.update_bound_conversation_title(bid, &conv.title) {
                     changed = true;
@@ -435,11 +453,18 @@ impl AppRuntime {
         changed
     }
 
+    /// Reconciles persisted board archive/delete lifecycle states against the latest AGY snapshot.
+    pub fn reconcile_board_lifecycles(&self) -> bool {
+        native::reconcile_board_lifecycles(&self.board, &self.native)
+    }
+
     /// Broadcasts the latest AGY conversation discovery list to connected panel pollers.
     pub async fn publish_agy_conversations_updated(&self) -> Vec<crate::domain::AgyConversationSummary> {
         let boards = self.list_ui_boards();
         let conversations = self.native.discover_agy_conversations(&boards).await;
-        if self.backfill_bound_conversation_titles(&conversations) {
+        let titles_changed = self.backfill_bound_conversation_titles(&conversations);
+        let lifecycle_changed = self.reconcile_board_lifecycles();
+        if titles_changed || lifecycle_changed {
             self.publish_boards_updated(None, None);
         }
         self.event_hub.publish(BoardEvent::AgyConversationsUpdated {

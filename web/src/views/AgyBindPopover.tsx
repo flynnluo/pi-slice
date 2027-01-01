@@ -8,12 +8,13 @@ import {
   RefreshIcon,
   SearchIcon,
 } from "../icons";
-import type { AgyConversationSummary } from "../types";
+import type { AgyConversationSummary, BoundConversationState } from "../types";
 
 export interface AgyBindPopoverProps {
   conversations: AgyConversationSummary[];
   currentBoundConversationId?: string | null;
   currentBoundStale?: boolean;
+  currentBoundState?: BoundConversationState;
   currentBoardId: string;
   title?: string;
   dropMode?: boolean;
@@ -47,6 +48,7 @@ export function AgyBindPopover({
   conversations,
   currentBoundConversationId,
   currentBoundStale = false,
+  currentBoundState = "unknown",
   currentBoardId,
   title = "Bind to AGY Conversation",
   dropMode = false,
@@ -244,9 +246,14 @@ export function AgyBindPopover({
       </div>
 
       {currentBoundConversationId && currentBoundStale ? (
-        <div class="agy-bind-stale-banner" role="status">
+        <div
+          class={`agy-bind-stale-banner${currentBoundState === "deleted" ? " is-deleted" : ""}`}
+          role="status"
+        >
           <span class="agy-bind-stale-text">
-            Bound conversation was archived or deleted in AGY. Board nodes are preserved.
+            {currentBoundState === "deleted"
+              ? "Bound conversation was deleted in AGY. Board nodes are preserved."
+              : "Bound conversation is archived in AGY. Board nodes are preserved."}
           </span>
           {onUnbind ? (
             <button

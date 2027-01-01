@@ -3316,6 +3316,26 @@
   flex-shrink: 0;
 }
 
+.hs-parent-state-tag {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-secondary);
+  flex-shrink: 0;
+}
+
+.hs-parent-state-tag.is-archived {
+  color: var(--led-orange);
+  border-color: color-mix(in srgb, var(--led-orange) 32%, transparent);
+  background: color-mix(in srgb, var(--led-orange) 9%, transparent);
+}
+
+.hs-parent-state-tag.is-deleted {
+  color: var(--led-red);
+  border-color: color-mix(in srgb, var(--led-red) 32%, transparent);
+  background: color-mix(in srgb, var(--led-red) 9%, transparent);
+}
+
 .hs-tab-count {
   margin-left: 4px;
   font-size: 10.5px;
@@ -3508,22 +3528,230 @@
 .hs-native-group-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   width: 100%;
-  padding: 6px 8px;
+  padding: 2px 4px 2px 2px;
   border: 1px solid var(--border-secondary);
   border-radius: 8px;
   background: color-mix(in srgb, var(--bg-secondary) 75%, transparent);
   color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 500;
-  text-align: left;
-  cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .hs-native-group-head:hover {
   border-color: var(--border-primary);
+  color: var(--text-primary);
+}
+
+.hs-native-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hs-native-group-clear {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.hs-native-group-head:hover .hs-native-group-clear,
+.hs-native-group-clear:focus-visible {
+  opacity: 1;
+}
+
+.hs-native-group-clear:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+
+@media (hover: none) {
+  .hs-native-group-clear {
+    opacity: 0.72;
+  }
+}
+
+.hs-past-section {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hs-past-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.hs-past-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  padding: 2px 4px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.hs-past-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+}
+
+.hs-past-clear-btn,
+.hs-text-act-btn {
+  border: 0;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.hs-past-clear-btn:hover,
+.hs-text-act-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+
+.hs-past-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hs-cleared-toggle {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-secondary);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
+.hs-cleared-toggle:hover {
+  color: var(--text-primary);
+  border-color: var(--border-primary);
+}
+
+.hs-cleared-toggle.is-active {
+  color: var(--accent-solid);
+  border-color: color-mix(in srgb, var(--accent-solid) 42%, transparent);
+  background: color-mix(in srgb, var(--accent-solid) 12%, transparent);
+}
+
+.hs-cleared-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hs-cleared-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 4px;
+}
+
+.hs-cleared-note {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.hs-cleared-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-secondary) 72%, transparent);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.hs-cleared-card.is-selected {
+  border-color: color-mix(in srgb, var(--accent-solid) 45%, var(--border-primary));
+  background: color-mix(in srgb, var(--accent-solid) 8%, var(--bg-secondary));
+}
+
+.hs-cleared-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hs-cleared-main:disabled {
+  cursor: default;
+}
+
+.hs-restore-btn {
+  flex: 0 0 auto;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.hs-restore-btn:hover {
+  border-color: color-mix(in srgb, var(--accent-solid) 48%, var(--border-primary));
+  color: var(--accent-solid);
+}
+
+.hs-row-act-btn.is-hide:hover,
+.hs-preview-act-btn.is-hide:hover {
   color: var(--text-primary);
 }
 

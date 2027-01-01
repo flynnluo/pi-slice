@@ -8,8 +8,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::native::transcript::parse_rfc3339_ms;
 use crate::util;
 
-const SYNC_TIMEOUT: Duration = Duration::from_millis(350);
-const ASYNC_TIMEOUT: Duration = Duration::from_millis(1500);
+const SYNC_TIMEOUT: Duration = Duration::from_millis(800);
+const SYNC_LIST_TIMEOUT: Duration = Duration::from_millis(2500);
+const ASYNC_TIMEOUT: Duration = Duration::from_millis(3000);
 const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 /// Non-secret metadata fetched from Antigravity's local `ConversationService`.
@@ -22,6 +23,7 @@ pub struct RemoteConversationMeta {
     pub run_state: Option<String>,
     pub updated_at: i64,
     pub pinned: bool,
+    pub archived: bool,
 }
 
 /// Resolves `host:port` and sorts IPv4 addresses ahead of IPv6 so loopback calls on macOS
@@ -201,6 +203,12 @@ fn parse_conversation_object(obj: &Value) -> Option<RemoteConversationMeta> {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    let archived = obj
+        .get("annotations")
+        .and_then(|a| a.get("archived"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
     Some(RemoteConversationMeta {
         id,
         title,
@@ -208,6 +216,7 @@ fn parse_conversation_object(obj: &Value) -> Option<RemoteConversationMeta> {
         run_state,
         updated_at,
         pinned,
+        archived,
     })
 }
 
@@ -240,17 +249,17 @@ pub fn get_conversation_sync(conv_id: &str) -> Option<RemoteConversationMeta> {
     parse_conversation_object(conv_obj)
 }
 
-/// Synchronously queries `ConversationService/ListConversations` for top-level non-archived
-/// conversations. Returns `None` when env is missing or the LS API is unreachable (distinguishing
-/// unreachable from `Some(vec![])`).
+/// Synchronously queries `ConversationService/ListConversations` for top-level conversations
+/// (including archived ones so callers can distinguish live vs archived vs deleted). Returns `None`
+/// when env is missing or the LS API is unreachable (distinguishing unreachable from `Some(vec![])`).
 pub fn list_top_level_conversations_sync(page_size: usize) -> Option<Vec<RemoteConversationMeta>> {
     let (addr, token) = read_ls_env()?;
-    let mut stream = connect_sync_ipv4_first(&addr, SYNC_TIMEOUT)?;
+    let mut stream = connect_sync_ipv4_first(&addr, SYNC_LIST_TIMEOUT)?;
     let clamped = page_size.clamp(1, 100);
     let body = json!({
         "pageSize": clamped,
         "parentConversationId": "",
-        "includeArchived": false
+        "includeArchived": true
     })
     .to_string();
     let req = build_http_request(
@@ -276,8 +285,8 @@ pub fn list_top_level_conversations_sync(page_size: usize) -> Option<Vec<RemoteC
     )
 }
 
-/// Asynchronously queries `ConversationService/ListConversations` for top-level non-archived
-/// conversations (bounded 1500ms timeout). Returns `None` when unreachable / env missing.
+/// Asynchronously queries `ConversationService/ListConversations` for top-level conversations
+/// (including archived ones; bounded 1500ms timeout). Returns `None` when unreachable / env missing.
 pub async fn list_top_level_conversations_async(
     page_size: usize,
 ) -> Option<Vec<RemoteConversationMeta>> {
@@ -286,7 +295,7 @@ pub async fn list_top_level_conversations_async(
     let body = json!({
         "pageSize": clamped,
         "parentConversationId": "",
-        "includeArchived": false
+        "includeArchived": true
     })
     .to_string();
     let req = build_http_request(
@@ -344,10 +353,11 @@ mod tests {
         assert_eq!(meta.title.as_deref(), Some("Paper 1"));
         assert_eq!(meta.run_state.as_deref(), Some("RUN_STATE_RUNNING"));
         assert!(meta.pinned);
+        assert!(!meta.archived);
         assert!(meta.parent_conversation_id.is_none());
         assert!(meta.updated_at > 0);
 
-        let body = b"{\"conversations\":[{\"id\":\"top\",\"state\":{\"summary\":\"Top summary\"}}]}";
+        let body = b"{\"conversations\":[{\"id\":\"top\",\"annotations\":{\"archived\":true},\"state\":{\"summary\":\"Top summary\"}}]}";
         let chunked = format!(
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
             body.len(),
@@ -359,6 +369,7 @@ mod tests {
         let m2 = parse_conversation_object(&list[0]).unwrap();
         assert_eq!(m2.title.as_deref(), Some("Top summary"));
         assert!(!m2.pinned);
+        assert!(m2.archived);
     }
 
     #[test]

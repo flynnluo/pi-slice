@@ -158,6 +158,9 @@ export interface BeamPulse {
   timestamp: number;
 }
 
+export type BoardArchiveReason = "manual" | "agy_archived" | "agy_deleted";
+export type BoundConversationState = "unknown" | "live" | "archived" | "deleted";
+
 export interface BoardSnapshot {
   boardId: string;
   workspaceCwd: string;
@@ -172,6 +175,10 @@ export interface BoardSnapshot {
   boundConversationId?: string | null;
   boundConversationTitle?: string | null;
   boundConversationStale?: boolean;
+  boundConversationState?: BoundConversationState;
+  archived?: boolean;
+  archivedAt?: number | null;
+  archiveReason?: BoardArchiveReason | null;
 }
 
 export interface BoardNodePreview {
@@ -207,6 +214,10 @@ export interface BoardListEntry {
   boundConversationId?: string | null;
   boundConversationTitle?: string | null;
   boundConversationStale?: boolean;
+  boundConversationState?: BoundConversationState;
+  archived?: boolean;
+  archivedAt?: number | null;
+  archiveReason?: BoardArchiveReason | null;
 }
 
 export interface AgyConversationSummary {
@@ -281,6 +292,8 @@ export interface HistorySessionMeta {
   subagentType?: string | null;
   conversationId?: string | null;
   conversationTitle?: string | null;
+  conversationState?: BoundConversationState | null;
+  historyHidden?: boolean | null;
 }
 
 export interface PiSlashCommandEntry {
@@ -778,6 +791,15 @@ export type UiDispatchRequest =
       boardId: string;
     }
   | {
+      action: "archive_board";
+      boardId: string;
+    }
+  | {
+      action: "restore_board";
+      boardId: string;
+      unbind?: boolean;
+    }
+  | {
       action: "create_board";
       workspaceCwd?: string;
       title?: string;
@@ -799,6 +821,18 @@ export type UiDispatchRequest =
   | {
       action: "delete_history";
       filePath: string;
+    }
+  | {
+      action: "clear_native_history";
+      conversationIds?: string[];
+      conversationId?: string;
+      nodeId?: string;
+    }
+  | {
+      action: "restore_native_history";
+      conversationIds?: string[];
+      conversationId?: string;
+      nodeId?: string;
     }
   | {
       action: "fork_node";

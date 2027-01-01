@@ -10,10 +10,12 @@ import type {
   AgyConversationSummary,
   AuthLoginState,
   BeamPulse,
+  BoardArchiveReason,
   BoardEvent,
   BoardListEntry,
   BoardNodePreview,
   BoardSnapshot,
+  BoundConversationState,
   ModelCatalogEntry,
   NodeStatus,
   NoticeLevel,
@@ -41,6 +43,10 @@ export interface BoardMeta {
   boundConversationId: string | null;
   boundConversationTitle: string | null;
   boundConversationStale: boolean;
+  boundConversationState: BoundConversationState;
+  archived: boolean;
+  archivedAt: number | null;
+  archiveReason: BoardArchiveReason | null;
 }
 
 export type ConnectionState =
@@ -54,6 +60,8 @@ export interface ToastMessage {
   level: NoticeLevel;
   message: string;
   exiting?: boolean;
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 export interface EventLoopOptions {
@@ -490,6 +498,7 @@ export function showToast(
   level: NoticeLevel,
   message: string,
   durationMs = 3400,
+  action?: { actionLabel: string; onAction: () => void },
 ): void {
   const trimmed = message.trim();
   if (!trimmed) return;
@@ -498,7 +507,13 @@ export function showToast(
   toastDeadlineAt = 0;
   toastRemainingMs = durationMs;
   const id = ++toastSeq;
-  toastMessage.value = { id, level, message: trimmed, exiting: false };
+  toastMessage.value = {
+    id,
+    level,
+    message: trimmed,
+    exiting: false,
+    ...(action ? { actionLabel: action.actionLabel, onAction: action.onAction } : {}),
+  };
   if (durationMs > 0) {
     scheduleToastHide(id, durationMs);
   }
@@ -840,6 +855,10 @@ export function applyBoardSnapshot(
       boundConversationId: snapshot.boundConversationId ?? null,
       boundConversationTitle: snapshot.boundConversationTitle ?? null,
       boundConversationStale: Boolean(snapshot.boundConversationStale),
+      boundConversationState: snapshot.boundConversationState ?? "unknown",
+      archived: Boolean(snapshot.archived),
+      archivedAt: snapshot.archivedAt ?? null,
+      archiveReason: snapshot.archiveReason ?? null,
     };
 
     const incomingIds = new Set<string>();
@@ -1014,6 +1033,10 @@ function applySingleBoardEvent(event: BoardEvent): void {
           boundConversationId: event.snapshot.boundConversationId ?? null,
           boundConversationTitle: event.snapshot.boundConversationTitle ?? null,
           boundConversationStale: Boolean(event.snapshot.boundConversationStale),
+          boundConversationState: event.snapshot.boundConversationState ?? "unknown",
+          archived: Boolean(event.snapshot.archived),
+          archivedAt: event.snapshot.archivedAt ?? null,
+          archiveReason: event.snapshot.archiveReason ?? null,
         };
         const filtered = list.filter(
           (b) =>
@@ -1060,17 +1083,28 @@ function applySingleBoardEvent(event: BoardEvent): void {
         const curEntry = event.boards.find((b) => b.boardId === currentBoardId);
         if (curMeta && curEntry) {
           const nextStale = Boolean(curEntry.boundConversationStale);
+          const nextState = curEntry.boundConversationState ?? "unknown";
           const nextBoundTitle = curEntry.boundConversationTitle ?? null;
+          const nextArchived = Boolean(curEntry.archived);
+          const nextArchivedAt = curEntry.archivedAt ?? null;
+          const nextArchiveReason = curEntry.archiveReason ?? null;
           if (
             curMeta.boundConversationStale !== nextStale ||
+            curMeta.boundConversationState !== nextState ||
             curMeta.boundConversationTitle !== nextBoundTitle ||
-            curMeta.title !== curEntry.title
+            curMeta.title !== curEntry.title ||
+            curMeta.archived !== nextArchived ||
+            curMeta.archiveReason !== nextArchiveReason
           ) {
             boardMeta.value = {
               ...curMeta,
               title: curEntry.title,
               boundConversationTitle: nextBoundTitle,
               boundConversationStale: nextStale,
+              boundConversationState: nextState,
+              archived: nextArchived,
+              archivedAt: nextArchivedAt,
+              archiveReason: nextArchiveReason,
             };
           }
         }

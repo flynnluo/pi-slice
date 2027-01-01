@@ -45,6 +45,16 @@ export interface HistorySheetProps {
   onSelectPreview: (filePath: string) => void;
   onPull: (filePath: string, mode: PullMode) => void;
   onRestoreNative?: (conversationId: string, nodeId: string) => void;
+  onClearNativeHistory?: (target: {
+    conversationIds?: string[];
+    conversationId?: string;
+    nodeId?: string;
+  }) => void;
+  onRestoreNativeHistory?: (target: {
+    conversationIds?: string[];
+    conversationId?: string;
+    nodeId?: string;
+  }) => void;
   onJumpToNode?: (boardId: string, nodeId: string) => void;
   onDeleteSession?: (filePath: string) => Promise<void> | void;
   renderBrandIcon?: (brand: ProviderBrand, size?: number) => ComponentChildren;
@@ -458,6 +468,8 @@ export function HistorySheet({
   onSelectPreview,
   onPull,
   onRestoreNative,
+  onClearNativeHistory,
+  onRestoreNativeHistory,
   onJumpToNode,
   onDeleteSession,
   renderBrandIcon,
@@ -467,6 +479,8 @@ export function HistorySheet({
   const [scopeMode, setScopeMode] = useState<"all" | "current">("all");
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   const [issuesOnly, setIssuesOnly] = useState(false);
+  const [pastOpen, setPastOpen] = useState(false);
+  const [showClearedNative, setShowClearedNative] = useState(false);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
   const [deletingPath, setDeletingPath] = useState<string | null>(null);
@@ -535,10 +549,24 @@ export function HistorySheet({
     () => wsSessions.filter((s) => s.engine !== "agy_native"),
     [wsSessions],
   );
-  const nativeScopeSessions = useMemo(
+  const allNativeScopeSessions = useMemo(
     () => wsSessions.filter((s) => s.engine === "agy_native"),
     [wsSessions],
   );
+  const nativeScopeSessions = useMemo(
+    () => allNativeScopeSessions.filter((s) => !s.historyHidden),
+    [allNativeScopeSessions],
+  );
+  const clearedNativeSessions = useMemo(
+    () => allNativeScopeSessions.filter((s) => Boolean(s.historyHidden)),
+    [allNativeScopeSessions],
+  );
+
+  useEffect(() => {
+    if (showClearedNative && (engineTab !== "native" || clearedNativeSessions.length === 0 || query.trim().length > 0)) {
+      setShowClearedNative(false);
+    }
+  }, [showClearedNative, engineTab, clearedNativeSessions.length, query]);
 
   const scopeSessions = engineTab === "pi" ? piScopeSessions : nativeScopeSessions;
   const otherTabMatches =
@@ -600,6 +628,7 @@ export function HistorySheet({
         conversationId: string | null;
         title: string;
         isCurrentBoard: boolean;
+        parentState: "live" | "archived" | "deleted";
         latestUpdatedAt: number;
         items: HistorySessionMeta[];
       }
@@ -609,6 +638,12 @@ export function HistorySheet({
       const isCurrentBoard = Boolean(
         currentBoundConversationId && s.conversationId === currentBoundConversationId,
       );
+      const itemState: "live" | "archived" | "deleted" =
+        s.conversationState === "deleted"
+          ? "deleted"
+          : s.conversationState === "archived"
+            ? "archived"
+            : "live";
       const existing = map.get(key);
       if (existing) {
         existing.items.push(s);
@@ -616,6 +651,10 @@ export function HistorySheet({
           existing.latestUpdatedAt = s.updatedAt;
         }
         if (isCurrentBoard) existing.isCurrentBoard = true;
+        if (itemState === "deleted") existing.parentState = "deleted";
+        else if (itemState === "archived" && existing.parentState === "live") {
+          existing.parentState = "archived";
+        }
       } else {
         map.set(key, {
           key,
@@ -625,6 +664,7 @@ export function HistorySheet({
             s.boardTitle?.trim() ||
             (s.conversationId ? `AGY ${s.conversationId.slice(0, 8)}` : "AGY Conversation"),
           isCurrentBoard,
+          parentState: itemState,
           latestUpdatedAt: s.updatedAt,
           items: [s],
         });
@@ -638,12 +678,39 @@ export function HistorySheet({
     return groups;
   }, [engineTab, filteredSessions, currentBoundConversationId]);
 
+  const liveNativeGroups = useMemo(
+    () => nativeGroups.filter((g) => g.parentState === "live"),
+    [nativeGroups],
+  );
+  const pastNativeGroups = useMemo(
+    () => nativeGroups.filter((g) => g.parentState !== "live"),
+    [nativeGroups],
+  );
+
   const orderedVisibleSessions = useMemo(() => {
     if (engineTab === "native") {
-      return nativeGroups.flatMap((g) => g.items);
+      if (showClearedNative) {
+        return clearedNativeSessions.filter((s) => !s.filePath.startsWith("native-group://"));
+      }
+      const includePast =
+        query.trim().length > 0 || pastOpen || liveNativeGroups.length === 0;
+      const groups = includePast
+        ? [...liveNativeGroups, ...pastNativeGroups]
+        : liveNativeGroups;
+      return groups.flatMap((g) => g.items);
     }
     return [...pastPiSessions, ...mountedPiSessions];
-  }, [engineTab, nativeGroups, pastPiSessions, mountedPiSessions]);
+  }, [
+    engineTab,
+    showClearedNative,
+    clearedNativeSessions,
+    query,
+    pastOpen,
+    liveNativeGroups,
+    pastNativeGroups,
+    pastPiSessions,
+    mountedPiSessions,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -852,7 +919,7 @@ export function HistorySheet({
                 <span class="hs-native-tag">{session.subagentType}</span>
               ) : null}
               {isArchivedNative ? (
-                <span class="hs-archived-tag">Archived</span>
+                <span class="hs-archived-tag" title="Hidden from board">Hidden</span>
               ) : null}
               {showStatusLed && effectiveStatus ? (
                 <StatusLed
@@ -947,6 +1014,22 @@ export function HistorySheet({
               >
                 <ForkIcon size={13} />
               </button>
+              {onClearNativeHistory && session.conversationId && session.nodeId ? (
+                <button
+                  type="button"
+                  class="hs-row-act-btn is-hide"
+                  title="Hide from history (keeps local snapshot)"
+                  aria-label={`Hide ${session.title} from history`}
+                  onClick={() =>
+                    onClearNativeHistory({
+                      conversationId: session.conversationId!,
+                      nodeId: session.nodeId!,
+                    })
+                  }
+                >
+                  <CloseIcon size={12} />
+                </button>
+              ) : null}
             </div>
           ) : (
             <div class="hs-row-quick-btns">
@@ -1015,15 +1098,185 @@ export function HistorySheet({
       </button>
     ) : null;
 
+  const renderNativeGroupCard = (
+    group: (typeof nativeGroups)[number],
+    idx: number,
+    defaultFirstOpen: boolean,
+  ) => {
+    const isSearching = query.trim().length > 0;
+    const defaultOpen =
+      isSearching ||
+      group.isCurrentBoard ||
+      (defaultFirstOpen &&
+        (liveNativeGroups.length === 1 ||
+          (idx === 0 && !liveNativeGroups.some((g) => g.isCurrentBoard))));
+    const isOpen = isSearching
+      ? true
+      : expandedGroups[group.key] !== undefined
+        ? expandedGroups[group.key]
+        : defaultOpen;
+    return (
+      <div key={group.key} class="hs-native-group">
+        <div class="hs-native-group-head">
+          <button
+            type="button"
+            class="hs-native-group-toggle"
+            aria-expanded={isOpen}
+            onClick={() =>
+              setExpandedGroups((prev) => ({
+                ...prev,
+                [group.key]: !isOpen,
+              }))
+            }
+          >
+            <ChevronIcon
+              size={11}
+              direction="down"
+              className={`hs-native-group-chev pi-chevron-rot${isOpen ? " is-open" : ""}`}
+            />
+            <AntigravityHubIcon size={12} />
+            <span class="hs-native-group-title">{group.title}</span>
+            {group.parentState === "deleted" ? (
+              <span
+                class="hs-parent-state-tag is-deleted"
+                title="Parent conversation was deleted"
+              >
+                Deleted
+              </span>
+            ) : group.parentState === "archived" ? (
+              <span
+                class="hs-parent-state-tag is-archived"
+                title="Parent conversation is archived"
+              >
+                Archived
+              </span>
+            ) : null}
+            {group.isCurrentBoard ? (
+              <span class="hs-native-group-cur">Current</span>
+            ) : null}
+            <span class="hs-section-count">{group.items.length}</span>
+            <span class="hs-native-group-time">
+              {formatRelativeTime(group.latestUpdatedAt)}
+            </span>
+          </button>
+          {onClearNativeHistory && group.conversationId ? (
+            <button
+              type="button"
+              class="hs-native-group-clear"
+              title="Clear from history (keeps local snapshot)"
+              aria-label={`Clear ${group.title} from history`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onClearNativeHistory({ conversationId: group.conversationId! });
+              }}
+            >
+              <CloseIcon size={12} />
+            </button>
+          ) : null}
+        </div>
+        <SmoothCollapse open={isOpen}>
+          <div class="hs-native-group-body">
+            {group.items.map(renderSessionCard)}
+          </div>
+        </SmoothCollapse>
+      </div>
+    );
+  };
+
   const listPane = (
     <div
       ref={listRef}
-      key={`hs-list-${engineTab}`}
+      key={`hs-list-${engineTab}-${showClearedNative ? "cleared" : "main"}`}
       class={`hs-list hs-pane-enter${isWide ? " is-wide" : ""}`}
       role="listbox"
-      aria-label={engineTab === "pi" ? "Pi sessions" : "Native subagents"}
+      aria-label={
+        engineTab === "pi"
+          ? "Pi sessions"
+          : showClearedNative
+            ? "Cleared native history"
+            : "Native subagents"
+      }
     >
-      {loading && filteredSessions.length === 0 ? (
+      {showClearedNative && engineTab === "native" ? (
+        <div class="hs-cleared-wrap">
+          <div class="hs-cleared-bar">
+            <span class="hs-cleared-note">Cleared from view · local snapshots kept</span>
+            {onRestoreNativeHistory && clearedNativeSessions.length > 1 ? (
+              <button
+                type="button"
+                class="hs-text-act-btn"
+                onClick={() => onRestoreNativeHistory({})}
+              >
+                Restore all
+              </button>
+            ) : null}
+          </div>
+          {clearedNativeSessions.map((item) => {
+            const isGroupStub = item.filePath.startsWith("native-group://");
+            const isSelected = !isGroupStub && selectedPath === item.filePath;
+            return (
+              <div
+                key={item.filePath}
+                class={`hs-cleared-card${isSelected ? " is-selected" : ""}`}
+              >
+                <button
+                  type="button"
+                  class="hs-cleared-main"
+                  disabled={isGroupStub}
+                  onClick={() => {
+                    if (!isGroupStub) handleOpenPreview(item.filePath);
+                  }}
+                >
+                  <div class="hs-session-top">
+                    <div class="hs-session-brand">
+                      <span class="hs-brand-icon">
+                        <AntigravityHubIcon size={13} />
+                      </span>
+                      <span class="hs-session-title">
+                        {item.title || item.sessionId.slice(0, 8)}
+                      </span>
+                      {item.conversationState === "deleted" ? (
+                        <span class="hs-parent-state-tag is-deleted">Deleted</span>
+                      ) : item.conversationState === "archived" ? (
+                        <span class="hs-parent-state-tag is-archived">Archived</span>
+                      ) : null}
+                      {!isGroupStub && item.subagentType ? (
+                        <span class="hs-native-tag">{item.subagentType}</span>
+                      ) : null}
+                    </div>
+                    <span class="hs-session-time">
+                      {formatRelativeTime(item.updatedAt)}
+                    </span>
+                  </div>
+                  <div class="hs-session-meta">
+                    {isGroupStub
+                      ? `${item.messageCount} ${item.messageCount === 1 ? "subagent" : "subagents"}${item.cwd ? ` · ${compactCwd(item.cwd)}` : ""}`
+                      : `${item.conversationTitle || "Native"}${item.cwd ? ` · ${compactCwd(item.cwd)}` : ""}`}
+                  </div>
+                </button>
+                {onRestoreNativeHistory && item.conversationId ? (
+                  <button
+                    type="button"
+                    class="hs-restore-btn"
+                    onClick={() =>
+                      onRestoreNativeHistory(
+                        isGroupStub
+                          ? { conversationId: item.conversationId! }
+                          : {
+                              conversationId: item.conversationId!,
+                              nodeId: item.nodeId || undefined,
+                            },
+                      )
+                    }
+                  >
+                    Restore
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : loading && filteredSessions.length === 0 ? (
         <div class="hs-empty">Loading local sessions…</div>
       ) : filteredSessions.length === 0 ? (
         <div class="hs-empty">
@@ -1080,55 +1333,57 @@ export function HistorySheet({
         </>
       ) : (
         <>
-          {nativeGroups.map((group, idx) => {
+          {liveNativeGroups.map((group, idx) =>
+            renderNativeGroupCard(group, idx, true),
+          )}
+          {pastNativeGroups.length > 0 ? (() => {
             const isSearching = query.trim().length > 0;
-            const defaultOpen =
-              isSearching ||
-              group.isCurrentBoard ||
-              (nativeGroups.length === 1) ||
-              (idx === 0 && !nativeGroups.some((g) => g.isCurrentBoard));
-            const isOpen =
-              isSearching
-                ? true
-                : expandedGroups[group.key] !== undefined
-                  ? expandedGroups[group.key]
-                  : defaultOpen;
+            const isPastExpanded =
+              isSearching || pastOpen || liveNativeGroups.length === 0;
+            const pastConvIds = pastNativeGroups
+              .map((g) => g.conversationId)
+              .filter((id): id is string => Boolean(id));
             return (
-              <div key={group.key} class="hs-native-group">
-                <button
-                  type="button"
-                  class="hs-native-group-head"
-                  aria-expanded={isOpen}
-                  onClick={() =>
-                    setExpandedGroups((prev) => ({
-                      ...prev,
-                      [group.key]: !isOpen,
-                    }))
-                  }
-                >
-                  <ChevronIcon
-                    size={11}
-                    direction="down"
-                    className={`hs-native-group-chev pi-chevron-rot${isOpen ? " is-open" : ""}`}
-                  />
-                  <AntigravityHubIcon size={12} />
-                  <span class="hs-native-group-title">{group.title}</span>
-                  {group.isCurrentBoard ? (
-                    <span class="hs-native-group-cur">Current</span>
+              <div class="hs-past-section">
+                <div class="hs-past-head">
+                  <button
+                    type="button"
+                    class="hs-past-toggle"
+                    aria-expanded={isPastExpanded}
+                    onClick={() => setPastOpen((v) => !v)}
+                  >
+                    <ChevronIcon
+                      size={11}
+                      direction="down"
+                      className={`hs-native-group-chev pi-chevron-rot${isPastExpanded ? " is-open" : ""}`}
+                    />
+                    <span>Past</span>
+                    <span class="hs-section-count">{pastNativeGroups.length}</span>
+                  </button>
+                  {onClearNativeHistory && pastConvIds.length > 0 ? (
+                    <button
+                      type="button"
+                      class="hs-past-clear-btn"
+                      title="Clear archived and deleted groups from history (keeps local snapshots)"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onClearNativeHistory({ conversationIds: pastConvIds });
+                      }}
+                    >
+                      Clear
+                    </button>
                   ) : null}
-                  <span class="hs-section-count">{group.items.length}</span>
-                  <span class="hs-native-group-time">
-                    {formatRelativeTime(group.latestUpdatedAt)}
-                  </span>
-                </button>
-                <SmoothCollapse open={isOpen}>
-                  <div class="hs-native-group-body">
-                    {group.items.map(renderSessionCard)}
+                </div>
+                <SmoothCollapse open={isPastExpanded}>
+                  <div class="hs-past-body">
+                    {pastNativeGroups.map((group, idx) =>
+                      renderNativeGroupCard(group, idx, false),
+                    )}
                   </div>
                 </SmoothCollapse>
               </div>
             );
-          })}
+          })() : null}
           {crossTabHint}
         </>
       )}
@@ -1187,30 +1442,63 @@ export function HistorySheet({
             ) : (
               <div class="hs-preview-actions">
                 {selectedIsNative ? (
-                  <>
-                    {selectedMeta?.archived && onRestoreNative && selectedMeta.conversationId && selectedMeta.nodeId ? (
+                  selectedMeta?.historyHidden ? (
+                    onRestoreNativeHistory && selectedMeta.conversationId && selectedMeta.nodeId ? (
+                      <button
+                        type="button"
+                        class="hs-restore-btn"
+                        onClick={() =>
+                          onRestoreNativeHistory({
+                            conversationId: selectedMeta.conversationId!,
+                            nodeId: selectedMeta.nodeId!,
+                          })
+                        }
+                      >
+                        Restore
+                      </button>
+                    ) : null
+                  ) : (
+                    <>
+                      {selectedMeta?.archived && onRestoreNative && selectedMeta.conversationId && selectedMeta.nodeId ? (
+                        <button
+                          type="button"
+                          class="hs-preview-act-btn"
+                          title="Restore to board"
+                          aria-label="Restore native subagent"
+                          onClick={() =>
+                            onRestoreNative(selectedMeta.conversationId!, selectedMeta.nodeId!)
+                          }
+                        >
+                          <ResumeIcon size={15} />
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         class="hs-preview-act-btn"
-                        title="Restore to board"
-                        aria-label="Restore native subagent"
-                        onClick={() =>
-                          onRestoreNative(selectedMeta.conversationId!, selectedMeta.nodeId!)
-                        }
+                        title="Fork conclusion to a Pi node"
+                        aria-label="Fork native to Pi"
+                        onClick={() => onPull(selectedPath, "fork")}
                       >
-                        <ResumeIcon size={15} />
+                        <ForkIcon size={15} />
                       </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      class="hs-preview-act-btn"
-                      title="Fork conclusion to a Pi node"
-                      aria-label="Fork native to Pi"
-                      onClick={() => onPull(selectedPath, "fork")}
-                    >
-                      <ForkIcon size={15} />
-                    </button>
-                  </>
+                      {onClearNativeHistory && selectedMeta?.conversationId && selectedMeta?.nodeId ? (
+                        <button
+                          type="button"
+                          class="hs-preview-act-btn is-hide"
+                          title="Hide from history (keeps local snapshot)"
+                          aria-label="Hide native subagent from history"
+                          onClick={() =>
+                            onClearNativeHistory({
+                              conversationId: selectedMeta.conversationId!,
+                              nodeId: selectedMeta.nodeId!,
+                            })
+                          }
+                        >
+                          <CloseIcon size={14} />
+                        </button>
+                      ) : null}
+                    </>
+                  )
                 ) : (
                   <>
                     <button
@@ -1393,7 +1681,9 @@ export function HistorySheet({
         <div class="hs-preview-empty">
           {selectedMeta
             ? "Preview unavailable for this session file."
-            : "Select a session to preview."}
+            : showClearedNative && engineTab === "native"
+              ? "Cleared from view · click Restore to return a group or subagent."
+              : "Select a session to preview."}
         </div>
       )}
 
@@ -1418,7 +1708,11 @@ export function HistorySheet({
           <div class="hs-header-title-group">
             <h2 class="hs-title">Session History</h2>
             <span class="hs-count">
-              {loading ? "Scanning…" : `${filteredSessions.length}`}
+              {loading
+                ? "Scanning…"
+                : showClearedNative
+                  ? `${clearedNativeSessions.length}`
+                  : `${filteredSessions.length}`}
             </span>
           </div>
           <button
@@ -1509,6 +1803,21 @@ export function HistorySheet({
               </div>
 
               <div class="hs-toolbar-right">
+                {engineTab === "native" && clearedNativeSessions.length > 0 && !query.trim() ? (
+                  <button
+                    type="button"
+                    class={`hs-cleared-toggle${showClearedNative ? " is-active" : ""}`}
+                    aria-pressed={showClearedNative}
+                    onClick={() => setShowClearedNative((v) => !v)}
+                    title={
+                      showClearedNative
+                        ? "Back to native history"
+                        : "View cleared native history"
+                    }
+                  >
+                    Cleared {clearedNativeSessions.length}
+                  </button>
+                ) : null}
                 <div class="hs-scope-wrap" ref={scopeWrapRef}>
                   <button
                     type="button"

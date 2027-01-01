@@ -96,7 +96,7 @@ export function CardStackDeck({
       } as JSX.CSSProperties}
       aria-expanded={false}
       aria-label={ariaLabel || title || `Expand ${count} stacked agents`}
-      title={title || `Expand ${count} stacked agents`}
+      title={title}
       onClick={onClick}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}

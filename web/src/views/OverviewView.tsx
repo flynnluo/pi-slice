@@ -82,6 +82,7 @@ export interface OverviewViewProps {
   onOpenHistory: () => void;
   onSwitchBoard: (boardId: string) => void;
   onDeleteBoard?: (boardId: string) => void;
+  onArchiveBoard?: (boardId: string) => void;
   onCreateBoard?: () => void;
   onRenameBoard?: (boardId: string, title: string) => void;
   onPruneEmptyBoards?: () => void;
@@ -317,6 +318,7 @@ export function OverviewView({
   onOpenHistory,
   onSwitchBoard,
   onDeleteBoard,
+  onArchiveBoard,
   onCreateBoard,
   onRenameBoard,
   onPruneEmptyBoards,
@@ -365,7 +367,11 @@ export function OverviewView({
     (c) => !c.boundBoardId && c.activeNativeCount > 0,
   );
   const boundId = meta?.boundConversationId ?? null;
-  const boundStale = Boolean(meta?.boundConversationStale && boundId);
+  const boundState = meta?.boundConversationState ?? "unknown";
+  const boundStale = Boolean(
+    boundId && (boundState === "archived" || boundState === "deleted" || meta?.boundConversationStale),
+  );
+  const boundDeleted = Boolean(boundId && boundState === "deleted");
   const boundTitle = meta?.boundConversationTitle || (boundId ? boundId.slice(0, 8) : null);
 
   const effectiveCanDock = canDockToAgy && !globalMode;
@@ -466,7 +472,7 @@ export function OverviewView({
               status: n.status,
               activityKind: n.activity.kind,
             }))}
-            title={`Expand ${stackedNative.length} idle native subagents`}
+            ariaLabel={`Expand ${stackedNative.length} idle native subagents`}
             onClick={() => meta && setNativeStackExpanded(meta.boardId, true)}
             onMouseEnter={() => {
               if (hoverFrozenNow === null) setHoverFrozenNow(liveNow);
@@ -520,6 +526,7 @@ export function OverviewView({
             fallbackTitle={meta?.title}
             onSwitchBoard={onSwitchBoard}
             onDeleteBoard={onDeleteBoard}
+            onArchiveBoard={onArchiveBoard}
             onCreateBoard={onCreateBoard}
             onRenameBoard={onRenameBoard}
             onPruneEmptyBoards={onPruneEmptyBoards}
@@ -529,19 +536,23 @@ export function OverviewView({
             <div class="ov-bind-wrap">
               <button
                 type="button"
-                class={`ov-bind-btn${boundId ? " is-linked" : " is-unlinked"}${boundStale ? " is-stale" : ""}${justBound ? " is-just-bound" : ""}`}
+                class={`ov-bind-btn${boundId ? " is-linked" : " is-unlinked"}${boundDeleted ? " is-deleted" : boundStale ? " is-stale" : ""}${justBound ? " is-just-bound" : ""}`}
                 title={
                   boundId
-                    ? boundStale
-                      ? `Bound AGY conversation "${boundTitle}" was archived or deleted — click to rebind or unbind`
-                      : `Bound to AGY: ${boundTitle} (${boundId.slice(0, 8)}) — click to manage`
+                    ? boundDeleted
+                      ? `Bound AGY conversation "${boundTitle}" was deleted — click to rebind or unbind`
+                      : boundStale
+                        ? `Bound AGY conversation "${boundTitle}" is archived — click to rebind or unbind`
+                        : `Bound to AGY: ${boundTitle} (${boundId.slice(0, 8)}) — click to manage`
                     : "Standalone Pi board — click to bind an AGY conversation"
                 }
                 aria-label={
                   boundId
-                    ? boundStale
-                      ? `Archived AGY binding ${boundTitle}`
-                      : `Bound to AGY ${boundTitle}`
+                    ? boundDeleted
+                      ? `Deleted AGY binding ${boundTitle}`
+                      : boundStale
+                        ? `Archived AGY binding ${boundTitle}`
+                        : `Bound to AGY ${boundTitle}`
                     : "Bind to AGY conversation"
                 }
                 aria-haspopup="dialog"
@@ -558,6 +569,7 @@ export function OverviewView({
                   conversations={convs}
                   currentBoundConversationId={boundId}
                   currentBoundStale={boundStale}
+                  currentBoundState={boundState}
                   currentBoardId={meta.boardId}
                   align="left"
                   onSelectConversation={(conv) => onBindBoard(meta.boardId, conv)}

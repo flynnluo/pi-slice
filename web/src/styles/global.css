@@ -2345,6 +2345,19 @@ body.is-gb-board-dragging {
   background: color-mix(in srgb, var(--led-orange) 16%, transparent);
 }
 
+.agy-bind-stale-banner.is-deleted {
+  background: color-mix(in srgb, var(--led-red) 10%, transparent);
+  color: color-mix(in srgb, var(--led-red) 84%, var(--text-primary));
+}
+
+.agy-bind-stale-banner.is-deleted .agy-bind-stale-btn {
+  border-color: color-mix(in srgb, var(--led-red) 45%, transparent);
+}
+
+.agy-bind-stale-banner.is-deleted .agy-bind-stale-btn:hover {
+  background: color-mix(in srgb, var(--led-red) 16%, transparent);
+}
+
 .agy-bind-pin {
   color: var(--text-tertiary);
   opacity: 0.78;
@@ -2552,6 +2565,215 @@ body.is-gb-board-dragging {
 
 .ov-bind-btn.is-stale:hover {
   background: color-mix(in srgb, var(--led-orange) 14%, transparent);
+}
+
+.ov-bind-btn.is-deleted,
+.gb-bind-icon-btn.is-deleted,
+.gb-header-bind-btn.is-deleted {
+  color: light-dark(#b91c1c, var(--led-red));
+  border-color: color-mix(in srgb, var(--led-red) 38%, transparent);
+  background: color-mix(in srgb, var(--led-red) 8%, transparent);
+}
+
+.ov-bind-btn.is-deleted:hover,
+.gb-bind-icon-btn.is-deleted:hover,
+.gb-header-bind-btn.is-deleted:hover {
+  color: light-dark(#991b1b, var(--led-red));
+  border-color: color-mix(in srgb, var(--led-red) 55%, transparent);
+  background: color-mix(in srgb, var(--led-red) 14%, transparent);
+}
+
+.gb-archived-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-secondary);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    color var(--motion-fast, 140ms) var(--ease-standard, ease),
+    border-color var(--motion-fast, 140ms) var(--ease-standard, ease),
+    background var(--motion-fast, 140ms) var(--ease-standard, ease);
+}
+
+.gb-archived-toggle:hover {
+  color: var(--text-primary);
+  border-color: var(--border-primary);
+  background: var(--bg-tertiary);
+}
+
+.gb-archived-toggle.is-active {
+  color: var(--text-primary);
+  border-color: var(--border-primary);
+  background: var(--bg-secondary);
+}
+
+.gb-parent-warn-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.gb-parent-warn-pill.is-archived {
+  color: light-dark(#b45309, var(--led-orange));
+  background: color-mix(in srgb, var(--led-orange) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--led-orange) 32%, transparent);
+}
+
+.gb-parent-warn-pill.is-deleted {
+  color: light-dark(#b91c1c, var(--led-red));
+  background: color-mix(in srgb, var(--led-red) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--led-red) 32%, transparent);
+}
+
+.gb-card.is-archived {
+  cursor: default;
+  border-style: dashed;
+  background: color-mix(in srgb, var(--bg-secondary) 82%, transparent);
+}
+
+.gb-card.is-archived:hover {
+  transform: none;
+  border-color: var(--border-primary);
+}
+
+.gb-archive-reason-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  font-size: 9.5px;
+  font-weight: 500;
+  border: 1px solid var(--border-secondary);
+  color: var(--text-tertiary);
+}
+
+.gb-archive-reason-pill.is-agy-archived {
+  color: light-dark(#b45309, var(--led-orange));
+  border-color: color-mix(in srgb, var(--led-orange) 34%, transparent);
+  background: color-mix(in srgb, var(--led-orange) 10%, transparent);
+}
+
+.gb-archive-reason-pill.is-agy-deleted {
+  color: light-dark(#b91c1c, var(--led-red));
+  border-color: color-mix(in srgb, var(--led-red) 34%, transparent);
+  background: color-mix(in srgb, var(--led-red) 10%, transparent);
+}
+
+.gb-archived-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 10px 2px;
+  min-height: 0;
+}
+
+.gb-archived-nodes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gb-archived-node-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-secondary);
+  background: color-mix(in srgb, var(--bg-tertiary) 55%, transparent);
+  font-size: 11px;
+  min-width: 0;
+}
+
+.gb-archived-node-name {
+  color: var(--text-primary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gb-archived-node-model {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 48%;
+}
+
+.gb-archived-node-more,
+.gb-archived-empty-copy {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  padding-left: 4px;
+}
+
+.gb-archived-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gb-archived-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.gb-restore-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 23px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color var(--motion-fast, 140ms) var(--ease-standard, ease),
+    border-color var(--motion-fast, 140ms) var(--ease-standard, ease),
+    background var(--motion-fast, 140ms) var(--ease-standard, ease);
+}
+
+.gb-restore-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-primary);
+  background: var(--bg-tertiary);
+}
+
+.board-switcher-bound-chip.is-archived {
+  color: light-dark(#b45309, var(--led-orange));
+  border-color: color-mix(in srgb, var(--led-orange) 34%, transparent);
+}
+
+.board-switcher-bound-chip.is-deleted {
+  color: light-dark(#b91c1c, var(--led-red));
+  border-color: color-mix(in srgb, var(--led-red) 34%, transparent);
 }
 
 .ov-bind-btn.is-just-bound {
